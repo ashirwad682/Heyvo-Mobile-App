@@ -2,6 +2,7 @@
  * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
  * Proprietary Software — HEYVO Mobile Application.
  */
+import { PermissionsAndroid, Platform } from 'react-native';
 import type { CallType } from '@aevra/shared';
 import { api } from './api';
 import {
@@ -54,6 +55,56 @@ export async function prefetchIceServers(): Promise<IceServerConfig[]> {
 
 export { clearIceServerCache };
 
+export async function requestCallMediaPermissions(callType: CallType): Promise<void> {
+  if (Platform.OS === 'android') {
+    const permissions: Array<
+      (typeof PermissionsAndroid.PERMISSIONS)[keyof typeof PermissionsAndroid.PERMISSIONS]
+    > = [PermissionsAndroid.PERMISSIONS.RECORD_AUDIO];
+    if (callType === 'video') {
+      permissions.push(PermissionsAndroid.PERMISSIONS.CAMERA);
+    }
+    const results = await PermissionsAndroid.requestMultiple(permissions);
+    const micGranted =
+      results[PermissionsAndroid.PERMISSIONS.RECORD_AUDIO] === PermissionsAndroid.RESULTS.GRANTED;
+    const camGranted =
+      callType !== 'video' ||
+      results[PermissionsAndroid.PERMISSIONS.CAMERA] === PermissionsAndroid.RESULTS.GRANTED;
+
+    if (!micGranted || !camGranted) {
+      const missing = !micGranted && !camGranted ? 'Microphone and Camera' : !micGranted ? 'Microphone' : 'Camera';
+      throw new Error(`${missing} permission is required for ${callType} calls. Please enable it in App Settings.`);
+    }
+    return;
+  }
+
+  if (Platform.OS === 'ios') {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const expoAudio = require('expo-audio');
+      if (expoAudio?.AudioModule?.requestRecordingPermissionsAsync) {
+        const audioPerm = await expoAudio.AudioModule.requestRecordingPermissionsAsync();
+        if (!audioPerm?.granted) {
+          throw new Error('Microphone permission is required for calls. Enable it in iOS Settings.');
+        }
+      }
+      if (callType === 'video') {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const imagePicker = require('expo-image-picker');
+        if (imagePicker?.requestCameraPermissionsAsync) {
+          const camPerm = await imagePicker.requestCameraPermissionsAsync();
+          if (!camPerm?.granted) {
+            throw new Error('Camera permission is required for video calls. Enable it in iOS Settings.');
+          }
+        }
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('permission is required')) {
+        throw err;
+      }
+    }
+  }
+}
+
 export class HeyvoWebRtcController {
   private pc: any = null;
   private localStream: any = null;
@@ -78,6 +129,7 @@ export class HeyvoWebRtcController {
   } = {};
 
   async startLocalMedia(callType: CallType): Promise<any> {
+    await requestCallMediaPermissions(callType);
     const { mediaDevices } = loadWebRtc();
     const stream = await mediaDevices.getUserMedia({
       audio: {

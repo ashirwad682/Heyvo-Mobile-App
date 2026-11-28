@@ -511,6 +511,9 @@ export const ChatThreadView: React.FC<{
     });
     if (callId) {
       router.push(`/call/${callType}/${callId}`);
+    } else {
+      const err = useCallStore.getState().callError ?? 'Unable to start call.';
+      Alert.alert('Call Failed', err);
     }
   };
 

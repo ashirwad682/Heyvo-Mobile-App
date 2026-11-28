@@ -134,6 +134,11 @@ const DEFAULT_QUALITY: CallQualityMetrics = {
 
 let rtcController: HeyvoWebRtcController | null = null;
 let statsInterval: ReturnType<typeof setInterval> | null = null;
+let pendingRemoteOffer: {
+  callId: string;
+  sdp: { type: 'offer' | 'answer' | 'pranswer' | 'rollback'; sdp?: string };
+  mediaFingerprint?: string;
+} | null = null;
 let lifecycleListenersRegistered = false;
 let lastNetworkType: string | null = null;
 let wasOffline = false;
@@ -148,6 +153,7 @@ function stopStatsPolling(): void {
 
 function cleanupRtc(): void {
   stopStatsPolling();
+  pendingRemoteOffer = null;
   rtcController?.destroy();
   rtcController = null;
 }
@@ -268,13 +274,51 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     await applyMobileAudioMode(defaultSpeaker);
 
     try {
+      const { requestCallMediaPermissions } = await import('../services/webrtcCallService');
+      await requestCallMediaPermissions(callType);
+
       const res = await api.post<{
         call: { id: string; callStatus: CallStatus; startedAt: string };
       }>('/calls/initiate', { conversationId, callType });
       const callId = res.call.id;
       const selfUserId = useAuthStore.getState().user?.id ?? null;
 
+      // Publish activeCall immediately so early signaling/acceptance never races media startup
+      const initialRoutes = await getAvailableAudioRoutes(defaultSpeaker);
+      const initialRoute = initialRoutes.find((r) => r.selected) ?? initialRoutes[0] ?? null;
+      set({
+        callError: null,
+        activeCall: {
+          callId,
+          conversationId,
+          peer,
+          callType,
+          direction: 'outgoing',
+          status: res.call.callStatus,
+          startedAt: res.call.startedAt,
+          connectedAt: null,
+          muted: false,
+          cameraEnabled: callType === 'video',
+          speakerOn: initialRoute ? initialRoute.type === 'speaker' : defaultSpeaker,
+          peerReconnecting: false,
+          peerReconnectGraceMs: 15_000,
+          recoveringConnection: false,
+          audioRoutes: initialRoutes,
+          activeAudioRoute: initialRoute,
+          localStream: null,
+          remoteStream: null,
+          localFingerprint: null,
+          remoteFingerprint: null,
+          quality: DEFAULT_QUALITY,
+        },
+      });
+
       const localStream = await controller.startLocalMedia(callType);
+      set((s) =>
+        s.activeCall?.callId === callId
+          ? { activeCall: { ...s.activeCall, localStream } }
+          : s,
+      );
       await controller.createPeerConnection({
         selfUserId,
         peerUserId: peer.id,
@@ -366,36 +410,6 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
         );
       }, 2000);
 
-      const routes = await getAvailableAudioRoutes(defaultSpeaker);
-      const selectedRoute = routes.find((r) => r.selected) ?? routes[0] ?? null;
-
-      set({
-        callError: null,
-        activeCall: {
-          callId,
-          conversationId,
-          peer,
-          callType,
-          direction: 'outgoing',
-          status: res.call.callStatus,
-          startedAt: res.call.startedAt,
-          connectedAt: null,
-          muted: false,
-          cameraEnabled: callType === 'video',
-          speakerOn: selectedRoute ? selectedRoute.type === 'speaker' : defaultSpeaker,
-          peerReconnecting: false,
-          peerReconnectGraceMs: 15_000,
-          recoveringConnection: false,
-          audioRoutes: routes,
-          activeAudioRoute: selectedRoute,
-          localStream,
-          remoteStream: null,
-          localFingerprint: null,
-          remoteFingerprint: null,
-          quality: DEFAULT_QUALITY,
-        },
-      });
-
       reportNativeOutgoingCall({
         callId,
         handle: peer.username,
@@ -447,6 +461,9 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     await applyMobileAudioMode(defaultSpeaker);
 
     try {
+      const { requestCallMediaPermissions } = await import('../services/webrtcCallService');
+      await requestCallMediaPermissions(meta.callType);
+
       const sock = getSocket();
       if (sock?.connected) {
         sock.emit('call:accept', { callId });
@@ -568,6 +585,12 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
       });
 
       setNativeCallAudioRouteSpeaker(callId, defaultSpeaker);
+
+      if (pendingRemoteOffer && pendingRemoteOffer.callId === callId) {
+        const buffered = pendingRemoteOffer;
+        pendingRemoteOffer = null;
+        await get().handleRemoteOffer(buffered);
+      }
     } catch (err) {
       cleanupRtc();
       endNativeCallUi(callId);
@@ -872,7 +895,10 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
 
   handleRemoteOffer: async ({ callId, sdp, mediaFingerprint }) => {
     const active = get().activeCall;
-    if (!active || active.callId !== callId || !rtcController) return;
+    if (!active || active.callId !== callId || !rtcController) {
+      pendingRemoteOffer = { callId, sdp, mediaFingerprint };
+      return;
+    }
     try {
       const result = await rtcController.handleRemoteOffer(sdp);
       if (result.ignored || !result.answer) return;

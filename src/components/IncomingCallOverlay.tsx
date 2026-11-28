@@ -35,9 +35,12 @@ export const IncomingCallOverlay: React.FC = () => {
     const callId = incomingCall.callId;
     const callType = incomingCall.callType;
     await acceptIncomingCall(callId);
-    const active = useCallStore.getState().activeCall;
-    if (active) {
+    const state = useCallStore.getState();
+    if (state.activeCall) {
       router.push(`/call/${callType}/${callId}`);
+    } else if (state.callError) {
+      const { Alert } = await import('react-native');
+      Alert.alert('Unable to Answer Call', state.callError);
     }
   };
 
