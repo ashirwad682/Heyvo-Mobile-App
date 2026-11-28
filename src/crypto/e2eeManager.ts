@@ -277,25 +277,40 @@ export async function encryptMessageForConversation(params: {
   const identityAlerts: IdentityChangeAlert[] = [];
 
   for (const target of targets) {
-    await withSessionLock(`ratchet:${target.userId}:${target.deviceId}`, async () => {
-      const { session, identityChanged } = await getOrEstablishRatchetSession(
-        local,
-        params.myUserId,
-        target.userId,
-        target.deviceId,
-        target.identityKeyPublic,
-      );
-      if (identityChanged) identityAlerts.push(identityChanged);
+    try {
+      await withSessionLock(`ratchet:${target.userId}:${target.deviceId}`, async () => {
+        const { session, identityChanged } = await getOrEstablishRatchetSession(
+          local,
+          params.myUserId,
+          target.userId,
+          target.deviceId,
+          target.identityKeyPublic,
+        );
+        if (identityChanged) identityAlerts.push(identityChanged);
 
-      const { envelope, nextSession } = await ratchetEncryptMessage({
-        local,
-        session,
-        plaintext,
+        const { envelope, nextSession } = await ratchetEncryptMessage({
+          local,
+          session,
+          plaintext,
+        });
+
+        await putEncryptedSecret(`${SESSION_PREFIX}${target.userId}:${target.deviceId}`, nextSession);
+        envelopes.push(envelope);
       });
+    } catch (targetErr) {
+      console.warn(
+        `[E2EE] Skipped envelope generation for target ${target.userId}:${target.deviceId}:`,
+        targetErr instanceof Error ? targetErr.message : targetErr,
+      );
+      if (target.userId === params.peerUserId && peerKeysRes.devices.length === 1) {
+        throw targetErr;
+      }
+    }
+  }
 
-      await putEncryptedSecret(`${SESSION_PREFIX}${target.userId}:${target.deviceId}`, nextSession);
-      envelopes.push(envelope);
-    });
+  const peerEnvelopes = envelopes.filter((e) => e.targetUserId === params.peerUserId);
+  if (peerEnvelopes.length === 0) {
+    throw new Error('Failed to encrypt message for any recipient device.');
   }
 
   return { envelopes, identityAlerts };

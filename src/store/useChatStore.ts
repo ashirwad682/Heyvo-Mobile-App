@@ -552,11 +552,18 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       const sock = getSocket();
       let serverMsg: EncryptedMessageRecord;
       if (sock?.connected) {
-        const ack = await emitSocketWithAck<{ ok: boolean; message: EncryptedMessageRecord }>(
-          'message:send',
-          payload,
-        );
-        serverMsg = ack.message;
+        try {
+          const ack = await emitSocketWithAck<{ ok: boolean; message: EncryptedMessageRecord }>(
+            'message:send',
+            payload,
+            5000,
+          );
+          serverMsg = ack.message;
+        } catch (sockErr) {
+          console.warn('[ChatStore] Socket emit failed, attempting direct HTTP fallback:', sockErr);
+          const res = await api.post<{ message: EncryptedMessageRecord }>('/messages', payload);
+          serverMsg = res.message;
+        }
       } else {
         const res = await api.post<{ message: EncryptedMessageRecord }>('/messages', payload);
         serverMsg = res.message;

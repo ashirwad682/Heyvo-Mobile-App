@@ -872,7 +872,16 @@ export const ChatThreadView: React.FC<{
                       palette={palette}
                       onRetry={
                         msg.record.deliveryStatus === 'sending' && msg.record.clientMessageId
-                          ? () => void retryOfflineMessage(msg.record.clientMessageId)
+                          ? async () => {
+                              try {
+                                await retryOfflineMessage(msg.record.clientMessageId);
+                              } catch (err) {
+                                Alert.alert(
+                                  'Send Failed',
+                                  err instanceof Error ? err.message : 'Unable to transmit message. Please check your connection.',
+                                );
+                              }
+                            }
                           : undefined
                       }
                     />
