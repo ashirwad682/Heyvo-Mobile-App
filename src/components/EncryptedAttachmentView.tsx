@@ -298,8 +298,9 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
   },
   imageThumb: {
-    width: 220,
-    height: 180,
+    maxWidth: 220,
+    width: '100%',
+    aspectRatio: 220 / 180,
     borderRadius: RADII.md,
     marginBottom: 4,
   },
@@ -319,8 +320,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   videoBox: {
-    width: 230,
-    height: 170,
+    maxWidth: 230,
+    width: '100%',
+    aspectRatio: 230 / 170,
     borderRadius: RADII.md,
     overflow: 'hidden',
     backgroundColor: '#000000',

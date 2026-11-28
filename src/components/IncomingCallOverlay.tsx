@@ -4,6 +4,7 @@
  */
 import React from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Phone, PhoneOff, ShieldCheck, Video } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
@@ -15,6 +16,7 @@ import { AvatarBadge } from './GlassPrimitives';
 export const IncomingCallOverlay: React.FC = () => {
   const router = useRouter();
   const palette = useThemeStore((s) => s.palette);
+  const insets = useSafeAreaInsets();
   const incomingCall = useCallStore((s) => s.incomingCall);
   const acceptIncomingCall = useCallStore((s) => s.acceptIncomingCall);
   const rejectIncomingCall = useCallStore((s) => s.rejectIncomingCall);
@@ -33,7 +35,7 @@ export const IncomingCallOverlay: React.FC = () => {
 
   return (
     <Modal visible animationType="fade" transparent={false}>
-      <LinearGradient colors={palette.callBgGradient} style={styles.container}>
+      <LinearGradient colors={palette.callBgGradient} style={[styles.container, { paddingTop: Math.max(64, insets.top + 24), paddingBottom: Math.max(48, insets.bottom + 24) }]}>
         <View style={styles.topInfo}>
           <View style={styles.encBadge}>
             <ShieldCheck size={14} color="#60A5FA" />

@@ -420,7 +420,7 @@ export const DeliveryTickIcon: React.FC<{
 
 export const IconActionButton: React.FC<
   PressableProps & { icon: React.ReactNode; size?: number; tintBg?: string }
-> = ({ icon, size = 40, tintBg, style, ...rest }) => {
+> = ({ icon, size = 48, tintBg, style, ...rest }) => {
   const palette = useThemeStore((s) => s.palette);
   return (
     <Pressable

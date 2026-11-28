@@ -18,10 +18,11 @@ export interface ResponsiveMetrics {
 }
 
 export function computeResponsiveMetrics(width: number, height: number): ResponsiveMetrics {
-  const isCompactPhone = width < 360;
-  const isTablet = Math.min(width, height) >= 600 || width >= 768;
+  const isTablet = Math.min(width, height) >= 600;
   const isLandscape = width > height;
-  const showSplitPane = width >= 768;
+  const isCompactPhone = width < 360 || (!isTablet && !isLandscape && width < 360);
+  // Only show split pane on actual tablets (smallest dim >= 600) in wide orientation
+  const showSplitPane = isTablet && width >= 768;
   const listPaneWidth = showSplitPane ? Math.min(380, Math.round(width * 0.36)) : width;
   const chatWidth = showSplitPane ? width - listPaneWidth : width;
   const maxMessageBubbleWidth = Math.min(480, Math.round(chatWidth * (isCompactPhone ? 0.84 : 0.78)));
