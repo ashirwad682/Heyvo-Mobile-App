@@ -62,6 +62,8 @@ export function bindRealtimeEvents(onNavigate: (href: string) => void): () => vo
     sock.off('call:rejected');
     sock.off('call:ended');
     sock.off('call:busy');
+    sock.off('call:peer_muted');
+    sock.off('call:mute_synced');
     sock.off('webrtc:offer');
     sock.off('webrtc:answer');
     sock.off('webrtc:ice-candidate');
@@ -196,6 +198,12 @@ export function bindRealtimeEvents(onNavigate: (href: string) => void): () => vo
     });
     sock.on('call:busy', (data) => {
       useCallStore.getState().handleCallBusy(data);
+    });
+    sock.on('call:peer_muted', (data) => {
+      useCallStore.getState().handlePeerMutedEvent(data);
+    });
+    sock.on('call:mute_synced', (data) => {
+      useCallStore.getState().handleMuteSyncedEvent(data);
     });
     sock.on('webrtc:offer', (data) => {
       void useCallStore.getState().handleRemoteOffer(data);

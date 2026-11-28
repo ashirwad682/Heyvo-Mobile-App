@@ -177,8 +177,19 @@ export default function ActiveCallScreen() {
 
           {activeCall?.quality.rttMs !== null && activeCall?.quality.rttMs !== undefined ? (
             <View style={styles.qualityPill}>
-              <Wifi size={12} color="#34D399" />
-              <Text style={styles.qualityText}>{activeCall.quality.rttMs} ms</Text>
+              <Wifi
+                size={12}
+                color={
+                  activeCall.quality.quality === 'poor'
+                    ? '#F87171'
+                    : activeCall.quality.quality === 'good'
+                      ? '#34D399'
+                      : '#60A5FA'
+                }
+              />
+              <Text style={styles.qualityText}>
+                {activeCall.quality.rttMs} ms · {activeCall.quality.quality}
+              </Text>
             </View>
           ) : null}
         </View>
@@ -189,19 +200,25 @@ export default function ActiveCallScreen() {
               username={activeCall?.peer.username ?? 'Call'}
               displayName={activeCall?.peer.displayName}
               avatarUrl={activeCall?.peer.avatarUrl}
-              size={114}
+              size={layout.isLandscape || layout.isShortScreen ? 84 : 114}
             />
             <Text style={styles.peerTitle}>{getPrimaryDisplayName(activeCall?.peer, 'Connecting')}</Text>
             {activeCall?.peer.displayName ? (
               <Text style={styles.handleSub}>{getAtHandle(activeCall.peer)}</Text>
             ) : null}
             <Text style={styles.statusLabel}>{statusText}</Text>
+            {activeCall?.peerMuted ? (
+              <Text style={styles.handleSub}>Peer microphone muted</Text>
+            ) : null}
             {callError ? <Text style={styles.errorBanner}>{callError}</Text> : null}
           </View>
         ) : (
           <View style={styles.videoTopName}>
             <Text style={styles.peerTitleSmall}>{getPrimaryDisplayName(activeCall?.peer)}</Text>
             <Text style={styles.statusLabel}>{statusText}</Text>
+            {activeCall?.peerMuted ? (
+              <Text style={styles.handleSub}>Peer microphone muted</Text>
+            ) : null}
           </View>
         )}
 

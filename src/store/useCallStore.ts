@@ -2,7 +2,7 @@
  * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
  * Proprietary Software — HEYVO Mobile Application.
  */
-import { AppState, type AppStateStatus } from 'react-native';
+import { AppState, Vibration, type AppStateStatus } from 'react-native';
 import { create } from 'zustand';
 import type { CallType, UserPublicProfile } from '@aevra/shared';
 import { api } from '../services/api';
@@ -21,6 +21,7 @@ import {
 import {
   extractSdpFingerprint,
   HeyvoWebRtcController,
+  prefetchIceServers,
   type CallQualityMetrics,
 } from '../services/webrtcCallService';
 import type { AudioOutputRoute } from '../services/callMediaUtils';
@@ -39,6 +40,7 @@ export interface ActiveCallSession {
   startedAt: string;
   connectedAt: string | null;
   muted: boolean;
+  peerMuted: boolean;
   cameraEnabled: boolean;
   speakerOn: boolean;
   peerReconnecting: boolean;
@@ -106,6 +108,8 @@ interface CallStoreState {
     status?: CallStatus | 'ended' | 'rejected';
   }) => void;
   handleCallBusy: (payload: { callId: string }) => void;
+  handlePeerMutedEvent: (payload: { callId: string; muted: boolean }) => void;
+  handleMuteSyncedEvent: (payload: { callId: string; muted: boolean }) => void;
   handleRemoteOffer: (payload: {
     callId: string;
     sdp: { type: 'offer' | 'answer' | 'pranswer' | 'rollback'; sdp?: string };
@@ -134,6 +138,7 @@ const DEFAULT_QUALITY: CallQualityMetrics = {
 
 let rtcController: HeyvoWebRtcController | null = null;
 let statsInterval: ReturnType<typeof setInterval> | null = null;
+let ringTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingRemoteOffer: {
   callId: string;
   sdp: { type: 'offer' | 'answer' | 'pranswer' | 'rollback'; sdp?: string };
@@ -144,6 +149,32 @@ let lastNetworkType: string | null = null;
 let wasOffline = false;
 let lastAppState: string = AppState?.currentState ?? 'active';
 
+function stopRingAlert(): void {
+  if (ringTimeoutTimer) {
+    clearTimeout(ringTimeoutTimer);
+    ringTimeoutTimer = null;
+  }
+  try {
+    Vibration?.cancel?.();
+  } catch {
+    // Non-fatal in test environments
+  }
+}
+
+function setCallKeepAwake(active: boolean): void {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const KeepAwake = require('expo-keep-awake');
+    if (active) {
+      void KeepAwake?.activateKeepAwakeAsync?.('heyvo-active-call');
+    } else {
+      void KeepAwake?.deactivateKeepAwake?.('heyvo-active-call');
+    }
+  } catch {
+    // Ignore in test environments
+  }
+}
+
 function stopStatsPolling(): void {
   if (statsInterval) {
     clearInterval(statsInterval);
@@ -153,6 +184,8 @@ function stopStatsPolling(): void {
 
 function cleanupRtc(): void {
   stopStatsPolling();
+  stopRingAlert();
+  setCallKeepAwake(false);
   pendingRemoteOffer = null;
   rtcController?.destroy();
   rtcController = null;
@@ -274,6 +307,8 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     await applyMobileAudioMode(defaultSpeaker);
 
     try {
+      void prefetchIceServers();
+      setCallKeepAwake(true);
       const { requestCallMediaPermissions } = await import('../services/webrtcCallService');
       await requestCallMediaPermissions(callType);
 
@@ -282,6 +317,15 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
       }>('/calls/initiate', { conversationId, callType });
       const callId = res.call.id;
       const selfUserId = useAuthStore.getState().user?.id ?? null;
+
+      // 65s outgoing ring timeout (no_answer) matching website
+      stopRingAlert();
+      ringTimeoutTimer = setTimeout(() => {
+        const cur = get().activeCall;
+        if (cur && cur.callId === callId && (cur.status === 'initiating' || cur.status === 'ringing')) {
+          void get().endActiveCall('no_answer');
+        }
+      }, 65_000);
 
       // Publish activeCall immediately so early signaling/acceptance never races media startup
       const initialRoutes = await getAvailableAudioRoutes(defaultSpeaker);
@@ -298,6 +342,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
           startedAt: res.call.startedAt,
           connectedAt: null,
           muted: false,
+          peerMuted: false,
           cameraEnabled: callType === 'video',
           speakerOn: initialRoute ? initialRoute.type === 'speaker' : defaultSpeaker,
           peerReconnecting: false,
@@ -461,6 +506,9 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     await applyMobileAudioMode(defaultSpeaker);
 
     try {
+      stopRingAlert();
+      void prefetchIceServers();
+      setCallKeepAwake(true);
       const { requestCallMediaPermissions } = await import('../services/webrtcCallService');
       await requestCallMediaPermissions(meta.callType);
 
@@ -569,6 +617,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
           startedAt: meta.startedAt,
           connectedAt: null, // Timer starts ONLY when media connects
           muted: false,
+          peerMuted: false,
           cameraEnabled: meta.callType === 'video',
           speakerOn: selectedRoute ? selectedRoute.type === 'speaker' : defaultSpeaker,
           peerReconnecting: false,
@@ -605,6 +654,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
   rejectIncomingCall: async (targetCallId, reason = 'rejected') => {
     const callId = targetCallId ?? get().incomingCall?.callId;
     if (!callId) return;
+    stopRingAlert();
     endNativeCallUi(callId);
     set({ incomingCall: null });
     getSocket()?.emit('call:reject', { callId, reason });
@@ -626,6 +676,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     if (!active) return;
     const nextMuted = !active.muted;
     rtcController?.setMuted(nextMuted);
+    getSocket()?.emit('call:mute_state', { callId: active.callId, muted: nextMuted });
     set({ activeCall: { ...active, muted: nextMuted } });
   },
 
@@ -724,7 +775,16 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     ensureLifecycleListeners();
     const active = get().activeCall;
     if (active) {
+      getSocket()?.emit('call:busy', { callId: payload.id });
       return;
+    }
+
+    void prefetchIceServers();
+    getSocket()?.emit('call:ringing', { callId: payload.id });
+    try {
+      Vibration?.vibrate?.([0, 600, 400], true);
+    } catch {
+      // Non-fatal
     }
 
     const peer: UserPublicProfile = payload.peer ?? {
@@ -754,6 +814,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
   handleCallAcceptedEvent: async (payload) => {
     const active = get().activeCall;
     if (!active || active.callId !== payload.callId || !rtcController) return;
+    stopRingAlert();
 
     set({
       activeCall: {
@@ -891,6 +952,21 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
       cleanupRtc();
       set({ activeCall: null, callError: 'Recipient is busy on another call.' });
     }
+  },
+
+  handlePeerMutedEvent: ({ callId, muted }) => {
+    set((s) =>
+      s.activeCall?.callId === callId
+        ? { activeCall: { ...s.activeCall, peerMuted: Boolean(muted) } }
+        : s,
+    );
+  },
+
+  handleMuteSyncedEvent: ({ callId, muted }) => {
+    const active = get().activeCall;
+    if (!active || active.callId !== callId) return;
+    rtcController?.setMuted(Boolean(muted));
+    set({ activeCall: { ...active, muted: Boolean(muted) } });
   },
 
   handleRemoteOffer: async ({ callId, sdp, mediaFingerprint }) => {

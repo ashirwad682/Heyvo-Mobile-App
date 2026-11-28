@@ -131,22 +131,60 @@ export class HeyvoWebRtcController {
   async startLocalMedia(callType: CallType): Promise<any> {
     await requestCallMediaPermissions(callType);
     const { mediaDevices } = loadWebRtc();
-    const stream = await mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-      video:
-        callType === 'video'
-          ? {
-              facingMode: this.facingMode,
-              width: { ideal: 1280 },
-              height: { ideal: 720 },
-              frameRate: { ideal: 30, max: 30 },
-            }
-          : false,
-    });
+
+    // Network-aware initial video constraints matching website's 2g/3g/4g adaptive capture
+    let videoProfile: { width: number; height: number; frameRate: number } = {
+      width: 1280,
+      height: 720,
+      frameRate: 30,
+    };
+    if (callType === 'video') {
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const NetInfo = require('@react-native-community/netinfo')?.default ?? require('@react-native-community/netinfo');
+        const net = await NetInfo?.fetch?.();
+        const gen = net?.details?.cellularGeneration as string | undefined;
+        if (net?.type === 'cellular') {
+          if (gen === '2g') {
+            videoProfile = { width: 480, height: 360, frameRate: 15 };
+          } else if (gen === '3g') {
+            videoProfile = { width: 640, height: 480, frameRate: 20 };
+          }
+        }
+      } catch {
+        // Default to 720p30 when NetInfo is unavailable
+      }
+    }
+
+    const audioConstraints = {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+      channelCount: 1,
+      sampleRate: 48000,
+    };
+
+    let stream: any;
+    try {
+      stream = await mediaDevices.getUserMedia({
+        audio: audioConstraints,
+        video:
+          callType === 'video'
+            ? {
+                facingMode: this.facingMode,
+                width: { ideal: videoProfile.width },
+                height: { ideal: videoProfile.height },
+                frameRate: { ideal: videoProfile.frameRate, max: videoProfile.frameRate },
+              }
+            : false,
+      });
+    } catch {
+      // Progressive fallback to VGA / unconstrained video if HD camera profile fails
+      stream = await mediaDevices.getUserMedia({
+        audio: audioConstraints,
+        video: callType === 'video' ? { facingMode: this.facingMode } : false,
+      });
+    }
     this.localStream = stream;
     return stream;
   }
