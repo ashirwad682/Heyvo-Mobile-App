@@ -1,0 +1,480 @@
+/**
+ * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
+ * Proprietary Software — HEYVO Mobile Application.
+ */
+import React, { useEffect, useState } from 'react';
+import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { LinearGradient } from 'expo-linear-gradient';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import {
+  Bluetooth,
+  Check,
+  Headphones,
+  Mic,
+  MicOff,
+  Phone,
+  PhoneOff,
+  RefreshCw,
+  ShieldCheck,
+  Video,
+  VideoOff,
+  Volume2,
+  VolumeX,
+  Wifi,
+} from 'lucide-react-native';
+import { AvatarBadge } from '../../../src/components/GlassPrimitives';
+import { useCallStore } from '../../../src/store/useCallStore';
+import { useThemeStore } from '../../../src/store/useThemeStore';
+import { getAtHandle, getPrimaryDisplayName } from '../../../src/utils/profile';
+import { formatDurationClock } from '../../../src/utils/time';
+import { RADII, SPACING } from '../../../src/theme/tokens';
+
+function getRtcViewComponent(): React.ComponentType<{
+  streamURL: string;
+  objectFit?: 'contain' | 'cover';
+  mirror?: boolean;
+  zOrder?: number;
+  style?: object;
+}> | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    return require('react-native-webrtc').RTCView ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export default function ActiveCallScreen() {
+  const { callId, type } = useLocalSearchParams<{ callId: string; type: 'audio' | 'video' }>();
+  const router = useRouter();
+  const palette = useThemeStore((s) => s.palette);
+  const activeCall = useCallStore((s) => s.activeCall);
+  const callError = useCallStore((s) => s.callError);
+  const toggleMute = useCallStore((s) => s.toggleMute);
+  const toggleCamera = useCallStore((s) => s.toggleCamera);
+  const toggleSpeaker = useCallStore((s) => s.toggleSpeaker);
+  const selectAudioRoute = useCallStore((s) => s.selectAudioRoute);
+  const refreshAudioRoutes = useCallStore((s) => s.refreshAudioRoutes);
+  const switchCamera = useCallStore((s) => s.switchCamera);
+  const restartIce = useCallStore((s) => s.restartIce);
+  const endActiveCall = useCallStore((s) => s.endActiveCall);
+
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [showAudioPicker, setShowAudioPicker] = useState(false);
+  const RtcView = getRtcViewComponent();
+
+  useEffect(() => {
+    void refreshAudioRoutes();
+  }, [refreshAudioRoutes]);
+
+  useEffect(() => {
+    if (!activeCall?.connectedAt) {
+      setElapsedSec(0);
+      return;
+    }
+    const base = new Date(activeCall.connectedAt).getTime();
+    const tick = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - base) / 1000)));
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [activeCall?.connectedAt]);
+
+  // Dismiss gracefully if active call ends cleanly from remote side
+  useEffect(() => {
+    if (!activeCall) {
+      const t = setTimeout(() => {
+        if (!useCallStore.getState().activeCall && router.canGoBack()) {
+          router.back();
+        }
+      }, 650);
+      return () => clearTimeout(t);
+    }
+  }, [activeCall, router]);
+
+  const isVideo = (activeCall?.callType ?? type) === 'video';
+  const hasRemoteVideo = Boolean(
+    isVideo && RtcView && activeCall?.remoteStream && activeCall.remoteStream.toURL,
+  );
+  const hasLocalVideo = Boolean(
+    isVideo &&
+      RtcView &&
+      activeCall?.cameraEnabled &&
+      activeCall?.localStream &&
+      activeCall.localStream.toURL,
+  );
+
+  const activeRoute = activeCall?.activeAudioRoute;
+  const audioLabel = activeRoute
+    ? activeRoute.type === 'bluetooth'
+      ? 'Bluetooth'
+      : activeRoute.type === 'headset'
+        ? 'Headset'
+        : activeRoute.type === 'speaker'
+          ? 'Speaker'
+          : 'Earpiece'
+    : activeCall?.speakerOn
+      ? 'Speaker'
+      : 'Earpiece';
+  const hasExternalRoutes = (activeCall?.audioRoutes?.length ?? 0) > 2;
+
+  const statusText = !activeCall
+    ? 'Call Ended'
+    : activeCall.peerReconnecting
+      ? 'Peer reconnecting (15s grace)…'
+      : activeCall.status === 'reconnecting' || activeCall.recoveringConnection
+        ? 'Reconnecting media…'
+        : activeCall.status === 'connected' && activeCall.connectedAt
+          ? formatDurationClock(elapsedSec)
+          : activeCall.status === 'connecting'
+            ? 'Connecting DTLS-SRTP…'
+            : activeCall.status === 'ringing'
+            ? 'Ringing…'
+            : 'Calling…';
+
+  return (
+    <LinearGradient colors={palette.callBgGradient} style={styles.root}>
+      {hasRemoteVideo && RtcView ? (
+        <RtcView
+          streamURL={activeCall!.remoteStream.toURL()}
+          objectFit="cover"
+          zOrder={0}
+          style={StyleSheet.absoluteFill}
+        />
+      ) : null}
+
+      <SafeAreaView style={styles.overlay}>
+        <View style={styles.topBar}>
+          <View style={styles.encBadge}>
+            <ShieldCheck size={14} color="#60A5FA" />
+            <Text style={styles.encText}>
+              DTLS-SRTP{' '}
+              {activeCall?.remoteFingerprint
+                ? `· ${activeCall.remoteFingerprint.slice(0, 14)}…`
+                : 'Encrypted'}
+            </Text>
+          </View>
+
+          {activeCall?.quality.rttMs !== null && activeCall?.quality.rttMs !== undefined ? (
+            <View style={styles.qualityPill}>
+              <Wifi size={12} color="#34D399" />
+              <Text style={styles.qualityText}>{activeCall.quality.rttMs} ms</Text>
+            </View>
+          ) : null}
+        </View>
+
+        {!hasRemoteVideo ? (
+          <View style={styles.avatarStage}>
+            <AvatarBadge
+              username={activeCall?.peer.username ?? 'Call'}
+              displayName={activeCall?.peer.displayName}
+              avatarUrl={activeCall?.peer.avatarUrl}
+              size={114}
+            />
+            <Text style={styles.peerTitle}>{getPrimaryDisplayName(activeCall?.peer, 'Connecting')}</Text>
+            {activeCall?.peer.displayName ? (
+              <Text style={styles.handleSub}>{getAtHandle(activeCall.peer)}</Text>
+            ) : null}
+            <Text style={styles.statusLabel}>{statusText}</Text>
+            {callError ? <Text style={styles.errorBanner}>{callError}</Text> : null}
+          </View>
+        ) : (
+          <View style={styles.videoTopName}>
+            <Text style={styles.peerTitleSmall}>{getPrimaryDisplayName(activeCall?.peer)}</Text>
+            <Text style={styles.statusLabel}>{statusText}</Text>
+          </View>
+        )}
+
+        {hasLocalVideo && RtcView ? (
+          <View style={styles.localPip}>
+            <RtcView
+              streamURL={activeCall!.localStream.toURL()}
+              objectFit="cover"
+              mirror
+              zOrder={1}
+              style={{ flex: 1 }}
+            />
+          </View>
+        ) : null}
+
+        <View style={styles.controlsArea}>
+          {activeCall?.status === 'reconnecting' || activeCall?.peerReconnecting || activeCall?.recoveringConnection ? (
+            <Pressable onPress={() => void restartIce()} style={styles.retryPill}>
+              <RefreshCw size={14} color="#FFFFFF" />
+              <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 12.5 }}>
+                {activeCall?.peerReconnecting ? 'Peer Reconnecting… Tap to Sync' : 'Reconnect Media'}
+              </Text>
+            </Pressable>
+          ) : null}
+
+          <View style={styles.dock}>
+            <ControlButton
+              icon={
+                activeCall?.muted ? (
+                  <MicOff size={22} color="#FFFFFF" />
+                ) : (
+                  <Mic size={22} color="#FFFFFF" />
+                )
+              }
+              label={activeCall?.muted ? 'Unmute' : 'Mute'}
+              active={Boolean(activeCall?.muted)}
+              onPress={toggleMute}
+            />
+
+            <ControlButton
+              icon={
+                activeRoute?.type === 'bluetooth' ? (
+                  <Bluetooth size={22} color="#FFFFFF" />
+                ) : activeRoute?.type === 'headset' ? (
+                  <Headphones size={22} color="#FFFFFF" />
+                ) : activeCall?.speakerOn ? (
+                  <Volume2 size={22} color="#FFFFFF" />
+                ) : (
+                  <VolumeX size={22} color="#FFFFFF" />
+                )
+              }
+              label={audioLabel}
+              active={Boolean(activeCall?.speakerOn || activeRoute?.type === 'bluetooth' || activeRoute?.type === 'headset')}
+              onPress={() => {
+                if (hasExternalRoutes) {
+                  void refreshAudioRoutes();
+                  setShowAudioPicker(true);
+                } else {
+                  toggleSpeaker();
+                }
+              }}
+              onLongPress={() => {
+                void refreshAudioRoutes();
+                setShowAudioPicker(true);
+              }}
+            />
+
+            {isVideo ? (
+              <>
+                <ControlButton
+                  icon={
+                    activeCall?.cameraEnabled ? (
+                      <Video size={22} color="#FFFFFF" />
+                    ) : (
+                      <VideoOff size={22} color="#FFFFFF" />
+                    )
+                  }
+                  label={activeCall?.cameraEnabled ? 'Camera' : 'Cam Off'}
+                  active={activeCall?.cameraEnabled === false}
+                  onPress={toggleCamera}
+                />
+                <ControlButton
+                  icon={<RefreshCw size={22} color="#FFFFFF" />}
+                  label="Flip"
+                  onPress={switchCamera}
+                />
+              </>
+            ) : null}
+
+            <Pressable
+              onPress={async () => {
+                await endActiveCall('hangup');
+                if (router.canGoBack()) router.back();
+              }}
+              style={[styles.endBtn, { backgroundColor: '#EF4444' }]}
+              accessibilityLabel={`End call ${callId}`}
+            >
+              <PhoneOff size={24} color="#FFFFFF" />
+            </Pressable>
+          </View>
+        </View>
+      </SafeAreaView>
+
+      <Modal
+        visible={showAudioPicker}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowAudioPicker(false)}
+      >
+        <Pressable style={styles.routeBackdrop} onPress={() => setShowAudioPicker(false)}>
+          <View style={styles.routeSheet}>
+            <Text style={styles.routeTitle}>Audio Output Route</Text>
+            {(activeCall?.audioRoutes ?? []).map((route) => {
+              const IconComp =
+                route.type === 'bluetooth'
+                  ? Bluetooth
+                  : route.type === 'headset'
+                    ? Headphones
+                    : route.type === 'speaker'
+                      ? Volume2
+                      : Phone;
+              return (
+                <Pressable
+                  key={route.id}
+                  style={[styles.routeRow, route.selected && styles.routeRowActive]}
+                  onPress={() => {
+                    void selectAudioRoute(route);
+                    setShowAudioPicker(false);
+                  }}
+                >
+                  <IconComp size={18} color={route.selected ? '#60A5FA' : '#CBD5E1'} />
+                  <Text style={styles.routeRowText}>{route.name}</Text>
+                  {route.selected ? <Check size={16} color="#60A5FA" /> : null}
+                </Pressable>
+              );
+            })}
+          </View>
+        </Pressable>
+      </Modal>
+    </LinearGradient>
+  );
+}
+
+const ControlButton: React.FC<{
+  icon: React.ReactNode;
+  label: string;
+  active?: boolean;
+  onPress: () => void;
+  onLongPress?: () => void;
+}> = ({ icon, label, active, onPress, onLongPress }) => (
+  <Pressable onPress={onPress} onLongPress={onLongPress} style={styles.ctrlCol} hitSlop={6}>
+    <View
+      style={[
+        styles.ctrlCircle,
+        { backgroundColor: active ? 'rgba(59, 130, 246, 0.72)' : 'rgba(255, 255, 255, 0.16)' },
+      ]}
+    >
+      {icon}
+    </View>
+    <Text style={styles.ctrlLabel}>{label}</Text>
+  </Pressable>
+);
+
+const styles = StyleSheet.create({
+  root: { flex: 1 },
+  overlay: { flex: 1, justifyContent: 'space-between', padding: SPACING.lg },
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  encBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(15, 23, 42, 0.72)',
+    borderWidth: 1,
+    borderColor: 'rgba(96, 165, 250, 0.35)',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  encText: { color: '#E2E8F0', fontSize: 12, fontWeight: '600' },
+  qualityPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(15, 23, 42, 0.72)',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  qualityText: { color: '#34D399', fontSize: 12, fontWeight: '700' },
+  avatarStage: { alignItems: 'center', gap: 12 },
+  peerTitle: { color: '#FFFFFF', fontSize: 28, fontWeight: '800', marginTop: 8 },
+  handleSub: { color: '#94A3B8', fontSize: 14, fontWeight: '600' },
+  routeBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(2, 6, 23, 0.72)',
+    justifyContent: 'flex-end',
+    padding: SPACING.lg,
+  },
+  routeSheet: {
+    backgroundColor: '#0F172A',
+    borderRadius: RADII.xl,
+    borderWidth: 1,
+    borderColor: 'rgba(148, 163, 184, 0.25)',
+    padding: SPACING.md,
+    gap: 8,
+  },
+  routeTitle: {
+    color: '#F8FAFC',
+    fontSize: 15,
+    fontWeight: '700',
+    marginBottom: 4,
+    paddingHorizontal: 6,
+  },
+  routeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+    borderRadius: RADII.md,
+  },
+  routeRowActive: {
+    backgroundColor: 'rgba(59, 130, 246, 0.16)',
+  },
+  routeRowText: {
+    flex: 1,
+    color: '#F1F5F9',
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  peerTitleSmall: {
+    color: '#FFFFFF',
+    fontSize: 20,
+    fontWeight: '800',
+    textShadowColor: 'rgba(0,0,0,0.6)',
+    textShadowRadius: 6,
+  },
+  videoTopName: { alignItems: 'center', marginTop: 8, gap: 4 },
+  statusLabel: { color: '#CBD5E1', fontSize: 16, fontWeight: '600' },
+  errorBanner: { color: '#FCA5A5', fontSize: 13.5, fontWeight: '600', textAlign: 'center' },
+  localPip: {
+    position: 'absolute',
+    right: 18,
+    bottom: 144,
+    width: 112,
+    height: 158,
+    borderRadius: RADII.lg,
+    overflow: 'hidden',
+    borderWidth: 2,
+    borderColor: 'rgba(255,255,255,0.45)',
+    backgroundColor: '#0F172A',
+  },
+  controlsArea: { alignItems: 'center', gap: 12 },
+  retryPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#2563EB',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 999,
+  },
+  dock: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-around',
+    width: '100%',
+    backgroundColor: 'rgba(15, 23, 42, 0.80)',
+    borderRadius: RADII.xxl,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.16)',
+    paddingVertical: 14,
+    paddingHorizontal: 12,
+  },
+  ctrlCol: { alignItems: 'center', gap: 5 },
+  ctrlCircle: {
+    width: 50,
+    height: 50,
+    borderRadius: 25,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ctrlLabel: { color: '#CBD5E1', fontSize: 11, fontWeight: '600' },
+  endBtn: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+});

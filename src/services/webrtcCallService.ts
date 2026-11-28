@@ -1,0 +1,449 @@
+/**
+ * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
+ * Proprietary Software — HEYVO Mobile Application.
+ */
+import type { CallType } from '@aevra/shared';
+import { api } from './api';
+import {
+  clearIceServerCache,
+  computeCallQualityFromStatsReport,
+  fetchCachedIceServers,
+  getVideoAdaptiveProfile,
+  isPolitePeer,
+  prefetchCachedIceServers,
+  type CallQualityMetrics,
+  type CallQualityTier,
+  type IceServerConfig,
+  type IceServerResponse,
+  type PreviousRtpSample,
+} from './callMediaUtils';
+
+export type { CallQualityMetrics, CallQualityTier, IceServerConfig, IceServerResponse };
+
+interface WebRtcModuleShape {
+  RTCPeerConnection: new (config: { iceServers: IceServerConfig[] }) => any;
+  RTCSessionDescription: new (init: { type: string; sdp?: string }) => any;
+  RTCIceCandidate: new (init: Record<string, unknown>) => any;
+  mediaDevices: {
+    getUserMedia(constraints: unknown): Promise<any>;
+  };
+}
+
+function loadWebRtc(): WebRtcModuleShape {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return require('react-native-webrtc');
+}
+
+export function extractSdpFingerprint(sdp: string | undefined): string | null {
+  if (!sdp) return null;
+  const line = sdp.split(/\r?\n/).find((l) => l.startsWith('a=fingerprint:'));
+  if (!line) return null;
+  return line.slice('a=fingerprint:'.length).trim();
+}
+
+export async function getCachedIceServers(forceRefresh = false): Promise<IceServerConfig[]> {
+  return fetchCachedIceServers(
+    () => api.get<IceServerResponse>('/calls/ice-servers'),
+    forceRefresh,
+  );
+}
+
+export async function prefetchIceServers(): Promise<IceServerConfig[]> {
+  return prefetchCachedIceServers(() => api.get<IceServerResponse>('/calls/ice-servers'));
+}
+
+export { clearIceServerCache };
+
+export class HeyvoWebRtcController {
+  private pc: any = null;
+  private localStream: any = null;
+  private remoteStream: any = null;
+  private remoteTrackIds = new Set<string>();
+  private pendingCandidates: Record<string, unknown>[] = [];
+  private facingMode: 'user' | 'environment' = 'user';
+  private polite = false;
+  private makingOffer = false;
+  private ignoreOffer = false;
+  private isSettingRemoteAnswerPending = false;
+  private pendingIceRestart = false;
+  private disconnectedRestartTimer: ReturnType<typeof setTimeout> | null = null;
+  private prevRtpSample: PreviousRtpSample | null = null;
+  private currentAdaptiveTier: CallQualityTier | null = null;
+  private mediaConnectedFired = false;
+
+  private callbacks: {
+    onLocalSdp?: (sdp: { type: 'offer' | 'answer'; sdp: string }, fingerprint: string | null) => void;
+    onMediaConnected?: () => void;
+    onIceRestartRequested?: () => void;
+  } = {};
+
+  async startLocalMedia(callType: CallType): Promise<any> {
+    const { mediaDevices } = loadWebRtc();
+    const stream = await mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+      video:
+        callType === 'video'
+          ? {
+              facingMode: this.facingMode,
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+              frameRate: { ideal: 30, max: 30 },
+            }
+          : false,
+    });
+    this.localStream = stream;
+    return stream;
+  }
+
+  private async configureSenderParameters(sender: any, kind: 'audio' | 'video'): Promise<void> {
+    if (!sender || typeof sender.getParameters !== 'function' || typeof sender.setParameters !== 'function') {
+      return;
+    }
+    try {
+      const params = sender.getParameters();
+      if (!params || !Array.isArray(params.encodings)) return;
+      if (params.encodings.length === 0) {
+        params.encodings = [{}];
+      }
+      if (kind === 'audio') {
+        params.encodings[0].priority = 'high';
+        params.encodings[0].networkPriority = 'high';
+      } else {
+        const profile = getVideoAdaptiveProfile(this.currentAdaptiveTier ?? 'good');
+        params.encodings[0].maxBitrate = profile.maxBitrate;
+        params.encodings[0].maxFramerate = profile.maxFramerate;
+        params.encodings[0].scaleResolutionDownBy = profile.scaleResolutionDownBy;
+      }
+      await sender.setParameters(params);
+    } catch {
+      // Non-fatal on drivers that restrict dynamic sender params
+    }
+  }
+
+  async applyAdaptiveVideoBitrate(tier: CallQualityTier): Promise<void> {
+    if (!this.pc || this.currentAdaptiveTier === tier) return;
+    this.currentAdaptiveTier = tier;
+    const senders: any[] = typeof this.pc.getSenders === 'function' ? this.pc.getSenders() : [];
+    const videoSenders = senders.filter((s) => s?.track?.kind === 'video');
+    for (const sender of videoSenders) {
+      await this.configureSenderParameters(sender, 'video');
+    }
+  }
+
+  async createPeerConnection(opts: {
+    selfUserId?: string | null;
+    peerUserId?: string | null;
+    onIceCandidate: (candidate: Record<string, unknown>) => void;
+    onRemoteStream: (stream: any) => void;
+    onConnectionStateChange: (state: string) => void;
+    onMediaConnected?: () => void;
+    onLocalSdp?: (sdp: { type: 'offer' | 'answer'; sdp: string }, fingerprint: string | null) => void;
+  }): Promise<any> {
+    const { RTCPeerConnection } = loadWebRtc();
+    this.polite = isPolitePeer(opts.selfUserId, opts.peerUserId);
+    this.callbacks = {
+      onLocalSdp: opts.onLocalSdp,
+      onMediaConnected: opts.onMediaConnected,
+    };
+
+    const iceServers = await getCachedIceServers();
+    const pc = new RTCPeerConnection({ iceServers });
+    this.pc = pc;
+    this.remoteTrackIds.clear();
+    this.remoteStream = null;
+    this.mediaConnectedFired = false;
+
+    if (this.localStream) {
+      const tracks = this.localStream.getTracks();
+      for (const track of tracks) {
+        const sender = pc.addTrack(track, this.localStream);
+        if (track.kind === 'audio' || track.kind === 'video') {
+          void this.configureSenderParameters(sender, track.kind);
+        }
+      }
+    }
+
+    pc.onicecandidate = (event: any) => {
+      if (event.candidate) {
+        const c = event.candidate;
+        opts.onIceCandidate({
+          candidate: c.candidate,
+          sdpMid: c.sdpMid,
+          sdpMLineIndex: c.sdpMLineIndex,
+        });
+      }
+    };
+
+    // Single authoritative remote audio/video stream attachment (prevents duplicate audio playback)
+    pc.ontrack = (event: any) => {
+      const incomingStream = event.streams?.[0] ?? null;
+      const track = event.track;
+      if (track && this.remoteTrackIds.has(track.id)) {
+        return;
+      }
+      if (track) {
+        this.remoteTrackIds.add(track.id);
+        track.enabled = true;
+      }
+
+      if (incomingStream) {
+        if (!this.remoteStream || this.remoteStream.id !== incomingStream.id) {
+          this.remoteStream = incomingStream;
+          opts.onRemoteStream(incomingStream);
+        } else {
+          opts.onRemoteStream(this.remoteStream);
+        }
+      } else if (track) {
+        if (!this.remoteStream) {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          const { MediaStream } = require('react-native-webrtc');
+          this.remoteStream = new MediaStream([track]);
+        } else {
+          this.remoteStream.addTrack(track);
+        }
+        opts.onRemoteStream(this.remoteStream);
+      }
+    };
+
+    const handleStateTransition = (state: string) => {
+      opts.onConnectionStateChange(state);
+      if (state === 'connected' || state === 'completed') {
+        if (this.disconnectedRestartTimer) {
+          clearTimeout(this.disconnectedRestartTimer);
+          this.disconnectedRestartTimer = null;
+        }
+        if (!this.mediaConnectedFired) {
+          this.mediaConnectedFired = true;
+          this.callbacks.onMediaConnected?.();
+        }
+      } else if (state === 'disconnected') {
+        if (!this.disconnectedRestartTimer) {
+          this.disconnectedRestartTimer = setTimeout(() => {
+            this.disconnectedRestartTimer = null;
+            void this.restartIceAndOffer();
+          }, 1800);
+        }
+      } else if (state === 'failed') {
+        if (this.disconnectedRestartTimer) {
+          clearTimeout(this.disconnectedRestartTimer);
+          this.disconnectedRestartTimer = null;
+        }
+        void this.restartIceAndOffer();
+      }
+    };
+
+    pc.onconnectionstatechange = () => {
+      handleStateTransition(pc.connectionState ?? 'connecting');
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      const iceState = pc.iceConnectionState;
+      if (iceState === 'connected' || iceState === 'completed') {
+        handleStateTransition('connected');
+      } else if (iceState === 'disconnected' || iceState === 'failed') {
+        handleStateTransition(iceState);
+      }
+    };
+
+    return pc;
+  }
+
+  async createOffer(options?: { iceRestart?: boolean }): Promise<{
+    sdp: { type: 'offer'; sdp: string };
+    fingerprint: string | null;
+  } | null> {
+    if (!this.pc || this.makingOffer) return null;
+    try {
+      this.makingOffer = true;
+      const offer = await this.pc.createOffer(options?.iceRestart ? { iceRestart: true } : undefined);
+      if (this.pc.signalingState !== 'stable') {
+        return null;
+      }
+      await this.pc.setLocalDescription(offer);
+      const localSdp = this.pc.localDescription?.sdp ?? offer.sdp;
+      const payload = {
+        sdp: { type: 'offer' as const, sdp: localSdp },
+        fingerprint: extractSdpFingerprint(localSdp),
+      };
+      this.callbacks.onLocalSdp?.(payload.sdp, payload.fingerprint);
+      return payload;
+    } finally {
+      this.makingOffer = false;
+      if (this.pendingIceRestart) {
+        this.pendingIceRestart = false;
+        void this.restartIceAndOffer();
+      }
+    }
+  }
+
+  async restartIceAndOffer(): Promise<{
+    sdp: { type: 'offer'; sdp: string };
+    fingerprint: string | null;
+  } | null> {
+    if (!this.pc) return null;
+    if (this.makingOffer || this.pc.signalingState !== 'stable') {
+      this.pendingIceRestart = true;
+      return null;
+    }
+    try {
+      if (typeof this.pc.restartIce === 'function') {
+        this.pc.restartIce();
+      }
+      return await this.createOffer({ iceRestart: true });
+    } catch {
+      return null;
+    }
+  }
+
+  async handleRemoteOffer(sdp: {
+    type: string;
+    sdp?: string;
+  }): Promise<{
+    answer?: { type: 'answer'; sdp: string };
+    fingerprint: string | null;
+    ignored: boolean;
+  }> {
+    if (!this.pc) {
+      throw new Error('Peer connection is not initialized');
+    }
+    const { RTCSessionDescription } = loadWebRtc();
+
+    const readyForOffer =
+      !this.makingOffer &&
+      (this.pc.signalingState === 'stable' || this.isSettingRemoteAnswerPending);
+    const offerCollision = sdp.type === 'offer' && !readyForOffer;
+    this.ignoreOffer = !this.polite && offerCollision;
+
+    if (this.ignoreOffer) {
+      return { fingerprint: null, ignored: true };
+    }
+
+    if (offerCollision && this.polite) {
+      await this.pc.setLocalDescription({ type: 'rollback' });
+    }
+
+    await this.pc.setRemoteDescription(new RTCSessionDescription(sdp));
+    const answer = await this.pc.createAnswer();
+    await this.pc.setLocalDescription(answer);
+    await this.flushPendingIce();
+
+    const localSdp = this.pc.localDescription?.sdp ?? answer.sdp;
+    const answerPayload = { type: 'answer' as const, sdp: localSdp };
+    const fingerprint = extractSdpFingerprint(localSdp);
+    return {
+      answer: answerPayload,
+      fingerprint,
+      ignored: false,
+    };
+  }
+
+  async handleRemoteAnswer(sdp: { type: string; sdp?: string }): Promise<void> {
+    if (!this.pc) return;
+    if (this.pc.signalingState !== 'have-local-offer') {
+      return;
+    }
+    const { RTCSessionDescription } = loadWebRtc();
+    try {
+      this.isSettingRemoteAnswerPending = true;
+      await this.pc.setRemoteDescription(new RTCSessionDescription(sdp));
+      await this.flushPendingIce();
+    } finally {
+      this.isSettingRemoteAnswerPending = false;
+    }
+  }
+
+  async addIceCandidate(candidate: Record<string, unknown>): Promise<void> {
+    if (!this.pc) return;
+    if (this.ignoreOffer) return;
+    if (!this.pc.remoteDescription) {
+      this.pendingCandidates.push(candidate);
+      return;
+    }
+    const { RTCIceCandidate } = loadWebRtc();
+    try {
+      await this.pc.addIceCandidate(new RTCIceCandidate(candidate));
+    } catch {
+      // Ignore stale ICE candidates from superseded ICE generations
+    }
+  }
+
+  private async flushPendingIce(): Promise<void> {
+    if (!this.pc || !this.pc.remoteDescription || this.pendingCandidates.length === 0) return;
+    const { RTCIceCandidate } = loadWebRtc();
+    const queue = this.pendingCandidates.splice(0, this.pendingCandidates.length);
+    for (const c of queue) {
+      try {
+        await this.pc.addIceCandidate(new RTCIceCandidate(c));
+      } catch {
+        // Ignore stale candidate
+      }
+    }
+  }
+
+  setMuted(muted: boolean): void {
+    if (!this.localStream) return;
+    for (const track of this.localStream.getAudioTracks()) {
+      track.enabled = !muted;
+    }
+  }
+
+  setCameraEnabled(enabled: boolean): void {
+    if (!this.localStream) return;
+    for (const track of this.localStream.getVideoTracks()) {
+      track.enabled = enabled;
+    }
+  }
+
+  switchCamera(): void {
+    if (!this.localStream) return;
+    for (const track of this.localStream.getVideoTracks()) {
+      if (typeof track._switchCamera === 'function') {
+        track._switchCamera();
+      }
+    }
+    this.facingMode = this.facingMode === 'user' ? 'environment' : 'user';
+  }
+
+  async getStatsSummary(): Promise<CallQualityMetrics | null> {
+    if (!this.pc) return null;
+    try {
+      const report = await this.pc.getStats();
+      const { metrics, nextSample } = computeCallQualityFromStatsReport(report, this.prevRtpSample);
+      this.prevRtpSample = nextSample;
+      void this.applyAdaptiveVideoBitrate(metrics.quality);
+      return metrics;
+    } catch {
+      return null;
+    }
+  }
+
+  destroy(): void {
+    if (this.disconnectedRestartTimer) {
+      clearTimeout(this.disconnectedRestartTimer);
+      this.disconnectedRestartTimer = null;
+    }
+    try {
+      this.localStream?.getTracks?.().forEach((t: any) => t.stop());
+      this.remoteStream?.getTracks?.().forEach((t: any) => t.stop());
+      this.pc?.close?.();
+    } catch {
+      // Best-effort cleanup
+    }
+    this.pc = null;
+    this.localStream = null;
+    this.remoteStream = null;
+    this.remoteTrackIds.clear();
+    this.pendingCandidates = [];
+    this.prevRtpSample = null;
+    this.currentAdaptiveTier = null;
+    this.makingOffer = false;
+    this.ignoreOffer = false;
+    this.isSettingRemoteAnswerPending = false;
+    this.pendingIceRestart = false;
+    this.mediaConnectedFired = false;
+  }
+}

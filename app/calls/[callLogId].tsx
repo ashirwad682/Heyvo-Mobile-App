@@ -1,0 +1,226 @@
+/**
+ * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
+ * Proprietary Software — HEYVO Mobile Application.
+ */
+import React, { useEffect, useState } from 'react';
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import {
+  ArrowLeft,
+  MessageSquare,
+  Phone,
+  PhoneIncoming,
+  PhoneMissed,
+  PhoneOutgoing,
+  Trash2,
+  Video,
+} from 'lucide-react-native';
+import { formatCallLogDuration, type CallLogEntry } from '@aevra/shared';
+import {
+  AvatarBadge,
+  DangerButton,
+  GlassBackground,
+  GlassCard,
+  PrimaryButton,
+  SecondaryButton,
+} from '../../src/components/GlassPrimitives';
+import { api } from '../../src/services/api';
+import { useCallLogStore } from '../../src/store/useCallLogStore';
+import { useCallStore } from '../../src/store/useCallStore';
+import { useThemeStore } from '../../src/store/useThemeStore';
+import { RADII, SPACING } from '../../src/theme/tokens';
+import { getAtHandle, getPrimaryDisplayName } from '../../src/utils/profile';
+import { formatFullDateTime } from '../../src/utils/time';
+
+export default function CallLogDetailScreen() {
+  const { callLogId } = useLocalSearchParams<{ callLogId: string }>();
+  const router = useRouter();
+  const palette = useThemeStore((s) => s.palette);
+  const logs = useCallLogStore((s) => s.logs);
+  const deleteSingleLog = useCallLogStore((s) => s.deleteSingleLog);
+  const initiateCall = useCallStore((s) => s.initiateCall);
+
+  const [entry, setEntry] = useState<CallLogEntry | null>(
+    () => logs.find((l) => l.id === callLogId) ?? null,
+  );
+  const [loading, setLoading] = useState(!entry);
+  const [deleting, setDeleting] = useState(false);
+
+  useEffect(() => {
+    if (!callLogId) return;
+    api
+      .get<{ callLog: CallLogEntry }>(`/call-logs/${callLogId}`)
+      .then((res) => setEntry(res.callLog))
+      .catch(() => undefined)
+      .finally(() => setLoading(false));
+  }, [callLogId]);
+
+  const handleDelete = () => {
+    if (!entry) return;
+    Alert.alert(
+      'Delete Call Log',
+      'Remove this entry strictly from your call history without affecting your messages?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            setDeleting(true);
+            try {
+              await deleteSingleLog(entry.id);
+              router.back();
+            } finally {
+              setDeleting(false);
+            }
+          },
+        },
+      ],
+    );
+  };
+
+  const handleCallback = async (callType: 'audio' | 'video') => {
+    if (!entry) return;
+    const callId = await initiateCall({
+      conversationId: entry.conversationId,
+      peer: {
+        id: entry.contact.id,
+        username: entry.contact.username,
+        displayName: entry.contact.displayName,
+        avatarUrl: entry.contact.avatarUrl ?? null,
+        phoneVerified: entry.contact.phoneVerified,
+      },
+      callType,
+    });
+    if (callId) {
+      router.push(`/call/${callType}/${callId}`);
+    }
+  };
+
+  return (
+    <GlassBackground>
+      <SafeAreaView style={{ flex: 1 }}>
+        <View style={styles.header}>
+          <Pressable onPress={() => router.back()} style={styles.backBtn}>
+            <ArrowLeft size={22} color={palette.textPrimary} />
+            <Text style={[styles.headerTitle, { color: palette.textPrimary }]}>Call Details</Text>
+          </Pressable>
+          {entry ? (
+            <Pressable onPress={handleDelete} hitSlop={8}>
+              <Trash2 size={20} color={palette.error} />
+            </Pressable>
+          ) : null}
+        </View>
+
+        {loading ? (
+          <ActivityIndicator size="large" color={palette.primary} style={{ marginTop: 48 }} />
+        ) : !entry ? (
+          <View style={styles.center}>
+            <Text style={{ color: palette.textSecondary }}>Call log not found.</Text>
+          </View>
+        ) : (
+          <ScrollView contentContainerStyle={styles.content}>
+            <GlassCard style={styles.profileCard} accentBorder>
+              <AvatarBadge
+                username={entry.contact.username}
+                displayName={entry.contact.displayName}
+                avatarUrl={entry.contact.avatarUrl}
+                size={68}
+                isOnline={entry.contact.isOnline}
+              />
+              <Text style={[styles.peerName, { color: palette.textPrimary }]}>
+                {getPrimaryDisplayName(entry.contact)}
+              </Text>
+              {entry.contact.displayName && entry.contact.displayName !== entry.contact.username ? (
+                <Text style={{ fontSize: 13, color: palette.textSecondary, marginTop: -6 }}>
+                  {getAtHandle(entry.contact)}
+                </Text>
+              ) : null}
+              <View style={styles.statusRow}>
+                {entry.callStatus === 'missed' || entry.callStatus === 'declined' ? (
+                  <PhoneMissed size={16} color={palette.error} />
+                ) : entry.direction === 'incoming' ? (
+                  <PhoneIncoming size={16} color={palette.success} />
+                ) : (
+                  <PhoneOutgoing size={16} color={palette.primary} />
+                )}
+                <Text style={{ color: palette.textSecondary, fontWeight: '600', fontSize: 14 }}>
+                  {entry.direction.toUpperCase()} {entry.callType.toUpperCase()} · {entry.callStatus.toUpperCase()}
+                </Text>
+              </View>
+            </GlassCard>
+
+            <GlassCard style={styles.metaCard}>
+              <DetailRow label="Started" value={formatFullDateTime(entry.startedAt)} palette={palette} />
+              <DetailRow
+                label="Answered"
+                value={entry.answeredAt ? formatFullDateTime(entry.answeredAt) : 'Unanswered'}
+                palette={palette}
+              />
+              <DetailRow label="Ended" value={formatFullDateTime(entry.endedAt)} palette={palette} />
+              <DetailRow
+                label="Duration"
+                value={formatCallLogDuration(entry.durationSeconds)}
+                palette={palette}
+              />
+            </GlassCard>
+
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <PrimaryButton
+                title="Voice Call"
+                onPress={() => void handleCallback('audio')}
+                icon={<Phone size={16} color="#FFFFFF" />}
+                style={{ flex: 1 }}
+              />
+              <SecondaryButton
+                title="Video Call"
+                onPress={() => void handleCallback('video')}
+                icon={<Video size={16} color={palette.primary} />}
+                style={{ flex: 1 }}
+              />
+            </View>
+
+            <SecondaryButton
+              title="Open Encrypted Chat"
+              onPress={() => router.push(`/chat/${entry.conversationId}`)}
+              icon={<MessageSquare size={16} color={palette.primary} />}
+            />
+
+            <DangerButton title="Delete This Call Log" onPress={handleDelete} loading={deleting} />
+          </ScrollView>
+        )}
+      </SafeAreaView>
+    </GlassBackground>
+  );
+}
+
+const DetailRow: React.FC<{
+  label: string;
+  value: string;
+  palette: ReturnType<typeof useThemeStore.getState>['palette'];
+}> = ({ label, value, palette }) => (
+  <View style={styles.detailRow}>
+    <Text style={{ fontSize: 13.5, color: palette.textSecondary, fontWeight: '600' }}>{label}</Text>
+    <Text style={{ fontSize: 13.5, color: palette.textPrimary, fontWeight: '600' }}>{value}</Text>
+  </View>
+);
+
+const styles = StyleSheet.create({
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: SPACING.md,
+  },
+  backBtn: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  headerTitle: { fontSize: 19, fontWeight: '800' },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  content: { padding: SPACING.lg, gap: SPACING.md, paddingBottom: 32 },
+  profileCard: { padding: SPACING.xl, alignItems: 'center', gap: 10 },
+  peerName: { fontSize: 22, fontWeight: '800', marginTop: 4 },
+  statusRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  metaCard: { padding: SPACING.lg, gap: 12 },
+  detailRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+});

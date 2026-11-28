@@ -1,0 +1,561 @@
+/**
+ * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
+ * Proprietary Software — HEYVO Mobile Application.
+ */
+import React from 'react';
+import {
+  ActivityIndicator,
+  Image,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type PressableProps,
+  type StyleProp,
+  type TextInputProps,
+  type ViewStyle,
+} from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
+import * as Haptics from 'expo-haptics';
+import Svg, { Circle, G, Line, Path, Rect } from 'react-native-svg';
+import { Check, CheckCheck, Clock, Lock, ShieldCheck } from 'lucide-react-native';
+import { useThemeStore } from '../store/useThemeStore';
+import { RADII, SPACING } from '../theme/tokens';
+import { getAvatarInitials } from '../utils/profile';
+
+export const GlassBackground: React.FC<{
+  children: React.ReactNode;
+  style?: StyleProp<ViewStyle>;
+}> = ({ children, style }) => {
+  const palette = useThemeStore((s) => s.palette);
+  return (
+    <LinearGradient
+      colors={
+        palette.mode === 'dark'
+          ? ['#070B14', '#0B1222', '#0E172A']
+          : ['#F8FAFC', '#F1F5F9', '#EDF3FA']
+      }
+      start={{ x: 0, y: 0 }}
+      end={{ x: 1, y: 1 }}
+      style={[{ flex: 1 }, style]}
+    >
+      {children}
+    </LinearGradient>
+  );
+};
+
+/**
+ * Calm frosted atmospheric gradient for Account & Settings screens without chat doodles (aa50706).
+ */
+export const SettingsAmbientBackground: React.FC<{
+  children: React.ReactNode;
+  style?: StyleProp<ViewStyle>;
+}> = ({ children, style }) => {
+  const palette = useThemeStore((s) => s.palette);
+  const isDark = palette.mode === 'dark';
+  return (
+    <LinearGradient
+      colors={
+        isDark
+          ? ['#050B16', '#0A1628', '#0D1F3C', '#07101E']
+          : ['#EBF3FF', '#F4F8FF', '#EFF6FF', '#E6EEFD']
+      }
+      start={{ x: 0, y: 0 }}
+      end={{ x: 1, y: 1 }}
+      style={[{ flex: 1 }, style]}
+    >
+      <View
+        pointerEvents="none"
+        style={[
+          styles.ambientGlowTop,
+          {
+            backgroundColor: isDark
+              ? 'rgba(56, 189, 248, 0.10)'
+              : 'rgba(59, 130, 246, 0.12)',
+          },
+        ]}
+      />
+      <View
+        pointerEvents="none"
+        style={[
+          styles.ambientGlowBottom,
+          {
+            backgroundColor: isDark
+              ? 'rgba(37, 99, 235, 0.08)'
+              : 'rgba(147, 197, 253, 0.16)',
+          },
+        ]}
+      />
+      {children}
+    </LinearGradient>
+  );
+};
+
+export const GlassCard: React.FC<{
+  children: React.ReactNode;
+  style?: StyleProp<ViewStyle>;
+  accentBorder?: boolean;
+}> = ({ children, style, accentBorder = false }) => {
+  const palette = useThemeStore((s) => s.palette);
+  return (
+    <View
+      style={[
+        {
+          backgroundColor: palette.glassCard,
+          borderColor: accentBorder ? palette.glassAccentBorder : palette.glassBorder,
+          borderWidth: 1,
+          borderRadius: RADII.xl,
+          shadowColor: '#0F172A',
+          shadowOpacity: palette.mode === 'dark' ? 0.35 : 0.08,
+          shadowRadius: 16,
+          shadowOffset: { width: 0, height: 6 },
+          elevation: palette.mode === 'dark' ? 6 : 3,
+        },
+        style,
+      ]}
+    >
+      {children}
+    </View>
+  );
+};
+
+export const HeyvoLogoMark: React.FC<{ size?: number }> = ({ size = 48 }) => {
+  const palette = useThemeStore((s) => s.palette);
+  return (
+    <LinearGradient
+      colors={palette.outBubbleGradient}
+      start={{ x: 0, y: 0 }}
+      end={{ x: 1, y: 1 }}
+      style={{
+        width: size,
+        height: size,
+        borderRadius: Math.round(size * 0.28),
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      <Svg width={size * 0.62} height={size * 0.62} viewBox="0 0 40 40" fill="none">
+        <Path
+          d="M8 6h24a5 5 0 0 1 5 5v15a5 5 0 0 1-5 5H17l-7 6v-6H8a5 5 0 0 1-5-5V11a5 5 0 0 1 5-5Z"
+          fill="#FFFFFF"
+        />
+        <Rect x="13.5" y="15" width="3" height="9" rx="1.5" fill={palette.primaryDark} />
+        <Rect x="18.5" y="12.5" width="3" height="14" rx="1.5" fill={palette.primaryDark} />
+        <Rect x="23.5" y="15" width="3" height="9" rx="1.5" fill={palette.primaryDark} />
+      </Svg>
+    </LinearGradient>
+  );
+};
+
+export const PrimaryButton: React.FC<{
+  title: string;
+  onPress: () => void;
+  disabled?: boolean;
+  loading?: boolean;
+  style?: StyleProp<ViewStyle>;
+  icon?: React.ReactNode;
+}> = ({ title, onPress, disabled, loading, style, icon }) => {
+  const palette = useThemeStore((s) => s.palette);
+  const isDisabled = Boolean(disabled || loading);
+  return (
+    <Pressable
+      onPress={() => {
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
+        onPress();
+      }}
+      disabled={isDisabled}
+      style={({ pressed }) => [
+        { opacity: isDisabled ? 0.55 : pressed ? 0.88 : 1 },
+        style,
+      ]}
+      accessibilityRole="button"
+      accessibilityLabel={title}
+    >
+      <LinearGradient
+        colors={palette.outBubbleGradient}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={styles.buttonBase}
+      >
+        {loading ? (
+          <ActivityIndicator color="#FFFFFF" size="small" />
+        ) : (
+          <View style={styles.buttonRow}>
+            {icon}
+            <Text style={styles.primaryBtnText}>{title}</Text>
+          </View>
+        )}
+      </LinearGradient>
+    </Pressable>
+  );
+};
+
+export const SecondaryButton: React.FC<{
+  title: string;
+  onPress: () => void;
+  disabled?: boolean;
+  style?: StyleProp<ViewStyle>;
+  icon?: React.ReactNode;
+}> = ({ title, onPress, disabled, style, icon }) => {
+  const palette = useThemeStore((s) => s.palette);
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      style={({ pressed }) => [
+        styles.buttonBase,
+        {
+          backgroundColor: palette.primarySoft,
+          borderWidth: 1,
+          borderColor: palette.glassAccentBorder,
+          opacity: disabled ? 0.5 : pressed ? 0.85 : 1,
+        },
+        style,
+      ]}
+      accessibilityRole="button"
+      accessibilityLabel={title}
+    >
+      <View style={styles.buttonRow}>
+        {icon}
+        <Text style={[styles.secondaryBtnText, { color: palette.primary }]}>{title}</Text>
+      </View>
+    </Pressable>
+  );
+};
+
+export const DangerButton: React.FC<{
+  title: string;
+  onPress: () => void;
+  disabled?: boolean;
+  loading?: boolean;
+  style?: StyleProp<ViewStyle>;
+}> = ({ title, onPress, disabled, loading, style }) => {
+  const palette = useThemeStore((s) => s.palette);
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled || loading}
+      style={({ pressed }) => [
+        styles.buttonBase,
+        {
+          backgroundColor: palette.errorSoft,
+          borderWidth: 1,
+          borderColor: palette.error,
+          opacity: disabled || loading ? 0.55 : pressed ? 0.85 : 1,
+        },
+        style,
+      ]}
+      accessibilityRole="button"
+      accessibilityLabel={title}
+    >
+      {loading ? (
+        <ActivityIndicator color={palette.error} size="small" />
+      ) : (
+        <Text style={[styles.secondaryBtnText, { color: palette.error }]}>{title}</Text>
+      )}
+    </Pressable>
+  );
+};
+
+export const GlassInput: React.FC<
+  TextInputProps & {
+    label?: string;
+    errorText?: string | null;
+    rightElement?: React.ReactNode;
+    containerStyle?: StyleProp<ViewStyle>;
+  }
+> = ({ label, errorText, rightElement, containerStyle, style, ...props }) => {
+  const palette = useThemeStore((s) => s.palette);
+  return (
+    <View style={[{ gap: 6 }, containerStyle]}>
+      {label ? (
+        <Text style={[styles.inputLabel, { color: palette.textSecondary }]}>{label}</Text>
+      ) : null}
+      <View
+        style={[
+          styles.inputWrap,
+          {
+            backgroundColor: palette.bgElevated,
+            borderColor: errorText ? palette.error : palette.borderSubtle,
+          },
+        ]}
+      >
+        <TextInput
+          placeholderTextColor={palette.textMuted}
+          style={[styles.inputField, { color: palette.textPrimary }, style]}
+          {...props}
+        />
+        {rightElement}
+      </View>
+      {errorText ? (
+        <Text style={[styles.errorText, { color: palette.error }]}>{errorText}</Text>
+      ) : null}
+    </View>
+  );
+};
+
+export const AvatarBadge: React.FC<{
+  username: string;
+  displayName?: string | null;
+  avatarUrl?: string | null;
+  size?: number;
+  isOnline?: boolean;
+  verified?: boolean;
+}> = ({ username, displayName, avatarUrl, size = 44, isOnline, verified }) => {
+  const palette = useThemeStore((s) => s.palette);
+  const initials = getAvatarInitials({ username, displayName });
+  const dotSize = Math.max(10, Math.round(size * 0.26));
+
+  return (
+    <View style={{ width: size, height: size, position: 'relative' }}>
+      {avatarUrl ? (
+        <Image
+          source={{ uri: avatarUrl }}
+          style={{
+            width: size,
+            height: size,
+            borderRadius: size / 2,
+            backgroundColor: palette.bgSecondary,
+          }}
+        />
+      ) : (
+        <LinearGradient
+          colors={palette.outBubbleGradient}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={{
+            width: size,
+            height: size,
+            borderRadius: size / 2,
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <Text
+            style={{
+              color: '#FFFFFF',
+              fontWeight: '700',
+              fontSize: Math.round(size * (initials.length > 1 ? 0.36 : 0.42)),
+            }}
+          >
+            {initials}
+          </Text>
+        </LinearGradient>
+      )}
+      {isOnline ? (
+        <View
+          style={{
+            position: 'absolute',
+            right: 0,
+            bottom: 0,
+            width: dotSize,
+            height: dotSize,
+            borderRadius: dotSize / 2,
+            backgroundColor: '#22C55E',
+            borderWidth: 2,
+            borderColor: palette.bgElevated,
+          }}
+        />
+      ) : null}
+      {verified ? (
+        <View
+          style={{
+            position: 'absolute',
+            right: -2,
+            top: -2,
+            backgroundColor: palette.primary,
+            borderRadius: 99,
+            padding: 2,
+            borderWidth: 1.5,
+            borderColor: palette.bgElevated,
+          }}
+        >
+          <ShieldCheck size={10} color="#FFFFFF" />
+        </View>
+      ) : null}
+    </View>
+  );
+};
+
+export const E2EEBadge: React.FC<{ label?: string }> = ({ label = 'End-to-End Encrypted' }) => {
+  const palette = useThemeStore((s) => s.palette);
+  return (
+    <View
+      style={[
+        styles.e2eeBadge,
+        {
+          backgroundColor: palette.primarySoft,
+          borderColor: palette.glassAccentBorder,
+        },
+      ]}
+    >
+      <Lock size={12} color={palette.primary} />
+      <Text style={[styles.e2eeText, { color: palette.primary }]}>{label}</Text>
+    </View>
+  );
+};
+
+export const DeliveryTickIcon: React.FC<{
+  status: string;
+  size?: number;
+  lightBg?: boolean;
+}> = ({ status, size = 14, lightBg = false }) => {
+  const palette = useThemeStore((s) => s.palette);
+  const sentColor = lightBg ? 'rgba(226, 232, 240, 0.90)' : palette.textMuted;
+  const readColor = lightBg ? '#7dd3fc' : palette.mode === 'dark' ? '#38BDF8' : '#0284C7';
+
+  if (status === 'sending') {
+    return <Clock size={size - 1} color={sentColor} />;
+  }
+  if (status === 'read' || status === 'seen') {
+    return <CheckCheck size={size} color={readColor} strokeWidth={2.3} />;
+  }
+  if (status === 'delivered') {
+    return <CheckCheck size={size} color={sentColor} />;
+  }
+  return <Check size={size} color={sentColor} />;
+};
+
+export const IconActionButton: React.FC<
+  PressableProps & { icon: React.ReactNode; size?: number; tintBg?: string }
+> = ({ icon, size = 40, tintBg, style, ...rest }) => {
+  const palette = useThemeStore((s) => s.palette);
+  return (
+    <Pressable
+      {...rest}
+      style={(state) => [
+        {
+          width: size,
+          height: size,
+          borderRadius: size / 2,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: tintBg ?? palette.primarySoft,
+          opacity: state.pressed ? 0.78 : 1,
+        },
+        typeof style === 'function' ? style(state) : style,
+      ]}
+    >
+      {icon}
+    </Pressable>
+  );
+};
+
+export const ChatDoodleTileSvg: React.FC<{ color: string; size?: number }> = ({
+  color,
+  size = 240,
+}) => (
+  <Svg width={size} height={size} viewBox="0 0 360 360" fill="none">
+    <G stroke={color} strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round">
+      <G transform="translate(24 18) rotate(-8 24 20)">
+        <Path d="M8 6h30a6 6 0 0 1 6 6v14a6 6 0 0 1-6 6H19l-7 6v-6H8a6 6 0 0 1-6-6V12a6 6 0 0 1 6-6Z" />
+        <Line x1="13" y1="15" x2="13" y2="23" />
+        <Line x1="18" y1="12" x2="18" y2="26" />
+        <Line x1="23" y1="14" x2="23" y2="24" />
+        <Line x1="28" y1="11" x2="28" y2="27" />
+      </G>
+      <G transform="translate(122 18) rotate(10 16 18)">
+        <Path d="M9 14v-4a7 7 0 0 1 14 0v4" />
+        <Rect x="6" y="14" width="20" height="16" rx="4" />
+        <Circle cx="16" cy="21" r="1.6" />
+      </G>
+      <G transform="translate(298 106) rotate(-10 16 16)">
+        <Circle cx="8" cy="25" r="4" />
+        <Circle cx="24" cy="22" r="4" />
+        <Path d="M12 25V7l16-3v18" />
+      </G>
+      <G transform="translate(26 194) rotate(-12 18 18)">
+        <Path d="M18 31s-12-7.8-12-16.5A6.8 6.8 0 0 1 18 10a6.8 6.8 0 0 1 12 4.5C30 23.2 18 31 18 31Z" />
+      </G>
+      <G transform="translate(118 190) rotate(6 22 18)">
+        <Path d="M7 5h30a6 6 0 0 1 6 6v13a6 6 0 0 1-6 6H17l-7 6v-6H7a6 6 0 0 1-6-6V11a6 6 0 0 1 6-6Z" />
+        <Line x1="10" y1="14" x2="34" y2="14" />
+        <Line x1="10" y1="21" x2="26" y2="21" />
+      </G>
+      <G transform="translate(204 286) rotate(-11 16 18)">
+        <Path d="M21 6a12 12 0 1 0 10 19A10 10 0 0 1 21 6Z" />
+      </G>
+      <Path d="M90 22l2 5 5 2-5 2-2 5-2-5-5-2 5-2 2-5Z" />
+      <Path d="M276 250l1.8 4.4 4.4 1.8-4.4 1.8-1.8 4.4-1.8-4.4-4.4-1.8 4.4-1.8 1.8-4.4Z" />
+    </G>
+  </Svg>
+);
+
+const styles = StyleSheet.create({
+  ambientGlowTop: {
+    position: 'absolute',
+    top: -120,
+    left: -80,
+    width: 340,
+    height: 340,
+    borderRadius: 170,
+  },
+  ambientGlowBottom: {
+    position: 'absolute',
+    bottom: -140,
+    right: -90,
+    width: 360,
+    height: 360,
+    borderRadius: 180,
+  },
+  buttonBase: {
+    minHeight: 48,
+    borderRadius: RADII.lg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: SPACING.xl,
+    paddingVertical: SPACING.md,
+  },
+  buttonRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  primaryBtnText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '700',
+    letterSpacing: 0.2,
+  },
+  secondaryBtnText: {
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  inputLabel: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  inputWrap: {
+    minHeight: 48,
+    borderRadius: RADII.lg,
+    borderWidth: 1,
+    paddingHorizontal: SPACING.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  inputField: {
+    flex: 1,
+    fontSize: 15,
+    paddingVertical: 10,
+  },
+  errorText: {
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  e2eeBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: RADII.pill,
+    borderWidth: 1,
+  },
+  e2eeText: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+});

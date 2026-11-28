@@ -1,0 +1,353 @@
+/**
+ * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
+ * Proprietary Software — HEYVO Mobile Application.
+ */
+import React, { useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  Image,
+  Modal,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { File, Paths } from 'expo-file-system';
+import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
+import { useVideoPlayer, VideoView } from 'expo-video';
+import { FileText, Pause, Play, X } from 'lucide-react-native';
+import type { EncryptedMediaAttachment } from '@aevra/shared';
+import {
+  decryptMediaBytes,
+  getCachedMediaUri,
+  setCachedMediaUri,
+} from '../crypto/mediaCrypto';
+import { api } from '../services/api';
+import { useThemeStore } from '../store/useThemeStore';
+import { formatFileSize } from '../utils/time';
+import { RADII, SPACING } from '../theme/tokens';
+
+function sanitizeFileName(raw: string, fallbackExt = '.bin'): string {
+  const clean = raw.replace(/[^a-zA-Z0-9._-]/g, '_');
+  if (!clean) return `media${fallbackExt}`;
+  return clean;
+}
+
+const InlineAudioPlayer: React.FC<{
+  uri: string;
+  fileName: string;
+  sizeBytes: number;
+  lightBg: boolean;
+}> = ({ uri, fileName, sizeBytes, lightBg }) => {
+  const palette = useThemeStore((s) => s.palette);
+  const player = useAudioPlayer(uri);
+  const status = useAudioPlayerStatus(player);
+  const playing = status.playing;
+
+  const toggle = async () => {
+    if (playing) {
+      player.pause();
+    } else {
+      if (status.didJustFinish || (status.duration > 0 && status.currentTime >= status.duration - 0.1)) {
+        await player.seekTo(0).catch(() => undefined);
+      }
+      player.play();
+    }
+  };
+
+  return (
+    <Pressable
+      onPress={() => void toggle()}
+      style={[
+        styles.audioBox,
+        {
+          backgroundColor: lightBg ? 'rgba(255,255,255,0.16)' : palette.primarySoft,
+        },
+      ]}
+    >
+      <View
+        style={[
+          styles.playCircle,
+          { backgroundColor: lightBg ? '#FFFFFF' : palette.primary },
+        ]}
+      >
+        {playing ? (
+          <Pause size={16} color={lightBg ? palette.primary : '#FFFFFF'} />
+        ) : (
+          <Play size={16} color={lightBg ? palette.primary : '#FFFFFF'} />
+        )}
+      </View>
+      <View style={{ flex: 1 }}>
+        <Text
+          numberOfLines={1}
+          style={{
+            fontSize: 13,
+            fontWeight: '700',
+            color: lightBg ? '#FFFFFF' : palette.textPrimary,
+          }}
+        >
+          {fileName}
+        </Text>
+        <Text
+          style={{
+            fontSize: 11,
+            color: lightBg ? 'rgba(255,255,255,0.78)' : palette.textMuted,
+          }}
+        >
+          Voice / Audio · {formatFileSize(sizeBytes)}
+        </Text>
+      </View>
+    </Pressable>
+  );
+};
+
+const InlineVideoPlayer: React.FC<{ uri: string }> = ({ uri }) => {
+  const player = useVideoPlayer(uri, (p) => {
+    p.loop = false;
+  });
+  return (
+    <VideoView
+      player={player}
+      style={styles.videoBox}
+      fullscreenOptions={{ enable: true }}
+      nativeControls
+      contentFit="contain"
+    />
+  );
+};
+
+export const EncryptedAttachmentView: React.FC<{
+  attachment: EncryptedMediaAttachment;
+  isMine: boolean;
+}> = ({ attachment, isMine }) => {
+  const palette = useThemeStore((s) => s.palette);
+  const [localUri, setLocalUri] = useState<string | null>(() =>
+    getCachedMediaUri(attachment.mediaId),
+  );
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [lightbox, setLightbox] = useState(false);
+
+  const isImage = attachment.mimeType.startsWith('image/');
+  const isAudio = attachment.mimeType.startsWith('audio/');
+  const isVideo = attachment.mimeType.startsWith('video/');
+
+  const loadMedia = async () => {
+    const cached = getCachedMediaUri(attachment.mediaId);
+    if (cached) {
+      setLocalUri(cached);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const cipherBytes = await api.downloadEncryptedBinary(attachment.mediaId);
+      const plainBytes = decryptMediaBytes({
+        ciphertextBytes: cipherBytes,
+        expectedSha256: attachment.sha256,
+        keyBase64: attachment.keyBase64,
+        ivBase64: attachment.ivBase64,
+      });
+
+      const cacheFile = new File(
+        Paths.cache,
+        `${attachment.mediaId}_${sanitizeFileName(attachment.fileName)}`,
+      );
+      await cacheFile.write(plainBytes);
+      setCachedMediaUri(attachment.mediaId, cacheFile.uri);
+      setLocalUri(cacheFile.uri);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to decrypt media.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if ((isImage || isAudio) && !localUri && !loading && !error) {
+      void loadMedia();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [attachment.mediaId]);
+
+  const handleOpenDocument = async () => {
+    if (!localUri) {
+      await loadMedia();
+    }
+    const targetUri = getCachedMediaUri(attachment.mediaId) || localUri;
+    if (targetUri) {
+      const f = new File(targetUri);
+      await File.preview(f).catch(() => undefined);
+    }
+  };
+
+  if (loading && !localUri) {
+    return (
+      <View style={styles.loadingBox}>
+        <ActivityIndicator color={isMine ? '#FFFFFF' : palette.primary} size="small" />
+        <Text
+          style={{
+            fontSize: 12,
+            color: isMine ? 'rgba(255,255,255,0.85)' : palette.textSecondary,
+          }}
+        >
+          Decrypting attachment…
+        </Text>
+      </View>
+    );
+  }
+
+  if (error) {
+    return (
+      <Pressable onPress={() => void loadMedia()} style={styles.docBox}>
+        <Text style={{ fontSize: 12.5, color: isMine ? '#FEE2E2' : palette.error }}>
+          {error} (Tap to retry)
+        </Text>
+      </Pressable>
+    );
+  }
+
+  if (isImage && localUri) {
+    return (
+      <>
+        <Pressable onPress={() => setLightbox(true)}>
+          <Image source={{ uri: localUri }} style={styles.imageThumb} resizeMode="cover" />
+        </Pressable>
+        <Modal visible={lightbox} transparent animationType="fade" onRequestClose={() => setLightbox(false)}>
+          <View style={styles.lightboxBg}>
+            <Pressable onPress={() => setLightbox(false)} style={styles.lightboxClose}>
+              <X size={26} color="#FFFFFF" />
+            </Pressable>
+            <Image source={{ uri: localUri }} style={styles.lightboxImage} resizeMode="contain" />
+          </View>
+        </Modal>
+      </>
+    );
+  }
+
+  if (isAudio && localUri) {
+    return (
+      <InlineAudioPlayer
+        uri={localUri}
+        fileName={attachment.fileName}
+        sizeBytes={attachment.sizeBytes}
+        lightBg={isMine}
+      />
+    );
+  }
+
+  if (isVideo) {
+    if (!localUri) {
+      return (
+        <Pressable
+          onPress={() => void loadMedia()}
+          style={[
+            styles.docBox,
+            { backgroundColor: isMine ? 'rgba(255,255,255,0.16)' : palette.primarySoft },
+          ]}
+        >
+          <Play size={18} color={isMine ? '#FFFFFF' : palette.primary} />
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontWeight: '700', color: isMine ? '#FFFFFF' : palette.textPrimary }}>
+              {attachment.fileName}
+            </Text>
+            <Text style={{ fontSize: 11.5, color: isMine ? 'rgba(255,255,255,0.8)' : palette.textMuted }}>
+              Tap to decrypt & stream video ({formatFileSize(attachment.sizeBytes)})
+            </Text>
+          </View>
+        </Pressable>
+      );
+    }
+    return <InlineVideoPlayer uri={localUri} />;
+  }
+
+  return (
+    <Pressable
+      onPress={() => void handleOpenDocument()}
+      style={[
+        styles.docBox,
+        { backgroundColor: isMine ? 'rgba(255,255,255,0.16)' : palette.primarySoft },
+      ]}
+    >
+      <FileText size={20} color={isMine ? '#FFFFFF' : palette.primary} />
+      <View style={{ flex: 1 }}>
+        <Text
+          numberOfLines={1}
+          style={{ fontSize: 13.5, fontWeight: '700', color: isMine ? '#FFFFFF' : palette.textPrimary }}
+        >
+          {attachment.fileName}
+        </Text>
+        <Text
+          style={{
+            fontSize: 11.5,
+            color: isMine ? 'rgba(255,255,255,0.78)' : palette.textMuted,
+          }}
+        >
+          {formatFileSize(attachment.sizeBytes)} · Tap to decrypt & open
+        </Text>
+      </View>
+    </Pressable>
+  );
+};
+
+const styles = StyleSheet.create({
+  loadingBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 6,
+  },
+  imageThumb: {
+    width: 220,
+    height: 180,
+    borderRadius: RADII.md,
+    marginBottom: 4,
+  },
+  audioBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: SPACING.sm,
+    borderRadius: RADII.md,
+    minWidth: 210,
+  },
+  playCircle: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  videoBox: {
+    width: 230,
+    height: 170,
+    borderRadius: RADII.md,
+    overflow: 'hidden',
+    backgroundColor: '#000000',
+  },
+  docBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: SPACING.sm,
+    borderRadius: RADII.md,
+    minWidth: 200,
+  },
+  lightboxBg: {
+    flex: 1,
+    backgroundColor: 'rgba(2, 6, 23, 0.96)',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  lightboxClose: {
+    position: 'absolute',
+    top: 52,
+    right: 20,
+    zIndex: 10,
+    padding: 8,
+  },
+  lightboxImage: {
+    width: '100%',
+    height: '82%',
+  },
+});

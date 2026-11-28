@@ -1,0 +1,1566 @@
+/**
+ * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
+ * Proprietary Software — HEYVO Mobile Application.
+ */
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  BackHandler,
+  FlatList,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { BlurView } from 'expo-blur';
+import {
+  AudioModule,
+  RecordingPresets,
+  useAudioRecorder,
+  useAudioRecorderState,
+} from 'expo-audio';
+import * as Clipboard from 'expo-clipboard';
+import * as DocumentPicker from 'expo-document-picker';
+import { File } from 'expo-file-system';
+import * as Haptics from 'expo-haptics';
+import * as ImagePicker from 'expo-image-picker';
+import { LinearGradient } from 'expo-linear-gradient';
+import { useRouter } from 'expo-router';
+import {
+  ArrowLeft,
+  Ban,
+  Camera,
+  Check,
+  Copy,
+  FileUp,
+  Image as ImageIcon,
+  Info,
+  Lock,
+  Mic,
+  MoreVertical,
+  Paperclip,
+  Pencil,
+  Phone,
+  PhoneIncoming,
+  PhoneMissed,
+  PhoneOutgoing,
+  Reply,
+  RotateCcw,
+  Search,
+  Send,
+  ShieldCheck,
+  Square,
+  Timer,
+  Trash2,
+  Video,
+  X,
+} from 'lucide-react-native';
+import {
+  formatCallLogDuration,
+  formatDisappearingDuration,
+  type CallLogEntry,
+  type DecryptedMessageContent,
+  type EncryptedMediaAttachment,
+} from '@aevra/shared';
+import { getMeta, setMeta } from '../crypto/keystore';
+import { encryptMediaBytes } from '../crypto/mediaCrypto';
+import { api } from '../services/api';
+import { getSocket } from '../services/socket';
+import { useAuthStore } from '../store/useAuthStore';
+import { useCallLogStore } from '../store/useCallLogStore';
+import { useCallStore } from '../store/useCallStore';
+import { useChatStore, type ChatMessageItem } from '../store/useChatStore';
+import { useThemeStore } from '../store/useThemeStore';
+import { useResponsiveLayout } from '../theme/responsive';
+import {
+  canEditMessage,
+  formatDayDivider,
+  formatRemainingCountdown,
+  formatTimeShort,
+  getRemainingEditMs,
+} from '../utils/time';
+import { RADII, SPACING } from '../theme/tokens';
+import { getAtHandle, getPrimaryDisplayName } from '../utils/profile';
+import { ContactProfileModal } from './ContactProfileModal';
+import { DisappearingSettingsModal } from './DisappearingSettingsModal';
+import { EncryptedAttachmentView } from './EncryptedAttachmentView';
+import {
+  AvatarBadge,
+  ChatDoodleTileSvg,
+  DeliveryTickIcon,
+  GlassBackground,
+  GlassCard,
+} from './GlassPrimitives';
+import { MessageInfoModal } from './MessageInfoModal';
+import { SafetyVerificationModal } from './SafetyVerificationModal';
+
+interface StagedAttachment {
+  attachment: EncryptedMediaAttachment;
+}
+
+export const ChatThreadView: React.FC<{
+  conversationId: string;
+  embedded?: boolean;
+}> = ({ conversationId, embedded = false }) => {
+  const router = useRouter();
+  const palette = useThemeStore((s) => s.palette);
+  const layout = useResponsiveLayout();
+  const myUserId = useAuthStore((s) => s.user?.id);
+
+  const conversations = useChatStore((s) => s.conversations);
+  const messagesByConv = useChatStore((s) => s.messagesByConversation);
+  const systemEventsByConv = useChatStore((s) => s.systemEventsByConversation);
+  const typingByConv = useChatStore((s) => s.typingByConversation);
+  const presenceByUser = useChatStore((s) => s.presenceByUser);
+  const hasMoreByConv = useChatStore((s) => s.hasMoreByConversation);
+  const loadingMsgs = useChatStore((s) => s.loadingMessagesByConversation[conversationId]);
+
+  const openConversationMessages = useChatStore((s) => s.openConversationMessages);
+  const loadOlderMessages = useChatStore((s) => s.loadOlderMessages);
+  const sendMessage = useChatStore((s) => s.sendMessage);
+  const editMessage = useChatStore((s) => s.editMessage);
+  const deleteMessageForMe = useChatStore((s) => s.deleteMessageForMe);
+  const deleteMessageForEveryone = useChatStore((s) => s.deleteMessageForEveryone);
+  const updateDisappearingSettings = useChatStore((s) => s.updateDisappearingSettings);
+  const deleteConversation = useChatStore((s) => s.deleteConversation);
+  const retryOfflineMessage = useChatStore((s) => s.retryOfflineMessage);
+  const purgeExpiredLocally = useChatStore((s) => s.purgeExpiredLocally);
+  const setActiveConversation = useChatStore((s) => s.setActiveConversation);
+  const initiateCall = useCallStore((s) => s.initiateCall);
+  const globalCallLogs = useCallLogStore((s) => s.logs);
+
+  const conversation = conversations.find((c) => c.id === conversationId) ?? null;
+  const messages = messagesByConv[conversationId] ?? [];
+  const systemEvents = systemEventsByConv[conversationId] ?? [];
+  const isPeerTyping = Boolean(typingByConv[conversationId]);
+  const peerPresence = conversation ? presenceByUser[conversation.peer.id] : undefined;
+
+  const [draft, setDraft] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [replyTarget, setReplyTarget] = useState<DecryptedMessageContent['replyTo'] | null>(null);
+  const [editTarget, setEditTarget] = useState<ChatMessageItem | null>(null);
+  const [stagedAttachments, setStagedAttachments] = useState<StagedAttachment[]>([]);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [convCallLogs, setConvCallLogs] = useState<CallLogEntry[]>([]);
+
+  const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const recorderState = useAudioRecorderState(audioRecorder, 250);
+
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [safetyModalOpen, setSafetyModalOpen] = useState(false);
+  const [disappearingOpen, setDisappearingOpen] = useState(false);
+  const [contextItem, setContextItem] = useState<ChatMessageItem | null>(null);
+  const [infoMessageId, setInfoMessageId] = useState<string | null>(null);
+  const [attachSheetOpen, setAttachSheetOpen] = useState(false);
+  const [nowTick, setNowTick] = useState(Date.now());
+
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (infoMessageId) {
+        setInfoMessageId(null);
+        return true;
+      }
+      if (contextItem) {
+        setContextItem(null);
+        return true;
+      }
+      if (attachSheetOpen) {
+        setAttachSheetOpen(false);
+        return true;
+      }
+      if (menuOpen) {
+        setMenuOpen(false);
+        return true;
+      }
+      if (profileModalOpen) {
+        setProfileModalOpen(false);
+        return true;
+      }
+      if (safetyModalOpen) {
+        setSafetyModalOpen(false);
+        return true;
+      }
+      if (disappearingOpen) {
+        setDisappearingOpen(false);
+        return true;
+      }
+      if (searchOpen) {
+        setSearchOpen(false);
+        setSearchQuery('');
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [
+    infoMessageId,
+    contextItem,
+    attachSheetOpen,
+    menuOpen,
+    profileModalOpen,
+    safetyModalOpen,
+    disappearingOpen,
+    searchOpen,
+  ]);
+
+  const flatListRef = useRef<FlatList>(null);
+  const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (!conversationId) return;
+    let cancelled = false;
+    void openConversationMessages(conversationId);
+    void getMeta(`heyvo_draft_${conversationId}`)
+      .then((savedDraft) => {
+        if (!cancelled && savedDraft) setDraft(savedDraft);
+      })
+      .catch(() => undefined);
+    void api
+      .get<{ callLogs: CallLogEntry[] }>(`/call-logs?conversationId=${conversationId}&limit=30`)
+      .then((res) => {
+        if (!cancelled && Array.isArray(res.callLogs)) {
+          setConvCallLogs(res.callLogs);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      if (useChatStore.getState().activeConversationId === conversationId) {
+        setActiveConversation(null);
+      }
+    };
+  }, [conversationId, openConversationMessages, setActiveConversation]);
+
+  const mergedConvCallLogs = useMemo(() => {
+    const map = new Map<string, CallLogEntry>();
+    for (const c of convCallLogs) map.set(c.id, c);
+    for (const c of globalCallLogs) {
+      if (c.conversationId === conversationId) map.set(c.id, c);
+    }
+    return Array.from(map.values());
+  }, [convCallLogs, globalCallLogs, conversationId]);
+
+  // Refresh disappearing countdown badges & scrub locally expired messages
+  useEffect(() => {
+    const id = setInterval(() => {
+      setNowTick(Date.now());
+      purgeExpiredLocally();
+    }, 5000);
+    return () => clearInterval(id);
+  }, [purgeExpiredLocally]);
+
+  const filteredMessages = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return messages;
+    return messages.filter((m) => (m.decrypted?.text ?? '').toLowerCase().includes(q));
+  }, [messages, searchQuery]);
+
+  type TimelineRow =
+    | { kind: 'day'; id: string; label: string }
+    | { kind: 'system'; id: string; text: string }
+    | { kind: 'call'; id: string; call: CallLogEntry }
+    | { kind: 'msg'; id: string; item: ChatMessageItem };
+
+  const timelineRows = useMemo<TimelineRow[]>(() => {
+    const combined: Array<{ sortTs: number; item: TimelineRow; msgDate?: string }> = [];
+    for (const m of filteredMessages) {
+      combined.push({
+        sortTs: new Date(m.record.sentAt).getTime(),
+        msgDate: formatDayDivider(m.record.sentAt),
+        item: { kind: 'msg', id: m.record.id, item: m },
+      });
+    }
+    if (!searchQuery.trim()) {
+      for (const ev of systemEvents) {
+        const desc = ev.enabled
+          ? `Disappearing timer set to ${formatDisappearingDuration(ev.mode, ev.durationHours)} by @${ev.actorUsername}`
+          : `Disappearing messages turned off by @${ev.actorUsername}`;
+        combined.push({
+          sortTs: new Date(ev.createdAt).getTime(),
+          item: { kind: 'system', id: `sys-${ev.id}`, text: desc },
+        });
+      }
+      for (const call of mergedConvCallLogs) {
+        combined.push({
+          sortTs: new Date(call.startedAt).getTime(),
+          msgDate: formatDayDivider(call.startedAt),
+          item: { kind: 'call', id: `call-${call.id}`, call },
+        });
+      }
+    }
+    combined.sort((a, b) => a.sortTs - b.sortTs);
+
+    const out: TimelineRow[] = [];
+    let lastDay = '';
+    for (const entry of combined) {
+      if (entry.msgDate && entry.msgDate !== lastDay) {
+        lastDay = entry.msgDate;
+        out.push({ kind: 'day', id: `day-${entry.msgDate}-${entry.item.id}`, label: entry.msgDate });
+      }
+      out.push(entry.item);
+    }
+    return out;
+  }, [filteredMessages, systemEvents, mergedConvCallLogs, searchQuery]);
+
+  const emitTyping = (active: boolean) => {
+    const sock = getSocket();
+    if (!sock?.connected || !conversationId) return;
+    sock.emit(active ? 'typing:start' : 'typing:stop', { conversationId });
+  };
+
+  const handleDraftChange = (val: string) => {
+    setDraft(val);
+    if (!editTarget && conversationId) {
+      void setMeta(`heyvo_draft_${conversationId}`, val).catch(() => undefined);
+    }
+    emitTyping(val.trim().length > 0);
+    if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+    typingTimerRef.current = setTimeout(() => emitTyping(false), 2400);
+  };
+
+  const handleUploadLocalFile = async (uri: string, fileName: string, mimeType: string) => {
+    if (stagedAttachments.length >= 5) {
+      Alert.alert('Attachment Limit', 'You can attach up to 5 encrypted files per message.');
+      return;
+    }
+    setUploadingMedia(true);
+    try {
+      const f = new File(uri);
+      const plainBytes = await f.bytes();
+      if (plainBytes.byteLength === 0 || plainBytes.byteLength > 4.5 * 1024 * 1024) {
+        throw new Error('File must be under 4.5 MB before encryption.');
+      }
+      const encrypted = encryptMediaBytes({ plainBytes, fileName, mimeType });
+      const uploaded = await api.uploadEncryptedBinary(
+        conversationId,
+        encrypted.sha256,
+        encrypted.ciphertextBytes,
+      );
+      setStagedAttachments((prev) => [
+        ...prev,
+        {
+          attachment: {
+            mediaId: uploaded.mediaId,
+            fileName: encrypted.fileName,
+            mimeType: encrypted.mimeType,
+            sizeBytes: encrypted.sizeBytes,
+            sha256: uploaded.sha256,
+            keyBase64: encrypted.keyBase64,
+            ivBase64: encrypted.ivBase64,
+          },
+        },
+      ]);
+    } catch (err) {
+      Alert.alert('Upload Failed', err instanceof Error ? err.message : 'Unable to encrypt file.');
+    } finally {
+      setUploadingMedia(false);
+    }
+  };
+
+  const pickImageOrVideo = async () => {
+    setAttachSheetOpen(false);
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      Alert.alert('Permission Required', 'Allow photo library access to share encrypted media.');
+      return;
+    }
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images', 'videos'],
+      quality: 0.85,
+    });
+    if (res.canceled || !res.assets[0]) return;
+    const asset = res.assets[0];
+    await handleUploadLocalFile(
+      asset.uri,
+      asset.fileName || `media_${Date.now()}.${asset.type === 'video' ? 'mp4' : 'jpg'}`,
+      asset.mimeType || (asset.type === 'video' ? 'video/mp4' : 'image/jpeg'),
+    );
+  };
+
+  const pickDocument = async () => {
+    setAttachSheetOpen(false);
+    const res = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true });
+    if (res.canceled || !res.assets[0]) return;
+    const doc = res.assets[0];
+    await handleUploadLocalFile(
+      doc.uri,
+      doc.name || 'document.bin',
+      doc.mimeType || 'application/octet-stream',
+    );
+  };
+
+  const capturePhotoOrVideo = async () => {
+    setAttachSheetOpen(false);
+    const perm = await ImagePicker.requestCameraPermissionsAsync();
+    if (!perm.granted) {
+      Alert.alert('Permission Required', 'Allow camera access to capture encrypted photos or videos.');
+      return;
+    }
+    const res = await ImagePicker.launchCameraAsync({
+      mediaTypes: ['images', 'videos'],
+      quality: 0.85,
+    });
+    if (res.canceled || !res.assets[0]) return;
+    const asset = res.assets[0];
+    await handleUploadLocalFile(
+      asset.uri,
+      asset.fileName || `camera_${Date.now()}.${asset.type === 'video' ? 'mp4' : 'jpg'}`,
+      asset.mimeType || (asset.type === 'video' ? 'video/mp4' : 'image/jpeg'),
+    );
+  };
+
+  const startVoiceRecording = async () => {
+    setAttachSheetOpen(false);
+    try {
+      const perm = await AudioModule.requestRecordingPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('Microphone Permission', 'Allow microphone access to record encrypted voice notes.');
+        return;
+      }
+      await AudioModule.setAudioModeAsync({
+        allowsRecording: true,
+        playsInSilentMode: true,
+      });
+      await audioRecorder.prepareToRecordAsync();
+      audioRecorder.record();
+    } catch (err) {
+      Alert.alert('Voice Note Error', err instanceof Error ? err.message : 'Unable to start audio recording.');
+    }
+  };
+
+  const cancelVoiceRecording = async () => {
+    try {
+      await audioRecorder.stop();
+      await AudioModule.setAudioModeAsync({ allowsRecording: false });
+    } catch {
+      // ignore
+    }
+  };
+
+  const stopAndStageVoiceNote = async () => {
+    try {
+      await audioRecorder.stop();
+      await AudioModule.setAudioModeAsync({ allowsRecording: false });
+      const uri = audioRecorder.uri;
+      if (uri) {
+        await handleUploadLocalFile(uri, `voice_${Date.now()}.m4a`, 'audio/m4a');
+      }
+    } catch (err) {
+      Alert.alert('Voice Note Error', err instanceof Error ? err.message : 'Unable to encrypt voice note.');
+    }
+  };
+
+  const handleSendOrSaveEdit = async () => {
+    if (!conversation) return;
+    const trimmed = draft.trim();
+    if (!trimmed && stagedAttachments.length === 0) return;
+
+    emitTyping(false);
+
+    if (editTarget) {
+      try {
+        await editMessage({
+          conversationId,
+          peerUserId: conversation.peer.id,
+          messageId: editTarget.record.id,
+          newText: trimmed,
+        });
+        setEditTarget(null);
+        setDraft('');
+      } catch (err) {
+        Alert.alert('Edit Unavailable', err instanceof Error ? err.message : 'Edit failed.');
+      }
+      return;
+    }
+
+    const attachments = stagedAttachments.map((s) => s.attachment);
+    const mediaIds = attachments.map((a) => a.mediaId);
+    setDraft('');
+    if (conversationId) {
+      void setMeta(`heyvo_draft_${conversationId}`, '').catch(() => undefined);
+    }
+    setReplyTarget(null);
+    setStagedAttachments([]);
+
+    await sendMessage({
+      conversationId,
+      peerUserId: conversation.peer.id,
+      text: trimmed,
+      replyTo: replyTarget ?? undefined,
+      attachments: attachments.length > 0 ? attachments : undefined,
+      mediaIds: mediaIds.length > 0 ? mediaIds : undefined,
+    });
+
+    setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 80);
+  };
+
+  const handleCallPeer = async (callType: 'audio' | 'video') => {
+    if (!conversation) return;
+    const callId = await initiateCall({
+      conversationId,
+      peer: conversation.peer,
+      callType,
+    });
+    if (callId) {
+      router.push(`/call/${callType}/${callId}`);
+    }
+  };
+
+  const handleBlockToggle = async () => {
+    if (!conversation) return;
+    setMenuOpen(false);
+    const blocked = Boolean(conversation.peer.isBlocked);
+    if (blocked) {
+      await api.delete(`/users/block/${conversation.peer.id}`);
+    } else {
+      await api.post('/users/block', { userId: conversation.peer.id });
+    }
+    await useChatStore.getState().loadConversations();
+  };
+
+  const handleDeleteChat = () => {
+    if (!conversation) return;
+    setMenuOpen(false);
+    Alert.alert(
+      'Clear Chat History',
+      `Messages and media history with ${getPrimaryDisplayName(conversation.peer)} will be cleared while keeping this conversation in your Chats list.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Clear for Me',
+          style: 'destructive',
+          onPress: async () => {
+            await deleteConversation(conversationId, 'me');
+            setConvCallLogs([]);
+          },
+        },
+        {
+          text: 'Clear for Everyone',
+          style: 'destructive',
+          onPress: async () => {
+            await deleteConversation(conversationId, 'everyone');
+            setConvCallLogs([]);
+          },
+        },
+      ],
+    );
+  };
+
+  if (!conversation) {
+    return (
+      <GlassBackground style={styles.emptyCenter}>
+        <ActivityIndicator size="large" color={palette.primary} />
+      </GlassBackground>
+    );
+  }
+
+  const peerOnline = peerPresence ? peerPresence.isOnline : Boolean(conversation.peer.isOnline);
+  const subtitle = isPeerTyping
+    ? 'typing…'
+    : peerOnline
+      ? 'Online'
+      : conversation.peer.lastSeenAt
+        ? `Last seen ${formatTimeShort(conversation.peer.lastSeenAt)}`
+        : 'Encrypted session';
+
+  return (
+    <GlassBackground>
+      {/* Subtle chat doodle pattern layer matching website */}
+      <View style={styles.doodleWrap} pointerEvents="none">
+        <View style={styles.doodleRow}>
+          <ChatDoodleTileSvg color={palette.doodleTint} size={260} />
+          <ChatDoodleTileSvg color={palette.doodleTint} size={260} />
+        </View>
+        <View style={styles.doodleRow}>
+          <ChatDoodleTileSvg color={palette.doodleTint} size={260} />
+          <ChatDoodleTileSvg color={palette.doodleTint} size={260} />
+        </View>
+        <View style={styles.doodleRow}>
+          <ChatDoodleTileSvg color={palette.doodleTint} size={260} />
+          <ChatDoodleTileSvg color={palette.doodleTint} size={260} />
+        </View>
+      </View>
+
+      <SafeAreaView style={{ flex: 1 }} edges={embedded ? [] : ['top', 'bottom']}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={{ flex: 1 }}
+          keyboardVerticalOffset={Platform.OS === 'ios' ? 6 : 0}
+        >
+        {/* Floating Curved Translucent Glass Capsule Header */}
+        <View
+          style={[
+            styles.headerShell,
+            {
+              backgroundColor: palette.glassStrong,
+              borderColor: palette.glassBorder,
+            },
+          ]}
+        >
+          <BlurView
+            intensity={Platform.OS === 'ios' ? 42 : 22}
+            tint={palette.mode === 'dark' ? 'dark' : 'light'}
+            style={StyleSheet.absoluteFill}
+          />
+          <View style={styles.headerInner}>
+            {!embedded ? (
+              <Pressable onPress={() => router.back()} hitSlop={10} style={{ paddingRight: 2 }}>
+                <ArrowLeft size={21} color={palette.textPrimary} />
+              </Pressable>
+            ) : null}
+
+            <Pressable
+              onPress={() => setProfileModalOpen(true)}
+              style={styles.peerHeaderTap}
+              accessibilityLabel={`Open profile for ${getPrimaryDisplayName(conversation.peer)}`}
+            >
+              <AvatarBadge
+                username={conversation.peer.username}
+                displayName={conversation.peer.displayName}
+                avatarUrl={conversation.peer.avatarUrl}
+                size={40}
+                isOnline={peerOnline}
+                verified={conversation.peer.identityVerified}
+              />
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text numberOfLines={1} style={[styles.peerTitle, { color: palette.textPrimary }]}>
+                  {getPrimaryDisplayName(conversation.peer)}
+                </Text>
+                <Text
+                  numberOfLines={1}
+                  style={{
+                    fontSize: 12,
+                    fontWeight: isPeerTyping || peerOnline ? '700' : '500',
+                    color: isPeerTyping || peerOnline ? palette.primary : palette.textMuted,
+                  }}
+                >
+                  {subtitle}
+                </Text>
+              </View>
+            </Pressable>
+
+            <View
+              style={[
+                styles.callCapsule,
+                {
+                  backgroundColor: palette.primarySoft,
+                  borderColor: palette.glassAccentBorder,
+                },
+              ]}
+            >
+              <Pressable onPress={() => void handleCallPeer('audio')} style={styles.capsuleBtn} hitSlop={4}>
+                <Phone size={17} color={palette.primary} />
+              </Pressable>
+              <View style={[styles.capsuleDivider, { backgroundColor: palette.glassAccentBorder }]} />
+              <Pressable onPress={() => void handleCallPeer('video')} style={styles.capsuleBtn} hitSlop={4}>
+                <Video size={18} color={palette.primary} />
+              </Pressable>
+            </View>
+
+            <Pressable onPress={() => setMenuOpen(true)} style={styles.headerAction} hitSlop={6}>
+              <MoreVertical size={19} color={palette.textPrimary} />
+            </Pressable>
+          </View>
+        </View>
+
+        {/* Disappearing & Search Bars */}
+        {conversation.disappearingSettings.disappearingEnabled ? (
+          <Pressable
+            onPress={() => setDisappearingOpen(true)}
+            style={[styles.disappearingBar, { backgroundColor: palette.primarySoft }]}
+          >
+            <Timer size={14} color={palette.primary} />
+            <Text style={{ fontSize: 12, fontWeight: '700', color: palette.primary }}>
+              Disappearing timer active:{' '}
+              {formatDisappearingDuration(
+                conversation.disappearingSettings.mode,
+                conversation.disappearingSettings.durationHours,
+              )}
+            </Text>
+          </Pressable>
+        ) : null}
+
+        {searchOpen ? (
+          <View
+            style={[
+              styles.searchBar,
+              { backgroundColor: palette.bgElevated, borderBottomColor: palette.borderSubtle },
+            ]}
+          >
+            <Search size={16} color={palette.textMuted} />
+            <TextInput
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              placeholder="Search decrypted messages…"
+              placeholderTextColor={palette.textMuted}
+              style={{ flex: 1, fontSize: 14, color: palette.textPrimary }}
+              autoFocus
+            />
+            <Pressable
+              onPress={() => {
+                setSearchQuery('');
+                setSearchOpen(false);
+              }}
+            >
+              <X size={18} color={palette.textMuted} />
+            </Pressable>
+          </View>
+        ) : null}
+
+        {/* Messages Timeline */}
+        <FlatList
+          ref={flatListRef}
+          data={timelineRows}
+          keyExtractor={(item) => item.id}
+          contentContainerStyle={styles.listContent}
+          ListHeaderComponent={
+            hasMoreByConv[conversationId] ? (
+              <Pressable
+                onPress={() => void loadOlderMessages(conversationId)}
+                style={[styles.loadMoreBtn, { backgroundColor: palette.glassCard }]}
+              >
+                {loadingMsgs ? (
+                  <ActivityIndicator size="small" color={palette.primary} />
+                ) : (
+                  <Text style={{ color: palette.primary, fontSize: 12.5, fontWeight: '700' }}>
+                    Load Earlier Messages
+                  </Text>
+                )}
+              </Pressable>
+            ) : (
+              <Pressable
+                onPress={() => setSafetyModalOpen(true)}
+                style={[
+                  styles.e2eeIntroCard,
+                  {
+                    backgroundColor: palette.glassCard,
+                    borderColor: palette.glassBorder,
+                  },
+                ]}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Lock size={12.5} color={palette.primary} />
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: palette.textPrimary }}>
+                    End-to-End Encrypted
+                  </Text>
+                </View>
+                <Text style={{ fontSize: 11.5, color: palette.textSecondary, textAlign: 'center', lineHeight: 16 }}>
+                  Messages and calls with {getPrimaryDisplayName(conversation.peer)} use X3DH + Double Ratchet. Tap to verify safety numbers.
+                </Text>
+              </Pressable>
+            )
+          }
+          renderItem={({ item }) => {
+            if (item.kind === 'day') {
+              return (
+                <View style={styles.dayPillWrap}>
+                  <View style={[styles.dayPill, { backgroundColor: palette.glassStrong }]}>
+                    <Text style={{ fontSize: 11.5, fontWeight: '700', color: palette.textSecondary }}>
+                      {item.label}
+                    </Text>
+                  </View>
+                </View>
+              );
+            }
+
+            if (item.kind === 'system') {
+              return (
+                <View style={styles.systemWrap}>
+                  <Text style={[styles.systemText, { color: palette.textSecondary }]}>
+                    {item.text}
+                  </Text>
+                </View>
+              );
+            }
+
+            if (item.kind === 'call') {
+              const c = item.call;
+              const isMissed = c.callStatus === 'missed' || c.callStatus === 'declined' || c.callStatus === 'failed';
+              const iconColor = isMissed ? palette.error : palette.primary;
+              const CallIcon =
+                isMissed
+                  ? PhoneMissed
+                  : c.direction === 'incoming'
+                    ? PhoneIncoming
+                    : PhoneOutgoing;
+              const statusLabel =
+                c.callStatus === 'completed'
+                  ? `${c.callType === 'video' ? 'Video' : 'Voice'} call · ${formatCallLogDuration(c.durationSeconds)}`
+                  : `${c.callStatus.charAt(0).toUpperCase()}${c.callStatus.slice(1)} ${c.callType} call`;
+              return (
+                <View style={styles.callCardWrap}>
+                  <Pressable
+                    onPress={() => void handleCallPeer(c.callType)}
+                    style={[
+                      styles.callCard,
+                      {
+                        backgroundColor: palette.glassStrong,
+                        borderColor: palette.borderSubtle,
+                      },
+                    ]}
+                  >
+                    <CallIcon size={16} color={iconColor} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 13, fontWeight: '700', color: palette.textPrimary }}>
+                        {statusLabel}
+                      </Text>
+                      <Text style={{ fontSize: 11, color: palette.textMuted }}>
+                        {formatTimeShort(c.startedAt)} · Tap to call back
+                      </Text>
+                    </View>
+                    {c.callType === 'video' ? (
+                      <Video size={16} color={palette.primary} />
+                    ) : (
+                      <Phone size={16} color={palette.primary} />
+                    )}
+                  </Pressable>
+                </View>
+              );
+            }
+
+            const msg = item.item;
+            const isMine = msg.record.senderId === myUserId;
+            const isDeleted =
+              Boolean(msg.record.deletedAt) || Boolean(msg.record.messageMetadata?.isDeletedForEveryone);
+            const countdown = msg.record.expiresAt
+              ? formatRemainingCountdown(msg.record.expiresAt, nowTick)
+              : null;
+
+            return (
+              <Pressable
+                onLongPress={() => {
+                  void Haptics.selectionAsync().catch(() => undefined);
+                  setContextItem(msg);
+                }}
+                style={[
+                  styles.bubbleRow,
+                  { justifyContent: isMine ? 'flex-end' : 'flex-start' },
+                ]}
+              >
+                {isMine && !isDeleted ? (
+                  <LinearGradient
+                    colors={palette.outBubbleGradient}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 1 }}
+                    style={[
+                      styles.bubbleBase,
+                      styles.bubbleMine,
+                      { maxWidth: layout.maxMessageBubbleWidth },
+                    ]}
+                  >
+                    <BubbleBody
+                      msg={msg}
+                      isMine
+                      peerHandle={getAtHandle(conversation.peer)}
+                      isDeleted={isDeleted}
+                      countdown={countdown}
+                      palette={palette}
+                      onRetry={
+                        msg.record.deliveryStatus === 'sending' && msg.record.clientMessageId
+                          ? () => void retryOfflineMessage(msg.record.clientMessageId)
+                          : undefined
+                      }
+                    />
+                  </LinearGradient>
+                ) : (
+                  <View
+                    style={[
+                      styles.bubbleBase,
+                      styles.bubblePeer,
+                      {
+                        maxWidth: layout.maxMessageBubbleWidth,
+                        backgroundColor: palette.glassBubbleIn,
+                        borderColor: palette.glassBubbleInBorder,
+                        borderWidth: 1,
+                      },
+                    ]}
+                  >
+                    <BubbleBody
+                      msg={msg}
+                      isMine={false}
+                      peerHandle={getAtHandle(conversation.peer)}
+                      isDeleted={isDeleted}
+                      countdown={countdown}
+                      palette={palette}
+                    />
+                  </View>
+                )}
+              </Pressable>
+            );
+          }}
+        />
+
+        {/* Composer */}
+        <View
+          style={[
+            styles.composerOuter,
+            { backgroundColor: palette.glassStrong, borderTopColor: palette.borderSubtle },
+          ]}
+        >
+          {replyTarget ? (
+            <View style={[styles.contextBanner, { backgroundColor: palette.primarySoft }]}>
+              <Reply size={14} color={palette.primary} />
+              <Text numberOfLines={1} style={{ flex: 1, fontSize: 12.5, color: palette.textPrimary }}>
+                Replying: {replyTarget.snippet}
+              </Text>
+              <Pressable onPress={() => setReplyTarget(null)}>
+                <X size={16} color={palette.textMuted} />
+              </Pressable>
+            </View>
+          ) : null}
+
+          {editTarget ? (
+            <View style={[styles.contextBanner, { backgroundColor: palette.primarySoft }]}>
+              <Pencil size={14} color={palette.primary} />
+              <Text numberOfLines={1} style={{ flex: 1, fontSize: 12.5, color: palette.primary, fontWeight: '700' }}>
+                Editing message ({Math.ceil(getRemainingEditMs(editTarget.record.sentAt, nowTick) / 1000)}s left)
+              </Text>
+              <Pressable
+                onPress={() => {
+                  setEditTarget(null);
+                  setDraft('');
+                }}
+              >
+                <X size={16} color={palette.textMuted} />
+              </Pressable>
+            </View>
+          ) : null}
+
+          {stagedAttachments.length > 0 ? (
+            <View style={styles.stagedRow}>
+              {stagedAttachments.map((st, idx) => (
+                <View
+                  key={st.attachment.mediaId}
+                  style={[styles.stagedChip, { backgroundColor: palette.primarySoft }]}
+                >
+                  <Text numberOfLines={1} style={{ fontSize: 12, color: palette.primary, maxWidth: 120 }}>
+                    {st.attachment.fileName}
+                  </Text>
+                  <Pressable
+                    onPress={() =>
+                      setStagedAttachments((prev) => prev.filter((_, i) => i !== idx))
+                    }
+                  >
+                    <X size={14} color={palette.primary} />
+                  </Pressable>
+                </View>
+              ))}
+            </View>
+          ) : null}
+
+          {recorderState.isRecording ? (
+            <View style={[styles.recordingBar, { backgroundColor: palette.errorSoft }]}>
+              <View style={[styles.recordDot, { backgroundColor: palette.error }]} />
+              <Text style={{ flex: 1, fontSize: 13.5, fontWeight: '700', color: palette.error }}>
+                Recording voice note · {Math.max(0, Math.round((recorderState.durationMillis ?? 0) / 1000))}s
+              </Text>
+              <Pressable onPress={() => void cancelVoiceRecording()} style={styles.attachBtn}>
+                <X size={18} color={palette.error} />
+              </Pressable>
+              <Pressable
+                onPress={() => void stopAndStageVoiceNote()}
+                style={[styles.sendBtn, { backgroundColor: palette.error }]}
+              >
+                <Square size={16} color="#FFFFFF" fill="#FFFFFF" />
+              </Pressable>
+            </View>
+          ) : (
+            <View style={styles.inputRow}>
+              {!editTarget ? (
+                <Pressable
+                  onPress={() => setAttachSheetOpen(true)}
+                  disabled={uploadingMedia}
+                  style={[styles.attachBtn, { backgroundColor: palette.bgSecondary }]}
+                >
+                  {uploadingMedia ? (
+                    <ActivityIndicator size="small" color={palette.primary} />
+                  ) : (
+                    <Paperclip size={19} color={palette.textSecondary} />
+                  )}
+                </Pressable>
+              ) : null}
+
+              <TextInput
+                value={draft}
+                onChangeText={handleDraftChange}
+                placeholder={editTarget ? 'Update encrypted message…' : 'Message encryptedly…'}
+                placeholderTextColor={palette.textMuted}
+                multiline
+                style={[
+                  styles.composerInput,
+                  {
+                    backgroundColor: palette.bgSecondary,
+                    color: palette.textPrimary,
+                    borderColor: palette.borderSubtle,
+                  },
+                ]}
+              />
+
+              {draft.trim() || stagedAttachments.length > 0 || editTarget ? (
+                <Pressable
+                  onPress={() => void handleSendOrSaveEdit()}
+                  style={[styles.sendBtn, { backgroundColor: palette.primary }]}
+                >
+                  {editTarget ? <Check size={19} color="#FFFFFF" /> : <Send size={18} color="#FFFFFF" />}
+                </Pressable>
+              ) : (
+                <Pressable
+                  onPress={() => void startVoiceRecording()}
+                  disabled={uploadingMedia}
+                  style={[styles.sendBtn, { backgroundColor: palette.primarySoft }]}
+                >
+                  <Mic size={18} color={palette.primary} />
+                </Pressable>
+              )}
+            </View>
+          )}
+        </View>
+        </KeyboardAvoidingView>
+      </SafeAreaView>
+
+      {/* Overflow Conversation Menu Modal */}
+      <Modal visible={menuOpen} transparent animationType="fade" onRequestClose={() => setMenuOpen(false)}>
+        <Pressable style={styles.menuBackdrop} onPress={() => setMenuOpen(false)}>
+          <GlassCard style={[styles.menuSheet, { backgroundColor: palette.bgElevated }]} accentBorder>
+            <MenuAction
+              icon={<ShieldCheck size={18} color={palette.primary} />}
+              label="Verify Safety Number"
+              onPress={() => {
+                setMenuOpen(false);
+                setSafetyModalOpen(true);
+              }}
+              palette={palette}
+            />
+            <MenuAction
+              icon={<Timer size={18} color={palette.primary} />}
+              label="Disappearing Messages Timer"
+              onPress={() => {
+                setMenuOpen(false);
+                setDisappearingOpen(true);
+              }}
+              palette={palette}
+            />
+            <MenuAction
+              icon={<Search size={18} color={palette.primary} />}
+              label="Search Messages"
+              onPress={() => {
+                setMenuOpen(false);
+                setSearchOpen(true);
+              }}
+              palette={palette}
+            />
+            <MenuAction
+              icon={<Ban size={18} color={palette.warning} />}
+              label={conversation.peer.isBlocked ? 'Unblock Contact' : 'Block Contact'}
+              onPress={() => void handleBlockToggle()}
+              palette={palette}
+            />
+            <MenuAction
+              icon={<Trash2 size={18} color={palette.error} />}
+              label="Clear Chat History"
+              danger
+              onPress={handleDeleteChat}
+              palette={palette}
+            />
+          </GlassCard>
+        </Pressable>
+      </Modal>
+
+      {/* Attachment Picker Sheet */}
+      <Modal
+        visible={attachSheetOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setAttachSheetOpen(false)}
+      >
+        <Pressable style={styles.menuBackdrop} onPress={() => setAttachSheetOpen(false)}>
+          <GlassCard style={[styles.menuSheet, { backgroundColor: palette.bgElevated }]} accentBorder>
+            <MenuAction
+              icon={<Camera size={18} color={palette.primary} />}
+              label="Take Photo or Video (Encrypted)"
+              onPress={() => void capturePhotoOrVideo()}
+              palette={palette}
+            />
+            <MenuAction
+              icon={<ImageIcon size={18} color={palette.primary} />}
+              label="Photo or Video Library (Encrypted)"
+              onPress={() => void pickImageOrVideo()}
+              palette={palette}
+            />
+            <MenuAction
+              icon={<Mic size={18} color={palette.primary} />}
+              label="Record Voice Note (Encrypted)"
+              onPress={() => void startVoiceRecording()}
+              palette={palette}
+            />
+            <MenuAction
+              icon={<FileUp size={18} color={palette.primary} />}
+              label="Document or Audio File (Encrypted)"
+              onPress={() => void pickDocument()}
+              palette={palette}
+            />
+          </GlassCard>
+        </Pressable>
+      </Modal>
+
+      {/* Long-Press Message Context Sheet */}
+      <Modal
+        visible={Boolean(contextItem)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setContextItem(null)}
+      >
+        <Pressable style={styles.menuBackdrop} onPress={() => setContextItem(null)}>
+          {contextItem ? (
+            <GlassCard style={[styles.menuSheet, { backgroundColor: palette.bgElevated }]} accentBorder>
+              {contextItem.decrypted?.text ? (
+                <MenuAction
+                  icon={<Copy size={18} color={palette.primary} />}
+                  label="Copy Message Text"
+                  onPress={async () => {
+                    await Clipboard.setStringAsync(contextItem.decrypted?.text || '');
+                    setContextItem(null);
+                  }}
+                  palette={palette}
+                />
+              ) : null}
+
+              <MenuAction
+                icon={<Reply size={18} color={palette.primary} />}
+                label="Reply"
+                onPress={() => {
+                  setReplyTarget({
+                    messageId: contextItem.record.id,
+                    senderId: contextItem.record.senderId,
+                    snippet:
+                      contextItem.decrypted?.text?.slice(0, 60) ||
+                      (contextItem.decrypted?.attachments?.length ? 'Attachment' : 'Message'),
+                  });
+                  setContextItem(null);
+                }}
+                palette={palette}
+              />
+
+              {canEditMessage({
+                senderId: contextItem.record.senderId,
+                myUserId,
+                sentAt: contextItem.record.sentAt,
+                deletedAt: contextItem.record.deletedAt,
+                expiredAt: contextItem.record.expiredAt,
+                isDeletedForEveryone: contextItem.record.messageMetadata?.isDeletedForEveryone,
+              }) ? (
+                <MenuAction
+                  icon={<Pencil size={18} color={palette.primary} />}
+                  label="Edit Message (5m window)"
+                  onPress={() => {
+                    setEditTarget(contextItem);
+                    setDraft(contextItem.decrypted?.text ?? '');
+                    setReplyTarget(null);
+                    setContextItem(null);
+                  }}
+                  palette={palette}
+                />
+              ) : null}
+
+              <MenuAction
+                icon={<Info size={18} color={palette.primary} />}
+                label="Message Info"
+                onPress={() => {
+                  setInfoMessageId(contextItem.record.id);
+                  setContextItem(null);
+                }}
+                palette={palette}
+              />
+
+              <MenuAction
+                icon={<Trash2 size={18} color={palette.error} />}
+                label="Delete for Me"
+                danger
+                onPress={async () => {
+                  const id = contextItem.record.id;
+                  setContextItem(null);
+                  await deleteMessageForMe(conversationId, id);
+                }}
+                palette={palette}
+              />
+
+              {contextItem.record.senderId === myUserId && !contextItem.record.deletedAt ? (
+                <MenuAction
+                  icon={<Trash2 size={18} color={palette.error} />}
+                  label="Delete for Everyone"
+                  danger
+                  onPress={async () => {
+                    const id = contextItem.record.id;
+                    setContextItem(null);
+                    await deleteMessageForEveryone(conversationId, id);
+                  }}
+                  palette={palette}
+                />
+              ) : null}
+            </GlassCard>
+          ) : null}
+        </Pressable>
+      </Modal>
+
+      <SafetyVerificationModal
+        visible={safetyModalOpen}
+        peerUserId={conversation.peer.id}
+        peerUsername={conversation.peer.username}
+        onClose={() => setSafetyModalOpen(false)}
+      />
+
+      <DisappearingSettingsModal
+        visible={disappearingOpen}
+        currentSettings={conversation.disappearingSettings}
+        onSave={async (mode, customHours) => {
+          await updateDisappearingSettings(conversationId, mode, customHours);
+        }}
+        onClose={() => setDisappearingOpen(false)}
+      />
+
+      <MessageInfoModal
+        visible={Boolean(infoMessageId)}
+        messageId={infoMessageId}
+        onClose={() => setInfoMessageId(null)}
+      />
+
+      <ContactProfileModal
+        visible={profileModalOpen}
+        peer={conversation.peer}
+        onClose={() => setProfileModalOpen(false)}
+        onStartCall={(callType) => void handleCallPeer(callType)}
+        onOpenSafety={() => setSafetyModalOpen(true)}
+        onToggleBlock={handleBlockToggle}
+        onClearChat={handleDeleteChat}
+      />
+    </GlassBackground>
+  );
+};
+
+const BubbleBody: React.FC<{
+  msg: ChatMessageItem;
+  isMine: boolean;
+  peerHandle?: string;
+  isDeleted: boolean;
+  countdown: string | null;
+  palette: ReturnType<typeof useThemeStore.getState>['palette'];
+  onRetry?: () => void;
+}> = ({ msg, isMine, peerHandle, isDeleted, countdown, palette, onRetry }) => {
+  if (isDeleted) {
+    return (
+      <Text
+        style={{
+          fontSize: 13.5,
+          fontStyle: 'italic',
+          color: palette.textMuted,
+        }}
+      >
+        {isMine ? 'This message was deleted by you' : `This message was deleted by ${peerHandle || '@user'}`}
+      </Text>
+    );
+  }
+
+  return (
+    <View style={{ gap: 5 }}>
+      {msg.decrypted?.replyTo ? (
+        <View
+          style={{
+            borderLeftWidth: 3,
+            borderLeftColor: isMine ? '#E0F2FE' : palette.primary,
+            paddingLeft: 8,
+            paddingVertical: 2,
+          }}
+        >
+          <Text
+            numberOfLines={2}
+            style={{
+              fontSize: 12,
+              color: isMine ? 'rgba(255,255,255,0.85)' : palette.textSecondary,
+            }}
+          >
+            {msg.decrypted.replyTo.snippet}
+          </Text>
+        </View>
+      ) : null}
+
+      {msg.decrypted?.attachments?.map((att) => (
+        <EncryptedAttachmentView key={att.mediaId} attachment={att} isMine={isMine} />
+      ))}
+
+      {msg.decrypted?.text ? (
+        <Text
+          selectable
+          style={{
+            fontSize: 15,
+            lineHeight: 21,
+            color: isMine ? '#FFFFFF' : palette.textPrimary,
+          }}
+        >
+          {msg.decrypted.text}
+        </Text>
+      ) : !msg.decrypted ? (
+        <Text
+          style={{
+            fontSize: 13,
+            fontStyle: 'italic',
+            color: isMine ? 'rgba(255,255,255,0.85)' : palette.textSecondary,
+          }}
+        >
+          {msg.decryptError ?? 'Encrypted message'}
+        </Text>
+      ) : null}
+
+      <View style={styles.metaFooter}>
+        {countdown ? (
+          <Text
+            style={{
+              fontSize: 10.5,
+              fontWeight: '700',
+              color: isMine ? '#E0F2FE' : palette.warning,
+            }}
+          >
+            ⏱ {countdown}
+          </Text>
+        ) : null}
+        {msg.record.isEdited ? (
+          <Text
+            style={{
+              fontSize: 10.5,
+              color: isMine ? 'rgba(255,255,255,0.78)' : palette.textMuted,
+            }}
+          >
+            Edited
+          </Text>
+        ) : null}
+        <Text
+          style={{
+            fontSize: 10.5,
+            color: isMine ? 'rgba(255,255,255,0.82)' : palette.textMuted,
+          }}
+        >
+          {formatTimeShort(msg.record.sentAt)}
+        </Text>
+        {isMine ? <DeliveryTickIcon status={msg.record.deliveryStatus} lightBg /> : null}
+      </View>
+      {onRetry ? (
+        <Pressable onPress={onRetry} style={styles.retryQueuedPill}>
+          <RotateCcw size={12} color="#FFFFFF" />
+          <Text style={{ fontSize: 11, fontWeight: '700', color: '#FFFFFF' }}>
+            Queued · Tap to retry
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+};
+
+const MenuAction: React.FC<{
+  icon: React.ReactNode;
+  label: string;
+  onPress: () => void;
+  danger?: boolean;
+  palette: ReturnType<typeof useThemeStore.getState>['palette'];
+}> = ({ icon, label, onPress, danger, palette }) => (
+  <Pressable
+    onPress={onPress}
+    style={({ pressed }) => [styles.menuRow, { opacity: pressed ? 0.65 : 1 }]}
+  >
+    {icon}
+    <Text style={{ fontSize: 15, fontWeight: '600', color: danger ? palette.error : palette.textPrimary }}>
+      {label}
+    </Text>
+  </Pressable>
+);
+
+const styles = StyleSheet.create({
+  emptyCenter: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  doodleWrap: { ...StyleSheet.absoluteFill, opacity: 0.9, overflow: 'hidden' },
+  doodleRow: { flexDirection: 'row' },
+  headerShell: {
+    marginHorizontal: 10,
+    marginTop: 6,
+    borderRadius: 28,
+    borderWidth: 1,
+    overflow: 'hidden',
+  },
+  headerInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    gap: 8,
+  },
+  callCapsule: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 999,
+    borderWidth: 1,
+    overflow: 'hidden',
+  },
+  capsuleBtn: {
+    width: 36,
+    height: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  capsuleDivider: {
+    width: 1,
+    height: 16,
+  },
+  peerHeaderTap: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 },
+  peerTitle: { fontSize: 15.5, fontWeight: '800' },
+  headerAction: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
+  disappearingBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 6,
+  },
+  searchBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: SPACING.md,
+    height: 44,
+    borderBottomWidth: 1,
+  },
+  listContent: { padding: SPACING.md, gap: 8, paddingBottom: 20 },
+  loadMoreBtn: {
+    alignSelf: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: RADII.pill,
+    marginBottom: 8,
+  },
+  e2eeIntroCard: {
+    alignSelf: 'center',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 18,
+    borderWidth: 1,
+    marginBottom: 8,
+    maxWidth: 360,
+  },
+  dayPillWrap: { alignItems: 'center', marginVertical: 8 },
+  dayPill: { paddingHorizontal: 12, paddingVertical: 4, borderRadius: RADII.pill },
+  systemWrap: { alignItems: 'center', marginVertical: 4 },
+  systemText: { fontSize: 12, textAlign: 'center', fontStyle: 'italic' },
+  callCardWrap: { alignItems: 'center', marginVertical: 4 },
+  callCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: RADII.lg,
+    borderWidth: 1,
+    minWidth: 230,
+    maxWidth: 320,
+  },
+  recordingBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: RADII.pill,
+  },
+  recordDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+  },
+  retryQueuedPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-end',
+    gap: 4,
+    marginTop: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: RADII.pill,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+  },
+  bubbleRow: { flexDirection: 'row', width: '100%' },
+  bubbleBase: {
+    paddingHorizontal: 13,
+    paddingVertical: 9,
+    borderRadius: 18,
+  },
+  bubbleMine: { borderBottomRightRadius: 5 },
+  bubblePeer: { borderBottomLeftRadius: 5 },
+  metaFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 5,
+    marginTop: 2,
+  },
+  composerOuter: {
+    borderTopWidth: 1,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: 8,
+    gap: 8,
+  },
+  contextBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: RADII.md,
+  },
+  stagedRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  stagedChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: RADII.pill,
+  },
+  inputRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
+  attachBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  composerInput: {
+    flex: 1,
+    minHeight: 42,
+    maxHeight: 120,
+    borderRadius: 21,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    fontSize: 15,
+  },
+  sendBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  menuBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(2, 6, 23, 0.52)',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  menuSheet: { padding: SPACING.md, gap: 4 },
+  menuRow: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12 },
+});

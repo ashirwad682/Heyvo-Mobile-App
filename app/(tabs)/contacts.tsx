@@ -1,0 +1,350 @@
+/**
+ * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
+ * Proprietary Software — HEYVO Mobile Application.
+ */
+import React, { useState } from 'react';
+import {
+  Alert,
+  FlatList,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import * as Contacts from 'expo-contacts';
+import { useRouter } from 'expo-router';
+import { MessageSquare, Phone, ShieldCheck, UserPlus, Video } from 'lucide-react-native';
+import type { UserPublicProfile } from '@aevra/shared';
+import {
+  AvatarBadge,
+  GlassBackground,
+  GlassCard,
+  GlassInput,
+  PrimaryButton,
+  SecondaryButton,
+} from '../../src/components/GlassPrimitives';
+import { api, ApiError } from '../../src/services/api';
+import { useCallStore } from '../../src/store/useCallStore';
+import { useChatStore } from '../../src/store/useChatStore';
+import { useThemeStore } from '../../src/store/useThemeStore';
+import { useResponsiveLayout } from '../../src/theme/responsive';
+import { COUNTRY_CODES, resolvePhoneInput, sanitizeNationalDigits } from '../../src/utils/phone';
+import { RADII, SPACING } from '../../src/theme/tokens';
+
+export default function ContactsScreen() {
+  const router = useRouter();
+  const palette = useThemeStore((s) => s.palette);
+  const layout = useResponsiveLayout();
+  const openOrCreateConversation = useChatStore((s) => s.openOrCreateConversation);
+  const initiateCall = useCallStore((s) => s.initiateCall);
+
+  const [mode, setMode] = useState<'username' | 'phone'>('username');
+  const [usernameInput, setUsernameInput] = useState('');
+  const [countryCode, setCountryCode] = useState('+91');
+  const [phoneInput, setPhoneInput] = useState('');
+  const [searching, setSearching] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [foundContact, setFoundContact] = useState<UserPublicProfile | null>(null);
+  const [localContacts, setLocalContacts] = useState<Array<{ id: string; name: string; phone: string }>>([]);
+
+  const handleLookup = async (overrideUsername?: string, overridePhone?: string) => {
+    setError(null);
+    setFoundContact(null);
+    setSearching(true);
+    try {
+      let payload: { username: string } | { countryCode: string; phoneNumber: string };
+      if (mode === 'username' && !overridePhone) {
+        payload = { username: (overrideUsername ?? usernameInput).trim().replace(/^@+/, '') };
+      } else {
+        const resolved = resolvePhoneInput(countryCode, overridePhone ?? phoneInput);
+        payload = {
+          countryCode: resolved.countryCode,
+          phoneNumber: resolved.nationalDigits,
+        };
+      }
+      const res = await api.post<{ contact: UserPublicProfile }>('/contacts/lookup', payload);
+      setFoundContact(res.contact);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'No matching HEYVO user found.');
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const handleMessagePeer = async (peer: UserPublicProfile) => {
+    const conv = await openOrCreateConversation(peer.id);
+    router.push(`/chat/${conv.id}`);
+  };
+
+  const handleCallPeer = async (peer: UserPublicProfile, callType: 'audio' | 'video') => {
+    const conv = await openOrCreateConversation(peer.id);
+    const callId = await initiateCall({ conversationId: conv.id, peer, callType });
+    if (callId) {
+      router.push(`/call/${callType}/${callId}`);
+    }
+  };
+
+  const handleOptInDeviceContacts = async () => {
+    const { status } = await Contacts.requestPermissionsAsync();
+    if (status !== 'granted') {
+      Alert.alert(
+        'Permission Declined',
+        'HEYVO only accesses local device contacts when you explicitly choose to pick one.',
+      );
+      return;
+    }
+    const res = await Contacts.getContactsAsync({
+      fields: [Contacts.Fields.PhoneNumbers, Contacts.Fields.Name],
+      pageSize: 30,
+    });
+    const list = res.data
+      .filter((c) => c.phoneNumbers && c.phoneNumbers.length > 0)
+      .map((c) => {
+        const raw = (c.phoneNumbers![0].number || '').trim();
+        const resolved = resolvePhoneInput(countryCode, raw);
+        return {
+          id: c.id || String(Math.random()),
+          name: c.name || 'Contact',
+          phone: raw.startsWith('+')
+            ? `${resolved.countryCode}${resolved.nationalDigits}`
+            : sanitizeNationalDigits(raw),
+        };
+      })
+      .filter((c) => c.phone.length >= 7);
+    setLocalContacts(list);
+  };
+
+  return (
+    <GlassBackground>
+      <SafeAreaView style={{ flex: 1 }} edges={['top']}>
+        <ScrollView
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={[
+            styles.scroll,
+            { paddingHorizontal: layout.horizontalPadding, alignItems: 'center' },
+          ]}
+        >
+          <View style={[styles.container, { maxWidth: 640 }]}>
+            <Text style={[styles.title, { color: palette.textPrimary }]}>Find People on HEYVO</Text>
+            <Text style={[styles.subtitle, { color: palette.textSecondary }]}>
+              Look up exact usernames or mobile numbers cleanly without bulk directory scraping.
+            </Text>
+
+            <GlassCard style={styles.card} accentBorder>
+              <View style={[styles.segmentWrap, { backgroundColor: palette.bgSecondary }]}>
+                {(['username', 'phone'] as const).map((tab) => {
+                  const active = mode === tab;
+                  return (
+                    <Pressable
+                      key={tab}
+                      onPress={() => {
+                        setMode(tab);
+                        setError(null);
+                      }}
+                      style={[
+                        styles.segmentBtn,
+                        active ? { backgroundColor: palette.primary } : null,
+                      ]}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 13.5,
+                          fontWeight: '700',
+                          color: active ? '#FFFFFF' : palette.textSecondary,
+                        }}
+                      >
+                        {tab === 'username' ? 'Username' : 'Mobile Number'}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              {mode === 'username' ? (
+                <GlassInput
+                  label="Exact Username"
+                  value={usernameInput}
+                  onChangeText={setUsernameInput}
+                  placeholder="@friend_username"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+              ) : (
+                <View style={{ gap: 8 }}>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                    {COUNTRY_CODES.map((c) => {
+                      const selected = countryCode === c.code;
+                      return (
+                        <Pressable
+                          key={c.code}
+                          onPress={() => setCountryCode(c.code)}
+                          style={[
+                            styles.codePill,
+                            {
+                              backgroundColor: selected ? palette.primary : palette.bgSecondary,
+                              borderColor: selected ? palette.primary : palette.borderSubtle,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={{
+                              fontSize: 12.5,
+                              fontWeight: '600',
+                              color: selected ? '#FFFFFF' : palette.textPrimary,
+                            }}
+                          >
+                            {c.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </ScrollView>
+                  <GlassInput
+                    label="Mobile Number"
+                    value={phoneInput}
+                    onChangeText={(t) => {
+                      const resolved = resolvePhoneInput(countryCode, t);
+                      if (resolved.countryCode !== countryCode) {
+                        setCountryCode(resolved.countryCode);
+                      }
+                      setPhoneInput(resolved.nationalDigits);
+                    }}
+                    keyboardType="phone-pad"
+                    placeholder="6204938005"
+                  />
+                </View>
+              )}
+
+              {error ? (
+                <View style={[styles.errBox, { backgroundColor: palette.errorSoft }]}>
+                  <Text style={{ color: palette.error, fontSize: 13, fontWeight: '600' }}>{error}</Text>
+                </View>
+              ) : null}
+
+              <PrimaryButton
+                title="Search Contact"
+                onPress={() => void handleLookup()}
+                loading={searching}
+                icon={<UserPlus size={18} color="#FFFFFF" />}
+              />
+            </GlassCard>
+
+            {foundContact ? (
+              <GlassCard style={styles.resultCard} accentBorder>
+                <View style={styles.resultTop}>
+                  <AvatarBadge
+                    username={foundContact.username}
+                    displayName={foundContact.displayName}
+                    avatarUrl={foundContact.avatarUrl}
+                    size={54}
+                    isOnline={foundContact.isOnline}
+                    verified={foundContact.identityVerified}
+                  />
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.resultName, { color: palette.textPrimary }]}>
+                      {foundContact.displayName?.trim() || `@${foundContact.username}`}
+                    </Text>
+                    {foundContact.displayName?.trim() ? (
+                      <Text style={{ fontSize: 12.5, color: palette.textMuted }}>
+                        @{foundContact.username}
+                      </Text>
+                    ) : null}
+                    <Text style={{ fontSize: 13, color: palette.textSecondary, marginTop: 2 }}>
+                      {foundContact.phoneNumberMasked || 'Username contact'}
+                    </Text>
+                    <View style={styles.encRow}>
+                      <ShieldCheck size={14} color={palette.primary} />
+                      <Text style={{ fontSize: 12, color: palette.primary, fontWeight: '600' }}>
+                        Ready for X3DH Encrypted Session
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+
+                <View style={{ flexDirection: 'row', gap: 10 }}>
+                  <PrimaryButton
+                    title="Message"
+                    onPress={() => void handleMessagePeer(foundContact)}
+                    style={{ flex: 2 }}
+                    icon={<MessageSquare size={16} color="#FFFFFF" />}
+                  />
+                  <SecondaryButton
+                    title="Call"
+                    onPress={() => void handleCallPeer(foundContact, 'audio')}
+                    style={{ flex: 1 }}
+                    icon={<Phone size={15} color={palette.primary} />}
+                  />
+                  <SecondaryButton
+                    title="Video"
+                    onPress={() => void handleCallPeer(foundContact, 'video')}
+                    style={{ flex: 1 }}
+                    icon={<Video size={15} color={palette.primary} />}
+                  />
+                </View>
+              </GlassCard>
+            ) : null}
+
+            <GlassCard style={styles.card}>
+              <Text style={[styles.optTitle, { color: palette.textPrimary }]}>
+                Pick from Device Address Book (Optional)
+              </Text>
+              <Text style={{ fontSize: 12.5, color: palette.textSecondary, lineHeight: 18 }}>
+                HEYVO never uploads your contacts automatically. Tap below to pick a single number
+                locally and check whether that contact uses HEYVO.
+              </Text>
+              <SecondaryButton title="Browse Local Contacts" onPress={handleOptInDeviceContacts} />
+
+              {localContacts.length > 0 ? (
+                <FlatList
+                  data={localContacts}
+                  scrollEnabled={false}
+                  keyExtractor={(c) => c.id}
+                  renderItem={({ item }) => (
+                    <Pressable
+                      onPress={() => {
+                        setMode('phone');
+                        setPhoneInput(item.phone);
+                        void handleLookup(undefined, item.phone);
+                      }}
+                      style={[styles.localRow, { borderColor: palette.borderSubtle }]}
+                    >
+                      <Text style={{ fontWeight: '600', color: palette.textPrimary, flex: 1 }}>
+                        {item.name}
+                      </Text>
+                      <Text style={{ fontSize: 12.5, color: palette.primary }}>{item.phone}</Text>
+                    </Pressable>
+                  )}
+                />
+              ) : null}
+            </GlassCard>
+          </View>
+        </ScrollView>
+      </SafeAreaView>
+    </GlassBackground>
+  );
+}
+
+const styles = StyleSheet.create({
+  scroll: { flexGrow: 1, paddingVertical: SPACING.md },
+  container: { width: '100%', gap: SPACING.md, paddingBottom: 32 },
+  title: { fontSize: 24, fontWeight: '800' },
+  subtitle: { fontSize: 13.5, lineHeight: 19 },
+  card: { padding: SPACING.lg, gap: SPACING.md },
+  segmentWrap: { flexDirection: 'row', borderRadius: RADII.lg, padding: 4, gap: 4 },
+  segmentBtn: { flex: 1, paddingVertical: 10, borderRadius: RADII.md, alignItems: 'center' },
+  codePill: { borderWidth: 1, borderRadius: RADII.pill, paddingHorizontal: 10, paddingVertical: 6 },
+  errBox: { padding: SPACING.md, borderRadius: RADII.md },
+  resultCard: { padding: SPACING.lg, gap: SPACING.md },
+  resultTop: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  resultName: { fontSize: 18, fontWeight: '800' },
+  encRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 4 },
+  optTitle: { fontSize: 15, fontWeight: '700' },
+  localRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+  },
+});
