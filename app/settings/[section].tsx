@@ -56,6 +56,7 @@ import { api, ApiError } from '../../src/services/api';
 import { getApiOrigin, setRuntimeServerUrlOverride } from '../../src/services/config';
 import { clearAllOfflineCache, getCacheStats } from '../../src/services/localCache';
 import { getSocket, reconnectSocket } from '../../src/services/socket';
+import { useAppUpdateStore } from '../../src/store/useAppUpdateStore';
 import { useAuthStore } from '../../src/store/useAuthStore';
 import { useChatStore } from '../../src/store/useChatStore';
 import { useThemeStore } from '../../src/store/useThemeStore';
@@ -1198,6 +1199,13 @@ const AboutSection: React.FC = () => {
   const [policy, setPolicy] = useState<Record<string, unknown> | null>(null);
   const [serverInput, setServerInput] = useState(getApiOrigin());
   const [errMsg, setErrMsg] = useState<string | null>(null);
+  const [updateNote, setUpdateNote] = useState<string | null>(null);
+
+  const installed = useAppUpdateStore((s) => s.installed);
+  const availableUpdate = useAppUpdateStore((s) => s.availableUpdate);
+  const checkingUpdate = useAppUpdateStore((s) => s.checking);
+  const checkUpdates = useAppUpdateStore((s) => s.checkUpdates);
+  const openUpdateModal = useAppUpdateStore((s) => s.openUpdateModal);
 
   useEffect(() => {
     api
@@ -1206,16 +1214,56 @@ const AboutSection: React.FC = () => {
       .catch(() => undefined);
   }, []);
 
+  const handleManualUpdateCheck = async () => {
+    setUpdateNote(null);
+    const hasUpdate = await checkUpdates({ force: true, openIfAvailable: true });
+    if (!hasUpdate) {
+      setUpdateNote(`You are running the latest version (v${installed.version}).`);
+    }
+  };
+
   return (
     <View style={styles.sectionStack}>
       <GlassCard style={styles.card} accentBorder>
-        <E2EEBadge label="HEYVO Native Mobile v1.0.0" />
+        <E2EEBadge label={`HEYVO Native Mobile v${installed.version} (${installed.buildNumber})`} />
         <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>
           Copyright © 2026 Ashirwad Kumar
         </Text>
         <Text style={{ color: palette.textSecondary, fontSize: 13.5, lineHeight: 19 }}>
           All rights reserved. Proprietary software — no open-source license is granted.
         </Text>
+      </GlassCard>
+
+      <GlassCard style={styles.card}>
+        <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>
+          Software Updates & Version
+        </Text>
+        <Text style={{ color: palette.textSecondary, fontSize: 13.5 }}>
+          Installed Version:{' '}
+          <Text style={{ color: palette.textPrimary, fontWeight: '700' }}>
+            v{installed.version} (Build {installed.buildNumber})
+          </Text>
+        </Text>
+        {availableUpdate ? (
+          <View style={{ gap: 8 }}>
+            <Text style={{ color: palette.primary, fontSize: 13.5, fontWeight: '700' }}>
+              New release available: v{availableUpdate.latestVersion}
+              {availableUpdate.isMandatory ? ' (Mandatory)' : ''}
+            </Text>
+            <PrimaryButton title="View & Install Update" onPress={openUpdateModal} />
+          </View>
+        ) : (
+          <SecondaryButton
+            title={checkingUpdate ? 'Checking GitHub Releases…' : 'Check for Updates'}
+            disabled={checkingUpdate}
+            onPress={() => void handleManualUpdateCheck()}
+          />
+        )}
+        {updateNote ? (
+          <Text style={{ color: palette.success, fontSize: 12.5, fontWeight: '600' }}>
+            {updateNote}
+          </Text>
+        ) : null}
       </GlassCard>
 
       {policy ? (

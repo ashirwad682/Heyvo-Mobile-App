@@ -64,6 +64,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
       'android.permission.READ_PHONE_NUMBERS',
       'android.permission.USE_FULL_SCREEN_INTENT',
       'android.permission.BLUETOOTH_CONNECT',
+      'android.permission.REQUEST_INSTALL_PACKAGES',
     ],
     intentFilters: [
       {

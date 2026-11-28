@@ -4,14 +4,18 @@
  */
 import 'react-native-get-random-values';
 import React, { useEffect } from 'react';
-import { Appearance } from 'react-native';
+import { Appearance, AppState } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { ActiveCallBanner } from '../src/components/ActiveCallBanner';
+import { AppUpdateModal } from '../src/components/AppUpdateModal';
 import { IncomingCallOverlay } from '../src/components/IncomingCallOverlay';
+import { PERIODIC_ACTIVE_CHECK_MS } from '../src/services/appUpdateService';
 import { bindRealtimeEvents } from '../src/services/realtimeSync';
+import { useAppUpdateStore } from '../src/store/useAppUpdateStore';
 import { useAuthStore } from '../src/store/useAuthStore';
 import { useThemeStore } from '../src/store/useThemeStore';
 
@@ -24,10 +28,30 @@ export default function RootLayout() {
   const isHydrated = useAuthStore((s) => s.isHydrated);
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const bootstrapSession = useAuthStore((s) => s.bootstrapSession);
+  const checkUpdates = useAppUpdateStore((s) => s.checkUpdates);
 
   useEffect(() => {
     void bootstrapSession();
   }, [bootstrapSession]);
+
+  // Automatic GitHub/Backend update detection on launch, foreground resume, and 6h active interval
+  useEffect(() => {
+    void checkUpdates();
+    const appStateSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        void checkUpdates();
+      }
+    });
+    const timer = setInterval(() => {
+      if (AppState.currentState === 'active') {
+        void checkUpdates();
+      }
+    }, PERIODIC_ACTIVE_CHECK_MS);
+    return () => {
+      appStateSub.remove();
+      clearInterval(timer);
+    };
+  }, [checkUpdates]);
 
   useEffect(() => {
     const sub = Appearance.addChangeListener(({ colorScheme }) => {
@@ -54,6 +78,7 @@ export default function RootLayout() {
     <GestureHandlerRootView style={{ flex: 1, backgroundColor: palette.bgPrimary }}>
       <SafeAreaProvider>
         <StatusBar style={palette.statusBarStyle} />
+        <ActiveCallBanner />
         <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: palette.bgPrimary } }}>
           <Stack.Screen name="index" />
           <Stack.Screen name="(auth)" />
@@ -66,6 +91,7 @@ export default function RootLayout() {
           <Stack.Screen name="settings/[section]" />
         </Stack>
         <IncomingCallOverlay />
+        <AppUpdateModal />
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );
