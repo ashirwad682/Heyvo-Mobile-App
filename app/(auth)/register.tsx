@@ -4,6 +4,7 @@
  */
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BackHandler,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -69,6 +70,20 @@ export default function RegisterScreen() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (step === 2) {
+        setStep(1);
+        return true;
+      }
+      if (step === 3) {
+        return true; // Require user to acknowledge saving recovery key
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [step]);
 
   useEffect(() => {
     void (async () => {
@@ -233,7 +248,7 @@ export default function RegisterScreen() {
     <GlassBackground>
       <SafeAreaView style={{ flex: 1 }}>
         <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           style={{ flex: 1 }}
         >
           <ScrollView

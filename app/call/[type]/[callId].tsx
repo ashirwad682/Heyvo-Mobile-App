@@ -3,8 +3,8 @@
  * Proprietary Software — HEYVO Mobile Application.
  */
 import React, { useEffect, useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { BackHandler, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
@@ -26,6 +26,7 @@ import {
 import { AvatarBadge } from '../../../src/components/GlassPrimitives';
 import { useCallStore } from '../../../src/store/useCallStore';
 import { useThemeStore } from '../../../src/store/useThemeStore';
+import { useResponsiveLayout } from '../../../src/theme/responsive';
 import { getAtHandle, getPrimaryDisplayName } from '../../../src/utils/profile';
 import { formatDurationClock } from '../../../src/utils/time';
 import { RADII, SPACING } from '../../../src/theme/tokens';
@@ -49,6 +50,8 @@ export default function ActiveCallScreen() {
   const { callId, type } = useLocalSearchParams<{ callId: string; type: 'audio' | 'video' }>();
   const router = useRouter();
   const palette = useThemeStore((s) => s.palette);
+  const insets = useSafeAreaInsets();
+  const layout = useResponsiveLayout();
   const activeCall = useCallStore((s) => s.activeCall);
   const callError = useCallStore((s) => s.callError);
   const toggleMute = useCallStore((s) => s.toggleMute);
@@ -67,6 +70,23 @@ export default function ActiveCallScreen() {
   useEffect(() => {
     void refreshAudioRoutes();
   }, [refreshAudioRoutes]);
+
+  // Android Back button minimizes active call to Chats with persistent ActiveCallBanner instead of dropping call
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (showAudioPicker) {
+        setShowAudioPicker(false);
+        return true;
+      }
+      if (router.canGoBack()) {
+        router.back();
+      } else {
+        router.replace('/(tabs)/chats');
+      }
+      return true;
+    });
+    return () => sub.remove();
+  }, [showAudioPicker, router]);
 
   useEffect(() => {
     if (!activeCall?.connectedAt) {

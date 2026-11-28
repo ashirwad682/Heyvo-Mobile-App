@@ -2,14 +2,15 @@
  * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
  * Proprietary Software — HEYVO Mobile Application.
  */
-import React from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect } from 'react';
+import { BackHandler, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Phone, PhoneOff, ShieldCheck, Video } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import { useCallStore } from '../store/useCallStore';
 import { useThemeStore } from '../store/useThemeStore';
+import { useResponsiveLayout } from '../theme/responsive';
 import { getAtHandle, getPrimaryDisplayName } from '../utils/profile';
 import { AvatarBadge } from './GlassPrimitives';
 
@@ -17,9 +18,16 @@ export const IncomingCallOverlay: React.FC = () => {
   const router = useRouter();
   const palette = useThemeStore((s) => s.palette);
   const insets = useSafeAreaInsets();
+  const layout = useResponsiveLayout();
   const incomingCall = useCallStore((s) => s.incomingCall);
   const acceptIncomingCall = useCallStore((s) => s.acceptIncomingCall);
   const rejectIncomingCall = useCallStore((s) => s.rejectIncomingCall);
+
+  useEffect(() => {
+    if (!incomingCall) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => true);
+    return () => sub.remove();
+  }, [incomingCall]);
 
   if (!incomingCall) return null;
 
@@ -34,8 +42,19 @@ export const IncomingCallOverlay: React.FC = () => {
   };
 
   return (
-    <Modal visible animationType="fade" transparent={false}>
-      <LinearGradient colors={palette.callBgGradient} style={[styles.container, { paddingTop: Math.max(64, insets.top + 24), paddingBottom: Math.max(48, insets.bottom + 24) }]}>
+    <Modal visible animationType="fade" transparent={false} onRequestClose={() => undefined}>
+      <LinearGradient
+        colors={palette.callBgGradient}
+        style={[
+          styles.container,
+          {
+            paddingTop: Math.max(24, insets.top + 16),
+            paddingBottom: Math.max(24, insets.bottom + 16),
+            paddingLeft: Math.max(24, insets.left + 16),
+            paddingRight: Math.max(24, insets.right + 16),
+          },
+        ]}
+      >
         <View style={styles.topInfo}>
           <View style={styles.encBadge}>
             <ShieldCheck size={14} color="#60A5FA" />
@@ -48,7 +67,7 @@ export const IncomingCallOverlay: React.FC = () => {
             username={incomingCall.peer.username}
             displayName={incomingCall.peer.displayName}
             avatarUrl={incomingCall.peer.avatarUrl}
-            size={112}
+            size={layout.isLandscape || layout.isShortScreen ? 76 : 112}
           />
           <Text style={styles.callerName}>{getPrimaryDisplayName(incomingCall.peer)}</Text>
           {incomingCall.peer.displayName ? (

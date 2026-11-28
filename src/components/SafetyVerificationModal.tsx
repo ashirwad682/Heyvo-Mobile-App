@@ -12,11 +12,13 @@ import {
   Text,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AlertTriangle, CheckCircle2, ShieldCheck, X } from 'lucide-react-native';
 import Svg, { Rect } from 'react-native-svg';
 import { getContactSafetyInfo, markContactDevicesVerified } from '../crypto/e2eeManager';
 import { useAuthStore } from '../store/useAuthStore';
 import { useThemeStore } from '../store/useThemeStore';
+import { useResponsiveLayout } from '../theme/responsive';
 import { RADII, SPACING } from '../theme/tokens';
 import { GlassCard, PrimaryButton, SecondaryButton } from './GlassPrimitives';
 
@@ -28,6 +30,8 @@ export const SafetyVerificationModal: React.FC<{
   onVerified?: () => void;
 }> = ({ visible, peerUserId, peerUsername, onClose, onVerified }) => {
   const palette = useThemeStore((s) => s.palette);
+  const insets = useSafeAreaInsets();
+  const layout = useResponsiveLayout();
   const myUserId = useAuthStore((s) => s.user?.id);
   const [loading, setLoading] = useState(false);
   const [verifying, setVerifying] = useState(false);
@@ -76,9 +80,21 @@ export const SafetyVerificationModal: React.FC<{
   }
 
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
+    <Modal visible={visible} animationType="slide" transparent statusBarTranslucent onRequestClose={onClose}>
       <View style={styles.backdrop}>
-        <GlassCard style={[styles.sheet, { backgroundColor: palette.bgElevated }]} accentBorder>
+        <GlassCard
+          style={[
+            styles.sheet,
+            {
+              backgroundColor: palette.bgElevated,
+              paddingBottom: Math.max(SPACING.xl, insets.bottom + 12),
+              maxWidth: layout.isTablet ? 540 : undefined,
+              width: '100%',
+              alignSelf: 'center',
+            },
+          ]}
+          accentBorder
+        >
           <View style={styles.header}>
             <View style={styles.titleRow}>
               <ShieldCheck size={20} color={palette.primary} />

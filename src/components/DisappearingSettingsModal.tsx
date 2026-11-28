@@ -3,7 +3,8 @@
  * Proprietary Software — HEYVO Mobile Application.
  */
 import React, { useEffect, useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Timer, X } from 'lucide-react-native';
 import {
   MAX_CUSTOM_DISAPPEARING_HOURS,
@@ -12,6 +13,7 @@ import {
   type DisappearingSettings,
 } from '@aevra/shared';
 import { useThemeStore } from '../store/useThemeStore';
+import { useResponsiveLayout } from '../theme/responsive';
 import { RADII, SPACING } from '../theme/tokens';
 import { GlassCard, PrimaryButton, SecondaryButton } from './GlassPrimitives';
 
@@ -35,6 +37,8 @@ export const DisappearingSettingsModal: React.FC<{
   onClose: () => void;
 }> = ({ visible, currentSettings, onSave, onClose }) => {
   const palette = useThemeStore((s) => s.palette);
+  const insets = useSafeAreaInsets();
+  const layout = useResponsiveLayout();
   const [selectedMode, setSelectedMode] = useState<DisappearingPresetMode>('off');
   const [customHours, setCustomHours] = useState('12');
   const [saving, setSaving] = useState(false);
@@ -80,9 +84,24 @@ export const DisappearingSettingsModal: React.FC<{
   };
 
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <View style={styles.backdrop}>
-        <GlassCard style={[styles.sheet, { backgroundColor: palette.bgElevated }]} accentBorder>
+    <Modal visible={visible} animationType="slide" transparent statusBarTranslucent onRequestClose={onClose}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        style={styles.backdrop}
+      >
+        <GlassCard
+          style={[
+            styles.sheet,
+            {
+              backgroundColor: palette.bgElevated,
+              paddingBottom: Math.max(SPACING.xl, insets.bottom + 12),
+              maxWidth: layout.isTablet ? 540 : undefined,
+              width: '100%',
+              alignSelf: 'center',
+            },
+          ]}
+          accentBorder
+        >
           <View style={styles.header}>
             <View style={styles.titleRow}>
               <Timer size={20} color={palette.primary} />
@@ -161,7 +180,7 @@ export const DisappearingSettingsModal: React.FC<{
             </View>
           </ScrollView>
         </GlassCard>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 };

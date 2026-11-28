@@ -375,6 +375,9 @@ export default function ChatsTabScreen() {
       <FlatList
         data={filtered}
         keyExtractor={(item) => item.id}
+        initialNumToRender={14}
+        maxToRenderPerBatch={10}
+        windowSize={7}
         refreshing={loadingConversations}
         onRefresh={() => void loadConversations()}
         contentContainerStyle={{

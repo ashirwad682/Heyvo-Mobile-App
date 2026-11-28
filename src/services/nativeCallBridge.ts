@@ -88,7 +88,7 @@ export async function setupNativeCallKeep(handlers: {
         cancelButton: 'Cancel',
         okButton: 'Allow',
         additionalPermissions: [],
-        selfManaged: false,
+        selfManaged: true,
       },
     });
 

@@ -8,10 +8,12 @@ import {
   Alert,
   Modal,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   Ban,
   CheckCircle2,
@@ -26,6 +28,7 @@ import {
 import type { UserPublicProfile } from '@aevra/shared';
 import { api } from '../services/api';
 import { useThemeStore } from '../store/useThemeStore';
+import { useResponsiveLayout } from '../theme/responsive';
 import { RADII, SPACING } from '../theme/tokens';
 import { formatTimeShort } from '../utils/time';
 import { getAtHandle, getPrimaryDisplayName } from '../utils/profile';
@@ -49,6 +52,8 @@ export const ContactProfileModal: React.FC<{
   onClearChat,
 }) => {
   const palette = useThemeStore((s) => s.palette);
+  const insets = useSafeAreaInsets();
+  const layout = useResponsiveLayout();
   const [freshProfile, setFreshProfile] = useState<UserPublicProfile | null>(null);
   const [loading, setLoading] = useState(false);
   const [blockBusy, setBlockBusy] = useState(false);
@@ -120,24 +125,36 @@ export const ContactProfileModal: React.FC<{
   };
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose}>
+    <Modal visible={visible} transparent statusBarTranslucent animationType="fade" onRequestClose={onClose}>
+      <Pressable
+        style={[
+          styles.backdrop,
+          {
+            paddingTop: Math.max(SPACING.lg, insets.top + 8),
+            paddingBottom: Math.max(SPACING.lg, insets.bottom + 8),
+            paddingHorizontal: Math.max(SPACING.lg, insets.left, insets.right),
+          },
+        ]}
+        onPress={onClose}
+      >
         <Pressable
           style={[
             styles.card,
             {
               backgroundColor: palette.bgElevated,
               borderColor: palette.glassBorder,
+              maxHeight: Math.round(layout.height * 0.88),
             },
           ]}
           onPress={(e) => e.stopPropagation()}
         >
           <View style={styles.topRow}>
             <Text style={[styles.headerTitle, { color: palette.textPrimary }]}>Contact Info</Text>
-            <Pressable onPress={onClose} style={styles.closeBtn} hitSlop={8}>
+            <Pressable onPress={onClose} style={styles.closeBtn} hitSlop={10}>
               <X size={20} color={palette.textSecondary} />
             </Pressable>
           </View>
+          <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ gap: 14 }}>
 
           <View style={styles.profileCenter}>
             <AvatarBadge
@@ -279,6 +296,7 @@ export const ContactProfileModal: React.FC<{
               </Text>
             </Pressable>
           </View>
+          </ScrollView>
         </Pressable>
       </Pressable>
     </Modal>

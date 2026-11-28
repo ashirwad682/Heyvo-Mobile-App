@@ -4,10 +4,12 @@
  */
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Check, CheckCheck, Info, Lock, Pencil, Timer, X } from 'lucide-react-native';
 import type { MessageInfoResponse } from '@aevra/shared';
 import { api } from '../services/api';
 import { useThemeStore } from '../store/useThemeStore';
+import { useResponsiveLayout } from '../theme/responsive';
 import { RADII, SPACING } from '../theme/tokens';
 import { formatFullDateTime } from '../utils/time';
 import { GlassCard, SecondaryButton } from './GlassPrimitives';
@@ -18,6 +20,8 @@ export const MessageInfoModal: React.FC<{
   onClose: () => void;
 }> = ({ visible, messageId, onClose }) => {
   const palette = useThemeStore((s) => s.palette);
+  const insets = useSafeAreaInsets();
+  const layout = useResponsiveLayout();
   const [loading, setLoading] = useState(false);
   const [info, setInfo] = useState<MessageInfoResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -34,9 +38,21 @@ export const MessageInfoModal: React.FC<{
   }, [visible, messageId]);
 
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
+    <Modal visible={visible} animationType="slide" transparent statusBarTranslucent onRequestClose={onClose}>
       <View style={styles.backdrop}>
-        <GlassCard style={[styles.sheet, { backgroundColor: palette.bgElevated }]} accentBorder>
+        <GlassCard
+          style={[
+            styles.sheet,
+            {
+              backgroundColor: palette.bgElevated,
+              paddingBottom: Math.max(SPACING.xl, insets.bottom + 12),
+              maxWidth: layout.isTablet ? 540 : undefined,
+              width: '100%',
+              alignSelf: 'center',
+            },
+          ]}
+          accentBorder
+        >
           <View style={styles.header}>
             <View style={styles.titleRow}>
               <Info size={20} color={palette.primary} />

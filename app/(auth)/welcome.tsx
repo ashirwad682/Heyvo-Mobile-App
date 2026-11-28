@@ -3,7 +3,7 @@
  * Proprietary Software — HEYVO Mobile Application.
  */
 import React, { useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { KeyRound, Lock, PhoneCall, Server, ShieldCheck, Timer, X } from 'lucide-react-native';
@@ -125,9 +125,9 @@ export default function WelcomeScreen() {
           </View>
         </ScrollView>
 
-        <Modal visible={serverModal} transparent animationType="fade" onRequestClose={() => setServerModal(false)}>
-          <View style={styles.modalBackdrop}>
-            <GlassCard style={[styles.modalBox, { backgroundColor: palette.bgElevated }]} accentBorder>
+        <Modal visible={serverModal} transparent statusBarTranslucent animationType="fade" onRequestClose={() => setServerModal(false)}>
+          <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.modalBackdrop}>
+            <GlassCard style={[styles.modalBox, { backgroundColor: palette.bgElevated, maxWidth: 460, width: '100%', alignSelf: 'center' }]} accentBorder>
               <View style={styles.modalHeader}>
                 <Text style={[styles.modalTitle, { color: palette.textPrimary }]}>Backend Server URL</Text>
                 <Pressable onPress={() => setServerModal(false)}>
@@ -156,7 +156,7 @@ export default function WelcomeScreen() {
                 <PrimaryButton title="Save" onPress={handleSaveServerUrl} style={{ flex: 1 }} />
               </View>
             </GlassCard>
-          </View>
+          </KeyboardAvoidingView>
         </Modal>
       </SafeAreaView>
     </GlassBackground>

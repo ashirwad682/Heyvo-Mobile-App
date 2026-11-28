@@ -13,6 +13,7 @@ import {
   View,
 } from 'react-native';
 import { File, Paths } from 'expo-file-system';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { FileText, Pause, Play, X } from 'lucide-react-native';
@@ -32,6 +33,26 @@ function sanitizeFileName(raw: string, fallbackExt = '.bin'): string {
   if (!clean) return `media${fallbackExt}`;
   return clean;
 }
+
+const LightboxCloseButton: React.FC<{ onPress: () => void }> = ({ onPress }) => {
+  const insets = useSafeAreaInsets();
+  return (
+    <Pressable
+      onPress={onPress}
+      hitSlop={12}
+      accessibilityLabel="Close image viewer"
+      style={[
+        styles.lightboxClose,
+        {
+          top: Math.max(16, insets.top + 12),
+          right: Math.max(16, insets.right + 12),
+        },
+      ]}
+    >
+      <X size={26} color="#FFFFFF" />
+    </Pressable>
+  );
+};
 
 const InlineAudioPlayer: React.FC<{
   uri: string;
@@ -213,11 +234,9 @@ export const EncryptedAttachmentView: React.FC<{
         <Pressable onPress={() => setLightbox(true)}>
           <Image source={{ uri: localUri }} style={styles.imageThumb} resizeMode="cover" />
         </Pressable>
-        <Modal visible={lightbox} transparent animationType="fade" onRequestClose={() => setLightbox(false)}>
+        <Modal visible={lightbox} transparent statusBarTranslucent animationType="fade" onRequestClose={() => setLightbox(false)}>
           <View style={styles.lightboxBg}>
-            <Pressable onPress={() => setLightbox(false)} style={styles.lightboxClose}>
-              <X size={26} color="#FFFFFF" />
-            </Pressable>
+            <LightboxCloseButton onPress={() => setLightbox(false)} />
             <Image source={{ uri: localUri }} style={styles.lightboxImage} resizeMode="contain" />
           </View>
         </Modal>

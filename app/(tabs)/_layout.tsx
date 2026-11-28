@@ -3,9 +3,9 @@
  * Proprietary Software — HEYVO Mobile Application.
  */
 import React, { useEffect } from 'react';
-import { Platform } from 'react-native';
+import { BackHandler, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Redirect, Tabs } from 'expo-router';
+import { Redirect, Tabs, usePathname, useRouter } from 'expo-router';
 import { MessageSquare, PhoneCall, Settings, Users } from 'lucide-react-native';
 import { useAuthStore } from '../../src/store/useAuthStore';
 import { useCallLogStore } from '../../src/store/useCallLogStore';
@@ -13,6 +13,8 @@ import { useChatStore } from '../../src/store/useChatStore';
 import { useThemeStore } from '../../src/store/useThemeStore';
 
 export default function TabsLayout() {
+  const router = useRouter();
+  const pathname = usePathname();
   const palette = useThemeStore((s) => s.palette);
   const insets = useSafeAreaInsets();
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
@@ -27,6 +29,25 @@ export default function TabsLayout() {
     void loadConversations();
     void refreshCounts();
   }, [isAuthenticated, loadConversations, refreshCounts]);
+
+  // Android Back button: return to Chats tab from Calls/Contacts/Settings before exiting
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const isNonChatsTab =
+      pathname === '/calls' ||
+      pathname === '/contacts' ||
+      pathname === '/settings' ||
+      pathname === '/(tabs)/calls' ||
+      pathname === '/(tabs)/contacts' ||
+      pathname === '/(tabs)/settings';
+    if (!isNonChatsTab) return;
+
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      router.replace('/(tabs)/chats');
+      return true;
+    });
+    return () => sub.remove();
+  }, [pathname, router]);
 
   if (!isAuthenticated || pendingRecoveryKey) {
     return <Redirect href="/(auth)/welcome" />;

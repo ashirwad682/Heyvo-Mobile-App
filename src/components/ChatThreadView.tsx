@@ -720,6 +720,10 @@ export const ChatThreadView: React.FC<{
           ref={flatListRef}
           data={timelineRows}
           keyExtractor={(item) => item.id}
+          initialNumToRender={16}
+          maxToRenderPerBatch={12}
+          windowSize={9}
+          removeClippedSubviews={Platform.OS === 'android'}
           contentContainerStyle={styles.listContent}
           ListHeaderComponent={
             hasMoreByConv[conversationId] ? (
@@ -1532,26 +1536,26 @@ const styles = StyleSheet.create({
   },
   inputRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
   attachBtn: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+    width: 46,
+    height: 46,
+    borderRadius: 23,
     alignItems: 'center',
     justifyContent: 'center',
   },
   composerInput: {
     flex: 1,
-    minHeight: 42,
+    minHeight: 46,
     maxHeight: 120,
-    borderRadius: 21,
+    borderRadius: 23,
     borderWidth: 1,
     paddingHorizontal: 14,
     paddingVertical: 10,
     fontSize: 15,
   },
   sendBtn: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+    width: 46,
+    height: 46,
+    borderRadius: 23,
     alignItems: 'center',
     justifyContent: 'center',
   },
