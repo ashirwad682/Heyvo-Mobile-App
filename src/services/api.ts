@@ -63,9 +63,9 @@ export function getAccessToken(): string | null {
   return inMemoryAccessToken;
 }
 
-const REQUEST_TIMEOUT_MS = 20000;
+const REQUEST_TIMEOUT_MS = 45000;
 
-async function fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
+async function fetchWithTimeout(url: string, init: RequestInit, retries = 1): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
@@ -74,6 +74,10 @@ async function fetchWithTimeout(url: string, init: RequestInit): Promise<Respons
       signal: controller.signal,
     });
   } catch (err) {
+    if (retries > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      return fetchWithTimeout(url, init, retries - 1);
+    }
     if (err instanceof Error && err.name === 'AbortError') {
       throw new ApiError(
         0,

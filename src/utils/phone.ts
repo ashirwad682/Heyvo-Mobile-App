@@ -39,6 +39,30 @@ export function sanitizeNationalDigits(value: string): string {
   return value.replace(/\D/g, '').slice(0, 15);
 }
 
+export function sanitize10DigitPhone(value: string): string {
+  let cleaned = value.trim();
+  if (cleaned.startsWith('+')) {
+    for (const c of COUNTRY_CODES) {
+      if (cleaned.startsWith(c.code)) {
+        cleaned = cleaned.slice(c.code.length);
+        break;
+      }
+    }
+  }
+  const digits = cleaned.replace(/\D/g, '');
+  if (digits.length === 11 && digits.startsWith('0')) {
+    return digits.slice(1);
+  }
+  if (digits.length === 12 && digits.startsWith('91')) {
+    return digits.slice(2);
+  }
+  return digits.slice(0, 10);
+}
+
+export function isValid10DigitPhone(value: string): boolean {
+  return /^\d{10}$/.test(value.replace(/\D/g, ''));
+}
+
 export function resolvePhoneInput(
   currentCountryCode: string,
   rawValue: string,

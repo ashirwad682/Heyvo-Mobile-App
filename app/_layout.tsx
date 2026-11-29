@@ -21,6 +21,7 @@ import { bindRealtimeEvents } from '../src/services/realtimeSync';
 import { useAppLockStore } from '../src/store/useAppLockStore';
 import { useAppUpdateStore } from '../src/store/useAppUpdateStore';
 import { useAuthStore } from '../src/store/useAuthStore';
+import { useNetworkStore } from '../src/store/useNetworkStore';
 import { useThemeStore } from '../src/store/useThemeStore';
 
 void SplashScreen.preventAutoHideAsync().catch(() => undefined);
@@ -39,6 +40,8 @@ export default function RootLayout() {
   useEffect(() => {
     void bootstrapSession();
     void initializeLockState();
+    const unsubNetwork = useNetworkStore.getState().initNetworkMonitor();
+    return () => unsubNetwork();
   }, [bootstrapSession, initializeLockState]);
 
   // App lock lifecycle listener and automatic background/foreground lock management

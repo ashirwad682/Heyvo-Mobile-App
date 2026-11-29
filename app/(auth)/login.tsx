@@ -2,7 +2,7 @@
  * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
  * Proprietary Software — HEYVO Mobile Application.
  */
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
@@ -13,8 +13,8 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
-import { ArrowLeft, Eye, EyeOff } from 'lucide-react-native';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { ArrowLeft, Eye, EyeOff, Info } from 'lucide-react-native';
 import {
   GlassBackground,
   GlassCard,
@@ -26,25 +26,45 @@ import { ApiError } from '../../src/services/api';
 import { useAuthStore } from '../../src/store/useAuthStore';
 import { useThemeStore } from '../../src/store/useThemeStore';
 import { useResponsiveLayout } from '../../src/theme/responsive';
-import { COUNTRY_CODES, normalizeToE164, resolvePhoneInput } from '../../src/utils/phone';
+import { COUNTRY_CODES, normalizeToE164, resolvePhoneInput, sanitize10DigitPhone } from '../../src/utils/phone';
 import { RADII, SPACING } from '../../src/theme/tokens';
 
 export default function LoginScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{
+    countryCode?: string;
+    prefillPhone?: string;
+    notice?: string;
+  }>();
   const palette = useThemeStore((s) => s.palette);
   const layout = useResponsiveLayout();
   const loginAccount = useAuthStore((s) => s.loginAccount);
 
-  const [mode, setMode] = useState<'username' | 'phone'>('username');
-  const [countryCode, setCountryCode] = useState('+91');
-  const [phoneDigits, setPhoneDigits] = useState('');
+  const [mode, setMode] = useState<'username' | 'phone'>(params.prefillPhone ? 'phone' : 'username');
+  const [countryCode, setCountryCode] = useState(params.countryCode || '+91');
+  const [phoneDigits, setPhoneDigits] = useState(params.prefillPhone ? sanitize10DigitPhone(params.prefillPhone) : '');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(params.notice ?? null);
+
+  useEffect(() => {
+    if (params.prefillPhone) {
+      setMode('phone');
+      setPhoneDigits(sanitize10DigitPhone(params.prefillPhone));
+      if (params.countryCode) {
+        setCountryCode(params.countryCode);
+      }
+    }
+    if (params.notice) {
+      setNotice(params.notice);
+    }
+  }, [params.prefillPhone, params.countryCode, params.notice]);
 
   const handleLogin = async () => {
+    if (loading) return;
     setError(null);
     let identifier = '';
     if (mode === 'username') {
@@ -54,7 +74,16 @@ export default function LoginScreen() {
         return;
       }
     } else {
-      const e164 = normalizeToE164(countryCode, phoneDigits);
+      const cleanDigits = sanitize10DigitPhone(phoneDigits);
+      if (!cleanDigits) {
+        setError('Please enter your 10-digit mobile number.');
+        return;
+      }
+      if (cleanDigits.length !== 10) {
+        setError('Mobile number must be exactly 10 digits.');
+        return;
+      }
+      const e164 = normalizeToE164(countryCode, cleanDigits);
       if (!e164) {
         setError('Enter a valid mobile number for the selected country code.');
         return;
@@ -113,6 +142,15 @@ export default function LoginScreen() {
               </View>
 
               <GlassCard style={styles.card} accentBorder>
+                {notice ? (
+                  <View style={[styles.noticeBox, { backgroundColor: 'rgba(59, 130, 246, 0.12)', borderColor: '#3B82F6' }]}>
+                    <Info size={16} color="#3B82F6" style={{ marginTop: 2 }} />
+                    <Text style={{ color: palette.textPrimary, fontSize: 13, fontWeight: '600', flex: 1, lineHeight: 18 }}>
+                      {notice}
+                    </Text>
+                  </View>
+                ) : null}
+
                 <View style={[styles.segmentWrap, { backgroundColor: palette.bgSecondary }]}>
                   {(['username', 'phone'] as const).map((tab) => {
                     const active = mode === tab;
@@ -185,17 +223,16 @@ export default function LoginScreen() {
                       })}
                     </ScrollView>
                     <GlassInput
-                      label="Mobile Number"
+                      label="Mobile Number (10 digits)"
                       value={phoneDigits}
                       onChangeText={(t) => {
-                        const resolved = resolvePhoneInput(countryCode, t);
-                        if (resolved.countryCode !== countryCode) {
-                          setCountryCode(resolved.countryCode);
-                        }
-                        setPhoneDigits(resolved.nationalDigits);
+                        const digitsOnly = sanitize10DigitPhone(t);
+                        setPhoneDigits(digitsOnly);
+                        if (error) setError(null);
                       }}
-                      keyboardType="phone-pad"
-                      placeholder="6204938005 or +916204938005"
+                      keyboardType="number-pad"
+                      maxLength={10}
+                      placeholder="10-digit mobile number"
                     />
                   </View>
                 )}
@@ -226,7 +263,12 @@ export default function LoginScreen() {
                   </View>
                 ) : null}
 
-                <PrimaryButton title="Sign In & Enroll Device" onPress={handleLogin} loading={loading} />
+                <PrimaryButton
+                  title="Sign In & Enroll Device"
+                  onPress={handleLogin}
+                  loading={loading}
+                  disabled={loading}
+                />
               </GlassCard>
 
               <View style={styles.footerLinks}>
@@ -279,5 +321,13 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
   },
   errorBox: { padding: SPACING.md, borderRadius: RADII.md },
+  noticeBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    padding: SPACING.md,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+  },
   footerLinks: { alignItems: 'center', gap: 12, marginTop: 4 },
 });

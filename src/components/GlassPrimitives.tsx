@@ -20,7 +20,7 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
 import Svg, { Circle, G, Line, Path, Rect } from 'react-native-svg';
-import { Check, CheckCheck, Clock, Lock, ShieldCheck } from 'lucide-react-native';
+import { AlertCircle, Check, CheckCheck, Clock, Lock, ShieldCheck } from 'lucide-react-native';
 import { useThemeStore } from '../store/useThemeStore';
 import { RADII, SPACING } from '../theme/tokens';
 import { getAvatarInitials } from '../utils/profile';
@@ -406,6 +406,12 @@ export const DeliveryTickIcon: React.FC<{
   const sentColor = lightBg ? 'rgba(226, 232, 240, 0.90)' : palette.textMuted;
   const readColor = lightBg ? '#7dd3fc' : palette.mode === 'dark' ? '#38BDF8' : '#0284C7';
 
+  if (status === 'pending' || status === 'waiting') {
+    return <Clock size={size - 1} color={lightBg ? 'rgba(253, 230, 138, 0.95)' : '#d97706'} />;
+  }
+  if (status === 'failed') {
+    return <AlertCircle size={size} color={lightBg ? '#fca5a5' : '#ef4444'} />;
+  }
   if (status === 'sending') {
     return <Clock size={size - 1} color={sentColor} />;
   }

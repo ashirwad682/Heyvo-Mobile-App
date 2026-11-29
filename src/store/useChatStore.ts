@@ -28,17 +28,22 @@ import {
   deleteCachedConversationData,
   deleteCachedMessagesByIds,
   enqueueOfflineMessage,
+  getOfflineQueuedMessage,
   loadCachedConversations,
   loadCachedMessages,
   loadOfflineQueue,
+  loadOfflineQueueForConversation,
   removeOfflineQueuedMessage,
   saveCachedConversations,
+  updateOfflineQueuedMessage,
   upsertCachedMessages,
+  type OfflineQueuedMessage,
 } from '../services/localCache';
 import { setActiveConversationForPushSuppression } from '../services/pushNotifications';
 import { emitSocketWithAck, getSocket } from '../services/socket';
 import { canEditMessage } from '../utils/time';
 import { useAuthStore } from './useAuthStore';
+import { useNetworkStore } from './useNetworkStore';
 
 export interface ChatMessageItem {
   record: EncryptedMessageRecord;
@@ -99,6 +104,7 @@ interface ChatStoreState {
   deleteAllConversations: () => Promise<number>;
   flushOfflineQueue: () => Promise<void>;
   retryOfflineMessage: (clientMessageId: string) => Promise<void>;
+  transmitMessagePayload: (queued: OfflineQueuedMessage) => Promise<EncryptedMessageRecord>;
   purgeExpiredLocally: () => void;
   resetStore: () => void;
 
@@ -181,6 +187,8 @@ function summarizePreview(content: DecryptedMessageContent | null, record: Encry
   }
   return 'Encrypted message';
 }
+
+let isFlushingOutbox = false;
 
 export const useChatStore = create<ChatStoreState>((set, get) => ({
   conversations: [],
@@ -285,11 +293,54 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
   openConversationMessages: async (conversationId) => {
     get().setActiveConversation(conversationId);
     const cached = await loadCachedMessages(conversationId, 80);
-    if (cached.length > 0 && !(get().messagesByConversation[conversationId]?.length)) {
+    const queuedItems = await loadOfflineQueueForConversation(conversationId);
+    const myUserId = useAuthStore.getState().user?.id ?? '';
+    const myDeviceId = (await getStoredDeviceId()) ?? 'local-device';
+
+    // Build items for offline queued messages so they appear immediately even if app restarted while offline
+    const pendingItems: ChatMessageItem[] = queuedItems.map((q) => ({
+      record: {
+        id: `local-${q.clientMessageId}`,
+        conversationId: q.conversationId,
+        senderId: myUserId,
+        senderDeviceId: myDeviceId,
+        sequenceNumber: 999999,
+        clientMessageId: q.clientMessageId,
+        encryptionVersion: 'aevra-x3dh-dr-v1',
+        messageType: q.mediaIds && q.mediaIds.length > 0 ? 'media' : 'text',
+        envelope: null,
+        messageMetadata: {
+          replyToMessageId: q.content.replyTo?.messageId ?? null,
+          clientTimestamp: q.queuedAt,
+          isDeletedForEveryone: false,
+        },
+        createdAt: q.queuedAt,
+        sentAt: q.queuedAt,
+        firstViewedAt: null,
+        expiresAt: null,
+        expiredAt: null,
+        expirationStatus: 'none',
+        mediaIds: q.mediaIds,
+        deletedAt: null,
+        deliveryStatus: q.status || 'pending',
+        deliveredAt: null,
+        readAt: null,
+      },
+      decrypted: q.content,
+    }));
+
+    const initialMerged = [...cached];
+    for (const p of pendingItems) {
+      if (!initialMerged.some((m) => m.record.clientMessageId === p.record.clientMessageId)) {
+        initialMerged.push(p);
+      }
+    }
+
+    if (initialMerged.length > 0 && !(get().messagesByConversation[conversationId]?.length)) {
       set((s) => ({
         messagesByConversation: {
           ...s.messagesByConversation,
-          [conversationId]: cached,
+          [conversationId]: initialMerged,
         },
       }));
     }
@@ -310,25 +361,42 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
         await deleteCachedMessagesByIds(res.expiredMessageIds);
       }
 
-      const myUserId = useAuthStore.getState().user?.id;
+      const existing = get().messagesByConversation[conversationId] ?? [];
+      const existingMap = new Map<string, ChatMessageItem>();
+      for (const ex of existing) {
+        if (ex.record.id) existingMap.set(ex.record.id, ex);
+        if (ex.record.clientMessageId) existingMap.set(ex.record.clientMessageId, ex);
+      }
+
       const items: ChatMessageItem[] = [];
       const newAlerts: IdentityChangeAlert[] = [];
 
       for (const msg of res.messages) {
+        const cachedItem = existingMap.get(msg.id) || (msg.clientMessageId ? existingMap.get(msg.clientMessageId) : undefined);
+        if (cachedItem?.decrypted && !msg.editedAt) {
+          items.push({
+            record: msg,
+            decrypted: cachedItem.decrypted,
+            decryptError: undefined,
+          });
+          continue;
+        }
+
         const dec = await decryptIncomingMessage(msg, myUserId);
         if (dec.identityChanged) newAlerts.push(dec.identityChanged);
         items.push({
           record: msg,
-          decrypted: dec.content,
-          decryptError: dec.error,
+          decrypted: dec.content ?? cachedItem?.decrypted ?? null,
+          decryptError: dec.content ? undefined : (cachedItem?.decrypted ? undefined : dec.error),
         });
       }
 
       // Preserve any locally queued unsent items not yet confirmed by server
-      const existing = get().messagesByConversation[conversationId] ?? [];
       const unsent = existing.filter(
         (item) =>
-          item.record.deliveryStatus === 'sending' &&
+          (item.record.deliveryStatus === 'pending' ||
+           item.record.deliveryStatus === 'sending' ||
+           item.record.deliveryStatus === 'failed') &&
           !items.some((srv) => srv.record.clientMessageId === item.record.clientMessageId),
       );
 
@@ -400,6 +468,15 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
         identityAlerts: newAlerts.length > 0 ? [...s.identityAlerts, ...newAlerts] : s.identityAlerts,
       }));
     } catch {
+      const current = get().messagesByConversation[conversationId] ?? [];
+      if (current.length === 0 && initialMerged.length > 0) {
+        set((s) => ({
+          messagesByConversation: {
+            ...s.messagesByConversation,
+            [conversationId]: initialMerged,
+          },
+        }));
+      }
       set((s) => ({
         loadingMessagesByConversation: {
           ...s.loadingMessagesByConversation,
@@ -431,10 +508,23 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
         `/messages/${conversationId}?beforeSeq=${earliestSeq}&limit=50`,
       );
       const myUserId = useAuthStore.getState().user?.id;
+      const currentMap = new Map<string, ChatMessageItem>();
+      for (const cur of current) {
+        if (cur.record.id) currentMap.set(cur.record.id, cur);
+      }
       const older: ChatMessageItem[] = [];
       for (const m of res.messages) {
+        const existing = currentMap.get(m.id);
+        if (existing?.decrypted && !m.editedAt) {
+          older.push({ record: m, decrypted: existing.decrypted, decryptError: undefined });
+          continue;
+        }
         const dec = await decryptIncomingMessage(m, myUserId);
-        older.push({ record: m, decrypted: dec.content, decryptError: dec.error });
+        older.push({
+          record: m,
+          decrypted: dec.content ?? existing?.decrypted ?? null,
+          decryptError: dec.content ? undefined : (existing?.decrypted ? undefined : dec.error),
+        });
       }
       await upsertCachedMessages(conversationId, older);
 
@@ -465,12 +555,108 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
     }
   },
 
+  transmitMessagePayload: async (queued: OfflineQueuedMessage): Promise<EncryptedMessageRecord> => {
+    const user = useAuthStore.getState().user;
+    if (!user) throw new Error('Not authenticated.');
+
+    const { envelopes, identityAlerts } = await encryptMessageForConversation({
+      myUserId: user.id,
+      peerUserId: queued.peerUserId,
+      content: queued.content,
+    });
+
+    if (identityAlerts.length > 0) {
+      set((s) => ({ identityAlerts: [...s.identityAlerts, ...identityAlerts] }));
+    }
+
+    const payload = {
+      conversationId: queued.conversationId,
+      clientMessageId: queued.clientMessageId,
+      envelopes,
+      mediaIds: queued.mediaIds ?? [],
+      messageMetadata: {
+        replyToMessageId: queued.content.replyTo?.messageId ?? null,
+        clientTimestamp: queued.queuedAt,
+      },
+    };
+
+    let serverMsg: EncryptedMessageRecord;
+    const sock = getSocket();
+    const trySend = async (currentPayload: typeof payload): Promise<EncryptedMessageRecord> => {
+      if (sock?.connected) {
+        try {
+          const ack = await emitSocketWithAck<{ ok?: boolean; message?: EncryptedMessageRecord; error?: string }>(
+            'message:send',
+            currentPayload,
+            6000,
+          );
+          if (ack?.ok && ack.message) {
+            return ack.message;
+          }
+        } catch {
+          // Socket failed or timed out, fall back to REST
+        }
+      }
+      const res = await api.post<{ message: EncryptedMessageRecord }>('/messages', currentPayload);
+      return res.message;
+    };
+
+    try {
+      serverMsg = await trySend(payload);
+    } catch (err: unknown) {
+      if (err instanceof ApiError && (err.code === 'DEVICE_KEYS_STALE' || err.code === 'DEVICE_NOT_ACTIVE')) {
+        // Re-encrypt once if recipient active devices changed
+        const fresh = await encryptMessageForConversation({
+          myUserId: user.id,
+          peerUserId: queued.peerUserId,
+          content: queued.content,
+        });
+        payload.envelopes = fresh.envelopes;
+        serverMsg = await trySend(payload);
+      } else {
+        throw err;
+      }
+    }
+
+    await cacheDecryptedMessage(serverMsg.id, queued.content);
+    const savedItem: ChatMessageItem = { record: serverMsg, decrypted: queued.content };
+    await upsertCachedMessages(queued.conversationId, [savedItem]);
+    await deleteCachedMessagesByIds([`local-${queued.clientMessageId}`]);
+    await removeOfflineQueuedMessage(queued.clientMessageId);
+    const remaining = await loadOfflineQueue();
+
+    set((s) => ({
+      offlineQueueCount: remaining.length,
+      messagesByConversation: {
+        ...s.messagesByConversation,
+        [queued.conversationId]: (s.messagesByConversation[queued.conversationId] ?? []).map((item) =>
+          item.record.clientMessageId === queued.clientMessageId ? savedItem : item,
+        ),
+      },
+      conversations: s.conversations
+        .map((c) =>
+          c.id === queued.conversationId
+            ? { ...c, lastMessage: serverMsg, updatedAt: serverMsg.sentAt }
+            : c,
+        )
+        .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()),
+      conversationPreviews: {
+        ...s.conversationPreviews,
+        [queued.conversationId]: summarizePreview(queued.content, serverMsg),
+      },
+    }));
+
+    return serverMsg;
+  },
+
   sendMessage: async ({ conversationId, peerUserId, text, replyTo, attachments, mediaIds }) => {
     const user = useAuthStore.getState().user;
     if (!user) throw new Error('Not authenticated.');
     const myDeviceId = (await getStoredDeviceId()) ?? 'pending-device';
     const clientMessageId = randomUuid();
     const nowIso = new Date().toISOString();
+    const isOnline = useNetworkStore.getState().isConnected;
+    const initialDeliveryStatus = isOnline ? 'sending' : 'pending';
 
     const content: DecryptedMessageContent = {
       text,
@@ -509,7 +695,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       expirationStatus: 'none',
       mediaIds,
       deletedAt: null,
-      deliveryStatus: 'sending',
+      deliveryStatus: initialDeliveryStatus,
       deliveredAt: null,
       readAt: null,
     };
@@ -527,180 +713,180 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       },
     }));
 
-    const transmitPayload = async () => {
-      const { envelopes, identityAlerts } = await encryptMessageForConversation({
-        myUserId: user.id,
-        peerUserId,
-        content,
+    // Save durably into persistent encrypted SQLite outbox immediately
+    const queuedItem: OfflineQueuedMessage = {
+      clientMessageId,
+      conversationId,
+      peerUserId,
+      content,
+      mediaIds,
+      queuedAt: nowIso,
+      attempts: 0,
+      status: initialDeliveryStatus,
+    };
+    await enqueueOfflineMessage(queuedItem);
+    await upsertCachedMessages(conversationId, [optimisticItem]);
+    const q = await loadOfflineQueue();
+    set({ offlineQueueCount: q.length });
+
+    // If offline, preserve message in queue with 'pending' status; automatic sync will send it once network resumes
+    if (!isOnline) {
+      return;
+    }
+
+    try {
+      await get().transmitMessagePayload(queuedItem);
+    } catch (sendErr) {
+      console.warn('[ChatStore] Immediate transmit failed, keeping in offline outbox:', sendErr);
+      await updateOfflineQueuedMessage(clientMessageId, {
+        status: 'pending',
+        attempts: 1,
+        lastAttemptAt: new Date().toISOString(),
       });
-
-      if (identityAlerts.length > 0) {
-        set((s) => ({ identityAlerts: [...s.identityAlerts, ...identityAlerts] }));
-      }
-
-      const payload = {
-        conversationId,
-        clientMessageId,
-        envelopes,
-        mediaIds: mediaIds ?? [],
-        messageMetadata: {
-          replyToMessageId: replyTo?.messageId ?? null,
-          clientTimestamp: nowIso,
-        },
-      };
-
-      const sock = getSocket();
-      let serverMsg: EncryptedMessageRecord;
-      if (sock?.connected) {
-        try {
-          const ack = await emitSocketWithAck<{ ok?: boolean; message?: EncryptedMessageRecord; error?: string }>(
-            'message:send',
-            payload,
-            5000,
-          );
-          if (!ack || !ack.ok || !ack.message) {
-            throw new Error(ack?.error || 'Socket send failed to acknowledge message delivery');
-          }
-          serverMsg = ack.message;
-        } catch (sockErr) {
-          console.warn('[ChatStore] Socket emit failed, attempting direct HTTP fallback:', sockErr);
-          const res = await api.post<{ message: EncryptedMessageRecord }>('/messages', payload);
-          serverMsg = res.message;
-        }
-      } else {
-        const res = await api.post<{ message: EncryptedMessageRecord }>('/messages', payload);
-        serverMsg = res.message;
-      }
-
-      await cacheDecryptedMessage(serverMsg.id, content);
-      const savedItem: ChatMessageItem = { record: serverMsg, decrypted: content };
-      await upsertCachedMessages(conversationId, [savedItem]);
-
       set((s) => ({
         messagesByConversation: {
           ...s.messagesByConversation,
-          [conversationId]: (s.messagesByConversation[conversationId] ?? []).map((item) =>
-            item.record.clientMessageId === clientMessageId ? savedItem : item,
+          [conversationId]: (s.messagesByConversation[conversationId] ?? []).map((m) =>
+            m.record.clientMessageId === clientMessageId
+              ? { ...m, record: { ...m.record, deliveryStatus: 'pending' } }
+              : m,
           ),
         },
-        conversations: s.conversations
-          .map((c) =>
-            c.id === conversationId
-              ? { ...c, lastMessage: serverMsg, updatedAt: serverMsg.sentAt }
-              : c,
-          )
-          .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()),
       }));
-    };
-
-    try {
-      await transmitPayload();
-    } catch (sendErr) {
-      console.warn('[ChatStore] Send message failed, enqueuing offline message:', sendErr);
-      // Queue durably in encrypted SQLite for automatic flush when connectivity resumes
-      await enqueueOfflineMessage({
-        clientMessageId,
-        conversationId,
-        peerUserId,
-        content,
-        mediaIds,
-        queuedAt: nowIso,
-        attempts: 1,
-      });
-      const q = await loadOfflineQueue();
-      set({ offlineQueueCount: q.length });
     }
   },
 
   flushOfflineQueue: async () => {
     const user = useAuthStore.getState().user;
     if (!user) return;
-    const queue = await loadOfflineQueue();
-    if (queue.length === 0) return;
+    if (isFlushingOutbox) return;
+    isFlushingOutbox = true;
 
-    for (const queued of queue) {
-      try {
-        await get().retryOfflineMessage(queued.clientMessageId);
-      } catch {
-        // Stop flushing further items if still offline / unreachable
-        break;
+    try {
+      const queue = await loadOfflineQueue();
+      if (queue.length === 0) {
+        set({ offlineQueueCount: 0 });
+        return;
       }
-    }
 
-    const remaining = await loadOfflineQueue();
-    set({ offlineQueueCount: remaining.length });
+      if (!useNetworkStore.getState().isConnected) {
+        return;
+      }
+
+      for (const queued of queue) {
+        if (queued.status === 'failed') continue;
+
+        try {
+          set((s) => ({
+            messagesByConversation: {
+              ...s.messagesByConversation,
+              [queued.conversationId]: (s.messagesByConversation[queued.conversationId] ?? []).map((m) =>
+                m.record.clientMessageId === queued.clientMessageId
+                  ? { ...m, record: { ...m.record, deliveryStatus: 'sending' } }
+                  : m,
+              ),
+            },
+          }));
+
+          await get().transmitMessagePayload(queued);
+        } catch (err: unknown) {
+          console.warn('[ChatStore] Error flushing queued message:', queued.clientMessageId, err);
+          const isPermanent =
+            err instanceof Error &&
+            (err.message.includes('BLOCKED') ||
+              err.message.includes('Forbidden') ||
+              err.message.includes('403') ||
+              err.message.includes('NOT_FOUND'));
+
+          if (isPermanent) {
+            await updateOfflineQueuedMessage(queued.clientMessageId, {
+              status: 'failed',
+              errorReason: err instanceof Error ? err.message : 'Transmission failed',
+              attempts: (queued.attempts || 0) + 1,
+              lastAttemptAt: new Date().toISOString(),
+            });
+            set((s) => ({
+              messagesByConversation: {
+                ...s.messagesByConversation,
+                [queued.conversationId]: (s.messagesByConversation[queued.conversationId] ?? []).map((m) =>
+                  m.record.clientMessageId === queued.clientMessageId
+                    ? { ...m, record: { ...m.record, deliveryStatus: 'failed' } }
+                    : m,
+                ),
+              },
+            }));
+          } else {
+            await updateOfflineQueuedMessage(queued.clientMessageId, {
+              status: 'pending',
+              attempts: (queued.attempts || 0) + 1,
+              lastAttemptAt: new Date().toISOString(),
+            });
+            set((s) => ({
+              messagesByConversation: {
+                ...s.messagesByConversation,
+                [queued.conversationId]: (s.messagesByConversation[queued.conversationId] ?? []).map((m) =>
+                  m.record.clientMessageId === queued.clientMessageId
+                    ? { ...m, record: { ...m.record, deliveryStatus: 'pending' } }
+                    : m,
+                ),
+              },
+            }));
+            break;
+          }
+        }
+      }
+
+      const remaining = await loadOfflineQueue();
+      set({ offlineQueueCount: remaining.length });
+    } finally {
+      isFlushingOutbox = false;
+    }
   },
 
   retryOfflineMessage: async (clientMessageId) => {
     const user = useAuthStore.getState().user;
     if (!user) throw new Error('Not authenticated.');
 
-    const queue = await loadOfflineQueue();
-    const queued = queue.find((item) => item.clientMessageId === clientMessageId);
+    const queued = await getOfflineQueuedMessage(clientMessageId);
     if (!queued) return;
 
-    const { envelopes } = await encryptMessageForConversation({
-      myUserId: user.id,
-      peerUserId: queued.peerUserId,
-      content: queued.content,
-    });
-    const payload = {
-      conversationId: queued.conversationId,
-      clientMessageId: queued.clientMessageId,
-      envelopes,
-      mediaIds: queued.mediaIds ?? [],
-      messageMetadata: {
-        replyToMessageId: queued.content.replyTo?.messageId ?? null,
-        clientTimestamp: queued.queuedAt,
-      },
-    };
-    let serverMsg: EncryptedMessageRecord;
-    const sock = getSocket();
-    if (sock?.connected) {
-      try {
-        const ack = await emitSocketWithAck<{ ok?: boolean; message?: EncryptedMessageRecord; error?: string }>(
-          'message:send',
-          payload,
-          5000,
-        );
-        if (!ack || !ack.ok || !ack.message) {
-          throw new Error(ack?.error || 'Socket retry failed to acknowledge message delivery');
-        }
-        serverMsg = ack.message;
-      } catch {
-        const res = await api.post<{ message: EncryptedMessageRecord }>('/messages', payload);
-        serverMsg = res.message;
-      }
-    } else {
-      const res = await api.post<{ message: EncryptedMessageRecord }>('/messages', payload);
-      serverMsg = res.message;
-    }
-    await cacheDecryptedMessage(serverMsg.id, queued.content);
-    await upsertCachedMessages(queued.conversationId, [
-      { record: serverMsg, decrypted: queued.content },
-    ]);
-    await removeOfflineQueuedMessage(queued.clientMessageId);
-    const remaining = await loadOfflineQueue();
-
     set((s) => ({
-      offlineQueueCount: remaining.length,
       messagesByConversation: {
         ...s.messagesByConversation,
-        [queued.conversationId]: (s.messagesByConversation[queued.conversationId] ?? []).map(
-          (item) =>
-            item.record.clientMessageId === queued.clientMessageId
-              ? { record: serverMsg, decrypted: queued.content }
-              : item,
+        [queued.conversationId]: (s.messagesByConversation[queued.conversationId] ?? []).map((m) =>
+          m.record.clientMessageId === clientMessageId
+            ? { ...m, record: { ...m.record, deliveryStatus: 'sending' } }
+            : m,
         ),
       },
-      conversations: s.conversations
-        .map((c) =>
-          c.id === queued.conversationId
-            ? { ...c, lastMessage: serverMsg, updatedAt: serverMsg.sentAt }
-            : c,
-        )
-        .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()),
     }));
+
+    try {
+      await get().transmitMessagePayload(queued);
+    } catch (err: unknown) {
+      console.warn('[ChatStore] Manual retry failed:', err);
+      const isPermanent =
+        err instanceof Error &&
+        (err.message.includes('BLOCKED') || err.message.includes('Forbidden') || err.message.includes('403'));
+      const newStatus = isPermanent ? 'failed' : 'pending';
+      await updateOfflineQueuedMessage(clientMessageId, {
+        status: newStatus,
+        errorReason: err instanceof Error ? err.message : 'Transmission failed',
+        attempts: (queued.attempts || 0) + 1,
+        lastAttemptAt: new Date().toISOString(),
+      });
+      set((s) => ({
+        messagesByConversation: {
+          ...s.messagesByConversation,
+          [queued.conversationId]: (s.messagesByConversation[queued.conversationId] ?? []).map((m) =>
+            m.record.clientMessageId === clientMessageId
+              ? { ...m, record: { ...m.record, deliveryStatus: newStatus } }
+              : m,
+          ),
+        },
+      }));
+      throw err;
+    }
   },
 
   editMessage: async ({ conversationId, peerUserId, messageId, newText }) => {
@@ -1007,11 +1193,24 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
 
   handleMessageReceived: async (record) => {
     const myUserId = useAuthStore.getState().user?.id;
-    const dec = await decryptIncomingMessage(record, myUserId);
+    const currentList = get().messagesByConversation[record.conversationId] ?? [];
+    const existing = currentList.find(
+      (m) => m.record.id === record.id || (record.clientMessageId && m.record.clientMessageId === record.clientMessageId),
+    );
+
+    let finalDecrypted = existing?.decrypted ?? null;
+    let finalError = existing?.decryptError;
+
+    if (!finalDecrypted || record.editedAt) {
+      const dec = await decryptIncomingMessage(record, myUserId);
+      finalDecrypted = dec.content ?? existing?.decrypted ?? null;
+      finalError = finalDecrypted ? undefined : dec.error;
+    }
+
     const item: ChatMessageItem = {
       record,
-      decrypted: dec.content,
-      decryptError: dec.error,
+      decrypted: finalDecrypted,
+      decryptError: finalError,
     };
 
     await upsertCachedMessages(record.conversationId, [item]);

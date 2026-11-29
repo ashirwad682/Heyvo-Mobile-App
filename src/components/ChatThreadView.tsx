@@ -59,6 +59,7 @@ import {
   Timer,
   Trash2,
   Video,
+  WifiOff,
   X,
 } from 'lucide-react-native';
 import {
@@ -86,6 +87,7 @@ import {
   getRemainingEditMs,
 } from '../utils/time';
 import { RADII, SPACING } from '../theme/tokens';
+import { useNetworkStore } from '../store/useNetworkStore';
 import { getAtHandle, getPrimaryDisplayName } from '../utils/profile';
 import { ContactProfileModal } from './ContactProfileModal';
 import { DisappearingSettingsModal } from './DisappearingSettingsModal';
@@ -112,6 +114,7 @@ export const ChatThreadView: React.FC<{
   const palette = useThemeStore((s) => s.palette);
   const layout = useResponsiveLayout();
   const myUserId = useAuthStore((s) => s.user?.id);
+  const isOffline = useNetworkStore((s) => s.isOffline);
 
   const conversations = useChatStore((s) => s.conversations);
   const messagesByConv = useChatStore((s) => s.messagesByConversation);
@@ -674,6 +677,24 @@ export const ChatThreadView: React.FC<{
           </View>
         </View>
 
+        {/* Offline Network Banner */}
+        {isOffline ? (
+          <View
+            style={[
+              styles.offlineBanner,
+              {
+                backgroundColor: palette.mode === 'dark' ? 'rgba(245, 158, 11, 0.16)' : 'rgba(254, 243, 199, 0.95)',
+                borderColor: palette.mode === 'dark' ? 'rgba(245, 158, 11, 0.35)' : 'rgba(245, 158, 11, 0.40)',
+              },
+            ]}
+          >
+            <WifiOff size={13} color="#d97706" />
+            <Text style={{ fontSize: 11.5, fontWeight: '700', color: palette.mode === 'dark' ? '#fbbf24' : '#b45309' }}>
+              Waiting for network… Messages will send automatically when online
+            </Text>
+          </View>
+        ) : null}
+
         {/* Disappearing & Search Bars */}
         {conversation.disappearingSettings.disappearingEnabled ? (
           <Pressable
@@ -871,14 +892,19 @@ export const ChatThreadView: React.FC<{
                       countdown={countdown}
                       palette={palette}
                       onRetry={
-                        msg.record.deliveryStatus === 'sending' && msg.record.clientMessageId
+                        (msg.record.deliveryStatus === 'failed' ||
+                          msg.record.deliveryStatus === 'pending' ||
+                          msg.record.deliveryStatus === 'sending') &&
+                        msg.record.clientMessageId
                           ? async () => {
                               try {
                                 await retryOfflineMessage(msg.record.clientMessageId);
                               } catch (err) {
                                 Alert.alert(
-                                  'Send Failed',
-                                  err instanceof Error ? err.message : 'Unable to transmit message. Please check your connection.',
+                                  'Queued for Network',
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'Your message is safely stored in the outbox and will automatically send once internet connectivity resumes.',
                                 );
                               }
                             }
@@ -1368,9 +1394,13 @@ const BubbleBody: React.FC<{
       </View>
       {onRetry ? (
         <Pressable onPress={onRetry} style={styles.retryQueuedPill}>
-          <RotateCcw size={12} color="#FFFFFF" />
+          <RotateCcw size={11} color="#FFFFFF" />
           <Text style={{ fontSize: 11, fontWeight: '700', color: '#FFFFFF' }}>
-            Queued · Tap to retry
+            {msg.record.deliveryStatus === 'failed'
+              ? 'Failed · Tap to retry'
+              : msg.record.deliveryStatus === 'pending'
+                ? 'Waiting for network…'
+                : 'Sending…'}
           </Text>
         </Pressable>
       ) : null}
@@ -1400,6 +1430,19 @@ const styles = StyleSheet.create({
   emptyCenter: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   doodleWrap: { ...StyleSheet.absoluteFill, opacity: 0.9, overflow: 'hidden' },
   doodleRow: { flexDirection: 'row' },
+  offlineBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    borderRadius: 14,
+    marginHorizontal: 16,
+    marginTop: 6,
+    marginBottom: 4,
+    borderWidth: 1,
+  },
   headerShell: {
     marginHorizontal: 10,
     marginTop: 6,

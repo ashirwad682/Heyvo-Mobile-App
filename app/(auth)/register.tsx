@@ -36,7 +36,7 @@ import { api, ApiError } from '../../src/services/api';
 import { useAuthStore } from '../../src/store/useAuthStore';
 import { useThemeStore } from '../../src/store/useThemeStore';
 import { useResponsiveLayout } from '../../src/theme/responsive';
-import { COUNTRY_CODES, resolvePhoneInput, sanitizeNationalDigits } from '../../src/utils/phone';
+import { COUNTRY_CODES, resolvePhoneInput, sanitize10DigitPhone, sanitizeNationalDigits } from '../../src/utils/phone';
 import { RADII, SPACING } from '../../src/theme/tokens';
 
 export default function RegisterScreen() {
@@ -155,25 +155,43 @@ export default function RegisterScreen() {
   }, [username, step]);
 
   const handleCheckPhoneStep = async () => {
+    if (loading) return;
     setError(null);
     setPhoneExistsError(false);
-    const digits = sanitizeNationalDigits(phoneNumber);
-    if (digits.length < 7) {
-      setError('Enter a valid mobile number.');
+    const cleanDigits = sanitize10DigitPhone(phoneNumber);
+    if (!cleanDigits) {
+      setError('Please enter your 10-digit mobile number.');
+      return;
+    }
+    if (cleanDigits.length !== 10) {
+      setError('Mobile number must be exactly 10 digits.');
       return;
     }
     setLoading(true);
     try {
-      const res = await checkPhone(countryCode, digits);
+      const res = await checkPhone(countryCode, cleanDigits);
       if (res.exists) {
         setPhoneExistsError(true);
-        setError('This mobile number is already registered with HEYVO.');
+        // Automatically redirect to the login page carrying the mobile number
+        router.replace({
+          pathname: '/(auth)/login',
+          params: {
+            countryCode,
+            prefillPhone: cleanDigits,
+            notice: 'This mobile number is already registered. Please log in to your existing account.',
+          },
+        });
+        return;
       } else {
         setNormalizedPhone(res.normalizedPhone);
         setStep(2);
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to verify phone number.');
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to verify mobile number. Check connection.',
+      );
     } finally {
       setLoading(false);
     }
@@ -216,15 +234,27 @@ export default function RegisterScreen() {
       }
       setUsernameStatus({ state: 'available', message: `@${local.normalized} is available` });
 
+      const cleanDigits = sanitize10DigitPhone(phoneNumber);
       const res = await registerAccount({
         countryCode,
-        phoneNumber: sanitizeNationalDigits(phoneNumber),
+        phoneNumber: cleanDigits,
         username: local.normalized,
         password,
       });
       setRecoveryKey(res.recoveryKey);
       setStep(3);
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'PHONE_EXISTS') {
+        router.replace({
+          pathname: '/(auth)/login',
+          params: {
+            countryCode,
+            prefillPhone: sanitize10DigitPhone(phoneNumber),
+            notice: 'This mobile number is already registered. Please log in to your existing account.',
+          },
+        });
+        return;
+      }
       if (err instanceof ApiError && (err.code === 'USERNAME_TAKEN' || err.status === 409)) {
         setStep(2);
         setUsernameStatus({ state: 'taken', message: err.message });
@@ -320,24 +350,36 @@ export default function RegisterScreen() {
                   </ScrollView>
 
                   <GlassInput
-                    label="Mobile Number"
+                    label="Mobile Number (10 digits)"
                     value={phoneNumber}
                     onChangeText={(t) => {
-                      const resolved = resolvePhoneInput(countryCode, t);
-                      if (resolved.countryCode !== countryCode) {
-                        setCountryCode(resolved.countryCode);
-                      }
-                      setPhoneNumber(resolved.nationalDigits);
+                      const digitsOnly = sanitize10DigitPhone(t);
+                      setPhoneNumber(digitsOnly);
+                      if (error) setError(null);
+                      if (phoneExistsError) setPhoneExistsError(false);
                     }}
-                    keyboardType="phone-pad"
-                    placeholder="6204938005"
+                    keyboardType="number-pad"
+                    maxLength={10}
+                    placeholder="10-digit mobile number"
                   />
 
                   {error ? (
                     <View style={[styles.errBox, { backgroundColor: palette.errorSoft }]}>
                       <Text style={{ color: palette.error, fontSize: 13, fontWeight: '600' }}>{error}</Text>
                       {phoneExistsError ? (
-                        <Pressable onPress={() => router.replace('/(auth)/login')} style={{ marginTop: 6 }}>
+                        <Pressable
+                          onPress={() =>
+                            router.replace({
+                              pathname: '/(auth)/login',
+                              params: {
+                                countryCode,
+                                prefillPhone: sanitize10DigitPhone(phoneNumber),
+                                notice: 'This mobile number is already registered. Please log in to your existing account.',
+                              },
+                            })
+                          }
+                          style={{ marginTop: 6 }}
+                        >
                           <Text style={{ color: palette.primary, fontWeight: '700', fontSize: 13 }}>
                             Go to Sign In →
                           </Text>
@@ -346,7 +388,12 @@ export default function RegisterScreen() {
                     </View>
                   ) : null}
 
-                  <PrimaryButton title="Continue" onPress={handleCheckPhoneStep} loading={loading} />
+                  <PrimaryButton
+                    title="Continue"
+                    onPress={handleCheckPhoneStep}
+                    loading={loading}
+                    disabled={loading}
+                  />
                 </GlassCard>
               ) : null}
 
@@ -424,6 +471,7 @@ export default function RegisterScreen() {
                     title="Create Account & Generate E2EE Keys"
                     onPress={handleRegisterAccount}
                     loading={loading}
+                    disabled={loading}
                   />
                 </GlassCard>
               ) : null}

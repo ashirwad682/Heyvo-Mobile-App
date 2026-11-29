@@ -19,6 +19,9 @@ export interface OfflineQueuedMessage {
   mediaIds?: string[];
   queuedAt: string;
   attempts: number;
+  lastAttemptAt?: string;
+  status: 'pending' | 'sending' | 'failed';
+  errorReason?: string;
 }
 
 const CACHE_DB_NAME = 'heyvo_cache_v1.db';
@@ -259,6 +262,31 @@ export async function removeOfflineQueuedMessage(clientMessageId: string): Promi
     return;
   }
   await db.runAsync('DELETE FROM offline_outbound_queue WHERE client_message_id = ?', clientMessageId);
+}
+
+export async function getOfflineQueuedMessage(clientMessageId: string): Promise<OfflineQueuedMessage | null> {
+  const list = await loadOfflineQueue();
+  return list.find((m) => m.clientMessageId === clientMessageId) ?? null;
+}
+
+export async function updateOfflineQueuedMessage(
+  clientMessageId: string,
+  updates: Partial<Omit<OfflineQueuedMessage, 'clientMessageId'>>,
+): Promise<void> {
+  const existing = await getOfflineQueuedMessage(clientMessageId);
+  if (!existing) return;
+  const merged: OfflineQueuedMessage = {
+    ...existing,
+    ...updates,
+    status: updates.status ?? existing.status ?? 'pending',
+    attempts: updates.attempts ?? existing.attempts ?? 0,
+  };
+  await enqueueOfflineMessage(merged);
+}
+
+export async function loadOfflineQueueForConversation(conversationId: string): Promise<OfflineQueuedMessage[]> {
+  const list = await loadOfflineQueue();
+  return list.filter((m) => m.conversationId === conversationId);
 }
 
 export async function getCacheStats(): Promise<{
