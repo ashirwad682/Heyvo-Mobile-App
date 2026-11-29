@@ -26,6 +26,7 @@ import {
 } from '../services/webrtcCallService';
 import type { AudioOutputRoute } from '../services/callMediaUtils';
 import { useAuthStore } from './useAuthStore';
+import { useThermalStore } from './useThermalStore';
 import { getPrimaryDisplayName } from '../utils/profile';
 
 export type CallStatus = 'initiating' | 'ringing' | 'connecting' | 'connected' | 'reconnecting';
@@ -461,6 +462,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
       }
 
       stopStatsPolling();
+      const statsDelayMs = useThermalStore.getState().shouldThrottleMedia() ? 5000 : 2500;
       statsInterval = setInterval(async () => {
         const metrics = await controller.getStatsSummary();
         if (!metrics) return;
@@ -469,7 +471,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
             ? { activeCall: { ...s.activeCall, quality: metrics } }
             : s,
         );
-      }, 2000);
+      }, statsDelayMs);
 
       reportNativeOutgoingCall({
         callId,
@@ -607,6 +609,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
       });
 
       stopStatsPolling();
+      const statsDelayMs = useThermalStore.getState().shouldThrottleMedia() ? 5000 : 2500;
       statsInterval = setInterval(async () => {
         const metrics = await controller.getStatsSummary();
         if (!metrics) return;
@@ -615,7 +618,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
             ? { activeCall: { ...s.activeCall, quality: metrics } }
             : s,
         );
-      }, 2000);
+      }, statsDelayMs);
 
       const routes = await getAvailableAudioRoutes(defaultSpeaker);
       const selectedRoute = routes.find((r) => r.selected) ?? routes[0] ?? null;

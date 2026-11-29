@@ -5,6 +5,8 @@
 import { io, type Socket } from 'socket.io-client';
 import { AppState, type AppStateStatus } from 'react-native';
 import { getSocketBaseUrl } from './config';
+import { useCallStore } from '../store/useCallStore';
+import { useNetworkStore } from '../store/useNetworkStore';
 
 let socket: Socket | null = null;
 let currentToken: string | null = null;
@@ -34,9 +36,10 @@ export function connectSocket(accessToken: string): Socket {
     auth: { token: accessToken },
     reconnection: true,
     reconnectionAttempts: Infinity,
-    reconnectionDelay: 800,
-    reconnectionDelayMax: 10_000,
-    timeout: 15_000,
+    reconnectionDelay: 1500,
+    reconnectionDelayMax: 25_000,
+    randomizationFactor: 0.5,
+    timeout: 20_000,
   });
 
   nextSocket.on('connect', () => {
@@ -45,11 +48,27 @@ export function connectSocket(accessToken: string): Socket {
 
   if (!appStateSub) {
     appStateSub = AppState.addEventListener('change', (state: AppStateStatus) => {
-      if (state === 'active' && socket && currentToken) {
-        if (!socket.connected) {
-          socket.connect();
-        } else {
-          socket.emit('user:presence', { active: true });
+      const isCallActive = Boolean(useCallStore.getState().activeCall);
+      const isOnline = useNetworkStore.getState().isConnected;
+
+      if (state === 'active') {
+        if (socket && currentToken && isOnline) {
+          if (!socket.connected) {
+            socket.connect();
+          } else {
+            socket.emit('user:presence', { active: true });
+          }
+        }
+      } else if (state === 'background' || state === 'inactive') {
+        // Overheating fix: Disconnect background socket when no active call is ongoing
+        // This avoids keeping the cellular radio in high-power DCH mode & prevents CPU battery drain
+        if (!isCallActive && socket?.connected) {
+          try {
+            socket.emit('user:presence', { active: false });
+            socket.disconnect();
+          } catch {
+            // Best-effort pause
+          }
         }
       }
     });

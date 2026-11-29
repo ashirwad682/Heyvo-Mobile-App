@@ -449,7 +449,7 @@ export const IconActionButton: React.FC<
   );
 };
 
-export const ChatDoodleTileSvg: React.FC<{ color: string; size?: number }> = ({
+export const ChatDoodleTileSvg: React.FC<{ color: string; size?: number }> = React.memo(({
   color,
   size = 240,
 }) => (
@@ -487,7 +487,45 @@ export const ChatDoodleTileSvg: React.FC<{ color: string; size?: number }> = ({
       <Path d="M276 250l1.8 4.4 4.4 1.8-4.4 1.8-1.8 4.4-1.8-4.4-4.4-1.8 4.4-1.8 1.8-4.4Z" />
     </G>
   </Svg>
-);
+));
+
+export const ChatDoodleBackground: React.FC<{
+  color: string;
+  disabled?: boolean;
+}> = React.memo(({ color, disabled = false }) => {
+  if (disabled) return null;
+  return (
+    <View style={doodleStyles.doodleWrap} pointerEvents="none">
+      <View style={doodleStyles.doodleRow}>
+        <ChatDoodleTileSvg color={color} size={260} />
+        <ChatDoodleTileSvg color={color} size={260} />
+      </View>
+      <View style={doodleStyles.doodleRow}>
+        <ChatDoodleTileSvg color={color} size={260} />
+        <ChatDoodleTileSvg color={color} size={260} />
+      </View>
+      <View style={doodleStyles.doodleRow}>
+        <ChatDoodleTileSvg color={color} size={260} />
+        <ChatDoodleTileSvg color={color} size={260} />
+      </View>
+    </View>
+  );
+});
+
+const doodleStyles = StyleSheet.create({
+  doodleWrap: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    opacity: 0.16,
+    overflow: 'hidden',
+  },
+  doodleRow: {
+    flexDirection: 'row',
+  },
+});
 
 const styles = StyleSheet.create({
   ambientGlowTop: {

@@ -71,6 +71,7 @@ import { useAppUpdateStore } from '../../src/store/useAppUpdateStore';
 import { useAuthStore } from '../../src/store/useAuthStore';
 import { useChatStore } from '../../src/store/useChatStore';
 import { useThemeStore } from '../../src/store/useThemeStore';
+import { useThermalStore } from '../../src/store/useThermalStore';
 import { useResponsiveLayout } from '../../src/theme/responsive';
 import { formatFullDateTime } from '../../src/utils/time';
 import { RADII, SPACING } from '../../src/theme/tokens';
@@ -629,6 +630,26 @@ const AppearanceSection: React.FC = () => {
             </Pressable>
           );
         })}
+      </GlassCard>
+
+      {/* Device Power & Thermal Mode */}
+      <GlassCard style={styles.card}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+          <View style={{ flex: 1, paddingRight: 12 }}>
+            <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>
+              Cool Mode / Battery Saver
+            </Text>
+            <Text style={{ color: palette.textSecondary, fontSize: 12.5, lineHeight: 18, marginTop: 4 }}>
+              Disables chat vector doodle graphics and optimizes WebRTC video encoding to reduce CPU & GPU load and keep your device cool.
+            </Text>
+          </View>
+          <Switch
+            value={useThermalStore((s) => s.isPowerSaverEnabled)}
+            onValueChange={(val) => void useThermalStore.getState().setPowerSaverEnabled(val)}
+            trackColor={{ false: palette.borderSubtle, true: palette.primary }}
+            thumbColor="#FFFFFF"
+          />
+        </View>
       </GlassCard>
     </View>
   );

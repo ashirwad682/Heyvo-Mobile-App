@@ -50,6 +50,7 @@ describe('HEYVO Mobile Core Security, Cache, Theme, and Parity Helpers', () => {
       content: { text: 'Queued offline hello', clientTimestamp: '2026-11-28T12:00:00Z', nonce: 'n1' },
       queuedAt: '2026-11-28T12:00:00Z',
       attempts: 1,
+      status: 'pending',
     });
 
     const queue1 = await loadOfflineQueue();

@@ -5,6 +5,7 @@
 import { PermissionsAndroid, Platform } from 'react-native';
 import type { CallType } from '@aevra/shared';
 import { api } from './api';
+import { useThermalStore } from '../store/useThermalStore';
 import {
   clearIceServerCache,
   computeCallQualityFromStatsReport,
@@ -140,13 +141,13 @@ export class HeyvoWebRtcController {
     await requestCallMediaPermissions(callType);
     const { mediaDevices } = loadWebRtc();
 
-    // Network-aware initial video constraints matching website's 2g/3g/4g adaptive capture
-    let videoProfile: { width: number; height: number; frameRate: number } = {
-      width: 1280,
-      height: 720,
-      frameRate: 30,
-    };
-    if (callType === 'video') {
+    // Adaptive initial video profile: check thermal state & network generation
+    const thermalThrottled = useThermalStore.getState().shouldThrottleMedia();
+    let videoProfile: { width: number; height: number; frameRate: number } = thermalThrottled
+      ? { width: 640, height: 480, frameRate: 20 }
+      : { width: 1280, height: 720, frameRate: 30 };
+
+    if (callType === 'video' && !thermalThrottled) {
       try {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const NetInfo = require('@react-native-community/netinfo')?.default ?? require('@react-native-community/netinfo');
@@ -535,8 +536,43 @@ export class HeyvoWebRtcController {
       this.disconnectedRestartTimer = null;
     }
     try {
-      this.localStream?.getTracks?.().forEach((t: any) => t.stop());
-      this.remoteStream?.getTracks?.().forEach((t: any) => t.stop());
+      this.localStream?.getTracks?.().forEach((t: any) => {
+        try {
+          t.enabled = false;
+          t.stop();
+        } catch {
+          // Ignore
+        }
+      });
+      this.remoteStream?.getTracks?.().forEach((t: any) => {
+        try {
+          t.enabled = false;
+          t.stop();
+        } catch {
+          // Ignore
+        }
+      });
+      // Crucial: Release native hardware camera capturer and audio session
+      try {
+        (this.localStream as any)?.release?.();
+      } catch {
+        // Ignore
+      }
+      try {
+        (this.remoteStream as any)?.release?.();
+      } catch {
+        // Ignore
+      }
+      this.pc?.getSenders?.().forEach((sender: any) => {
+        try {
+          if (sender.track) {
+            sender.track.enabled = false;
+            sender.track.stop();
+          }
+        } catch {
+          // Ignore
+        }
+      });
       this.pc?.close?.();
     } catch {
       // Best-effort cleanup

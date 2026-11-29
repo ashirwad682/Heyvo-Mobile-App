@@ -17,7 +17,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import { useRouter } from 'expo-router';
-import { ArrowLeft, CheckCircle2, Copy, Eye, EyeOff, KeyRound, Share2 } from 'lucide-react-native';
+import { ArrowLeft, CheckCircle2, Copy, Eye, EyeOff, KeyRound, Server, Share2 } from 'lucide-react-native';
 import {
   GlassBackground,
   GlassCard,
@@ -25,6 +25,7 @@ import {
   PrimaryButton,
   SecondaryButton,
 } from '../../src/components/GlassPrimitives';
+import { ServerConfigModal } from '../../src/components/ServerConfigModal';
 import {
   applyBloomSnapshot,
   checkUsernameLocally,
@@ -69,6 +70,7 @@ export default function RegisterScreen() {
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [serverModalOpen, setServerModalOpen] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -290,12 +292,33 @@ export default function RegisterScreen() {
           >
             <View style={[styles.container, { maxWidth: layout.maxFormWidth }]}>
               {step < 3 ? (
-                <Pressable onPress={() => (step === 2 ? setStep(1) : router.back())} style={styles.backRow}>
-                  <ArrowLeft size={20} color={palette.textPrimary} />
-                  <Text style={[styles.backText, { color: palette.textPrimary }]}>
-                    {step === 2 ? 'Phone Number' : 'Back'}
-                  </Text>
-                </Pressable>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
+                  <Pressable onPress={() => (step === 2 ? setStep(1) : router.back())} style={styles.backRow}>
+                    <ArrowLeft size={20} color={palette.textPrimary} />
+                    <Text style={[styles.backText, { color: palette.textPrimary }]}>
+                      {step === 2 ? 'Phone Number' : 'Back'}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => setServerModalOpen(true)}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 4,
+                      paddingVertical: 5,
+                      paddingHorizontal: 10,
+                      borderRadius: RADII.pill,
+                      backgroundColor: palette.bgSecondary,
+                      borderColor: palette.borderSubtle,
+                      borderWidth: StyleSheet.hairlineWidth,
+                    }}
+                  >
+                    <Server size={13} color={palette.textSecondary} />
+                    <Text style={{ fontSize: 11.5, color: palette.textSecondary, fontWeight: '600' }}>
+                      Server
+                    </Text>
+                  </Pressable>
+                </View>
               ) : null}
 
               <View style={styles.stepBar}>
@@ -382,6 +405,17 @@ export default function RegisterScreen() {
                         >
                           <Text style={{ color: palette.primary, fontWeight: '700', fontSize: 13 }}>
                             Go to Sign In →
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                      {error.includes('Unable to reach HEYVO server') || error.includes('server URL') || error.includes('timed out') ? (
+                        <Pressable
+                          onPress={() => setServerModalOpen(true)}
+                          style={{ marginTop: 8, flexDirection: 'row', alignItems: 'center', gap: 6 }}
+                        >
+                          <Server size={14} color={palette.primary} />
+                          <Text style={{ color: palette.primary, fontWeight: '700', fontSize: 13 }}>
+                            Configure Server URL / Test Connection →
                           </Text>
                         </Pressable>
                       ) : null}
@@ -546,6 +580,12 @@ export default function RegisterScreen() {
           </ScrollView>
         </KeyboardAvoidingView>
       </SafeAreaView>
+
+      <ServerConfigModal
+        visible={serverModalOpen}
+        onClose={() => setServerModalOpen(false)}
+        onSaved={() => setError(null)}
+      />
     </GlassBackground>
   );
 }

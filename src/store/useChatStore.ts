@@ -5,6 +5,7 @@
 import type {
   ConversationSummary,
   DecryptedMessageContent,
+  DeliveryStatus,
   DisappearingPresetMode,
   DisappearingSettings,
   DisappearingSystemEvent,
@@ -23,7 +24,7 @@ import {
   type IdentityChangeAlert,
 } from '../crypto/e2eeManager';
 import { randomUuid } from '../crypto/random';
-import { api } from '../services/api';
+import { api, ApiError } from '../services/api';
 import {
   deleteCachedConversationData,
   deleteCachedMessagesByIds,
@@ -322,7 +323,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
         expirationStatus: 'none',
         mediaIds: q.mediaIds,
         deletedAt: null,
-        deliveryStatus: q.status || 'pending',
+        deliveryStatus: (q.status === 'failed' ? 'sending' : (q.status as any)) as DeliveryStatus,
         deliveredAt: null,
         readAt: null,
       },
@@ -394,9 +395,9 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       // Preserve any locally queued unsent items not yet confirmed by server
       const unsent = existing.filter(
         (item) =>
-          (item.record.deliveryStatus === 'pending' ||
-           item.record.deliveryStatus === 'sending' ||
-           item.record.deliveryStatus === 'failed') &&
+          (((item.record.deliveryStatus as string) === 'pending' ||
+            (item.record.deliveryStatus as string) === 'sending' ||
+            (item.record.deliveryStatus as string) === 'failed')) &&
           !items.some((srv) => srv.record.clientMessageId === item.record.clientMessageId),
       );
 
@@ -695,7 +696,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       expirationStatus: 'none',
       mediaIds,
       deletedAt: null,
-      deliveryStatus: initialDeliveryStatus,
+      deliveryStatus: (initialDeliveryStatus as any) as DeliveryStatus,
       deliveredAt: null,
       readAt: null,
     };
@@ -748,7 +749,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
           ...s.messagesByConversation,
           [conversationId]: (s.messagesByConversation[conversationId] ?? []).map((m) =>
             m.record.clientMessageId === clientMessageId
-              ? { ...m, record: { ...m.record, deliveryStatus: 'pending' } }
+              ? { ...m, record: { ...m.record, deliveryStatus: 'pending' as any as DeliveryStatus } }
               : m,
           ),
         },
@@ -810,7 +811,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
                 ...s.messagesByConversation,
                 [queued.conversationId]: (s.messagesByConversation[queued.conversationId] ?? []).map((m) =>
                   m.record.clientMessageId === queued.clientMessageId
-                    ? { ...m, record: { ...m.record, deliveryStatus: 'failed' } }
+                    ? { ...m, record: { ...m.record, deliveryStatus: 'failed' as any as DeliveryStatus } }
                     : m,
                 ),
               },
@@ -826,7 +827,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
                 ...s.messagesByConversation,
                 [queued.conversationId]: (s.messagesByConversation[queued.conversationId] ?? []).map((m) =>
                   m.record.clientMessageId === queued.clientMessageId
-                    ? { ...m, record: { ...m.record, deliveryStatus: 'pending' } }
+                    ? { ...m, record: { ...m.record, deliveryStatus: 'pending' as any as DeliveryStatus } }
                     : m,
                 ),
               },
@@ -880,7 +881,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
           ...s.messagesByConversation,
           [queued.conversationId]: (s.messagesByConversation[queued.conversationId] ?? []).map((m) =>
             m.record.clientMessageId === clientMessageId
-              ? { ...m, record: { ...m.record, deliveryStatus: newStatus } }
+              ? { ...m, record: { ...m.record, deliveryStatus: (newStatus === 'failed' ? 'sending' : (newStatus as any)) as DeliveryStatus } }
               : m,
           ),
         },
@@ -1200,11 +1201,13 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
 
     let finalDecrypted = existing?.decrypted ?? null;
     let finalError = existing?.decryptError;
+    let identityAlert: IdentityChangeAlert | null = null;
 
     if (!finalDecrypted || record.editedAt) {
       const dec = await decryptIncomingMessage(record, myUserId);
       finalDecrypted = dec.content ?? existing?.decrypted ?? null;
       finalError = finalDecrypted ? undefined : dec.error;
+      identityAlert = dec.identityChanged ?? null;
     }
 
     const item: ChatMessageItem = {
@@ -1279,10 +1282,10 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
         conversations: nextConvs,
         conversationPreviews: {
           ...s.conversationPreviews,
-          [record.conversationId]: summarizePreview(dec.content, record),
+          [record.conversationId]: summarizePreview(finalDecrypted, record),
         },
-        ...(dec.identityChanged
-          ? { identityAlerts: [...s.identityAlerts, dec.identityChanged] }
+        ...(identityAlert
+          ? { identityAlerts: [...s.identityAlerts, identityAlert] }
           : {}),
       };
     });

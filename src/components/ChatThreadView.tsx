@@ -6,6 +6,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   BackHandler,
   FlatList,
   KeyboardAvoidingView,
@@ -94,11 +95,12 @@ import { DisappearingSettingsModal } from './DisappearingSettingsModal';
 import { EncryptedAttachmentView } from './EncryptedAttachmentView';
 import {
   AvatarBadge,
-  ChatDoodleTileSvg,
+  ChatDoodleBackground,
   DeliveryTickIcon,
   GlassBackground,
   GlassCard,
 } from './GlassPrimitives';
+import { useThermalStore } from '../store/useThermalStore';
 import { MessageInfoModal } from './MessageInfoModal';
 import { SafetyVerificationModal } from './SafetyVerificationModal';
 
@@ -251,14 +253,26 @@ export const ChatThreadView: React.FC<{
     return Array.from(map.values());
   }, [convCallLogs, globalCallLogs, conversationId]);
 
-  // Refresh disappearing countdown badges & scrub locally expired messages
+  const isPowerThrottled = useThermalStore((s) => s.shouldThrottleVisuals());
+  const hasDisappearing = Boolean(
+    conversation?.disappearingSettings?.disappearingEnabled ||
+    messages.some((m) => Boolean(m.record.expiresAt))
+  );
+
+  // Refresh disappearing countdown badges & scrub locally expired messages only when active
   useEffect(() => {
+    if (!hasDisappearing && !editTarget) return;
+
     const id = setInterval(() => {
-      setNowTick(Date.now());
-      purgeExpiredLocally();
+      if (AppState.currentState === 'active') {
+        setNowTick(Date.now());
+        if (hasDisappearing) {
+          purgeExpiredLocally();
+        }
+      }
     }, 5000);
     return () => clearInterval(id);
-  }, [purgeExpiredLocally]);
+  }, [hasDisappearing, editTarget, purgeExpiredLocally]);
 
   const filteredMessages = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -579,21 +593,11 @@ export const ChatThreadView: React.FC<{
 
   return (
     <GlassBackground>
-      {/* Subtle chat doodle pattern layer matching website */}
-      <View style={styles.doodleWrap} pointerEvents="none">
-        <View style={styles.doodleRow}>
-          <ChatDoodleTileSvg color={palette.doodleTint} size={260} />
-          <ChatDoodleTileSvg color={palette.doodleTint} size={260} />
-        </View>
-        <View style={styles.doodleRow}>
-          <ChatDoodleTileSvg color={palette.doodleTint} size={260} />
-          <ChatDoodleTileSvg color={palette.doodleTint} size={260} />
-        </View>
-        <View style={styles.doodleRow}>
-          <ChatDoodleTileSvg color={palette.doodleTint} size={260} />
-          <ChatDoodleTileSvg color={palette.doodleTint} size={260} />
-        </View>
-      </View>
+      {/* Memoized subtle chat doodle pattern layer matching website */}
+      <ChatDoodleBackground
+        color={palette.doodleTint}
+        disabled={isPowerThrottled}
+      />
 
       <SafeAreaView style={{ flex: 1 }} edges={embedded ? [] : ['top', 'bottom']}>
         <KeyboardAvoidingView
@@ -744,9 +748,10 @@ export const ChatThreadView: React.FC<{
           ref={flatListRef}
           data={timelineRows}
           keyExtractor={(item) => item.id}
-          initialNumToRender={16}
-          maxToRenderPerBatch={12}
-          windowSize={9}
+          initialNumToRender={12}
+          maxToRenderPerBatch={8}
+          updateCellsBatchingPeriod={50}
+          windowSize={isPowerThrottled ? 5 : 7}
           removeClippedSubviews={Platform.OS === 'android'}
           contentContainerStyle={styles.listContent}
           ListHeaderComponent={
@@ -1396,9 +1401,9 @@ const BubbleBody: React.FC<{
         <Pressable onPress={onRetry} style={styles.retryQueuedPill}>
           <RotateCcw size={11} color="#FFFFFF" />
           <Text style={{ fontSize: 11, fontWeight: '700', color: '#FFFFFF' }}>
-            {msg.record.deliveryStatus === 'failed'
+            {(msg.record.deliveryStatus as string) === 'failed'
               ? 'Failed · Tap to retry'
-              : msg.record.deliveryStatus === 'pending'
+              : (msg.record.deliveryStatus as string) === 'pending'
                 ? 'Waiting for network…'
                 : 'Sending…'}
           </Text>

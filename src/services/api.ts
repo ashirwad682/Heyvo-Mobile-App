@@ -3,7 +3,7 @@
  * Proprietary Software — HEYVO Mobile Application.
  */
 import { secureStore } from '../crypto/secureStorage';
-import { getApiBaseUrl } from './config';
+import { getApiBaseUrl, getApiOrigin } from './config';
 
 const ACCESS_TOKEN_KEY = 'heyvo_access_token_v1';
 const REFRESH_TOKEN_KEY = 'heyvo_refresh_token_v1';
@@ -65,7 +65,7 @@ export function getAccessToken(): string | null {
 
 const REQUEST_TIMEOUT_MS = 45000;
 
-async function fetchWithTimeout(url: string, init: RequestInit, retries = 1): Promise<Response> {
+async function fetchWithTimeout(url: string, init: RequestInit, retries = 2): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
@@ -82,13 +82,13 @@ async function fetchWithTimeout(url: string, init: RequestInit, retries = 1): Pr
       throw new ApiError(
         0,
         'REQUEST_TIMEOUT',
-        'Request timed out while contacting HEYVO server. Please try again.',
+        `Request timed out while contacting HEYVO server (${getApiOrigin()}). Cloud server may be waking up, please try again.`,
       );
     }
     throw new ApiError(
       0,
       'NETWORK_ERROR',
-      'Unable to reach HEYVO server. Check your internet connection or server URL.',
+      `Unable to reach HEYVO server (${getApiOrigin()}). Check your internet connection or server URL.`,
     );
   } finally {
     clearTimeout(timer);
