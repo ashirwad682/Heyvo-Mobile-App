@@ -64,10 +64,26 @@ export function getAccessToken(): string | null {
 }
 
 const REQUEST_TIMEOUT_MS = 45000;
+const COLD_START_TIMEOUT_MS = 60000;
+
+/**
+ * Determine if the target server is a cloud-hosted free tier that may cold-start.
+ * Render, Railway, and similar free-tier services sleep after inactivity.
+ */
+function isColdStartServer(url: string): boolean {
+  try {
+    const hostname = new URL(url).hostname;
+    return hostname.endsWith('.onrender.com') || hostname.endsWith('.railway.app');
+  } catch {
+    return false;
+  }
+}
 
 async function fetchWithTimeout(url: string, init: RequestInit, retries = 2): Promise<Response> {
+  const coldStart = isColdStartServer(url);
+  const timeoutMs = coldStart && retries === 2 ? COLD_START_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetch(url, {
       ...init,
@@ -75,20 +91,24 @@ async function fetchWithTimeout(url: string, init: RequestInit, retries = 2): Pr
     });
   } catch (err) {
     if (retries > 0) {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      // Exponential backoff: 2s, 4s, (8s for cold-start servers only)
+      const delay = coldStart ? Math.min(2000 * Math.pow(2, 2 - retries), 8000) : 1500;
+      await new Promise((resolve) => setTimeout(resolve, delay));
       return fetchWithTimeout(url, init, retries - 1);
     }
     if (err instanceof Error && err.name === 'AbortError') {
       throw new ApiError(
         0,
         'REQUEST_TIMEOUT',
-        `Request timed out while contacting HEYVO server (${getApiOrigin()}). Cloud server may be waking up, please try again.`,
+        coldStart
+          ? `HEYVO cloud server is waking up (cold start). Please wait a moment and try again.`
+          : `Request timed out while contacting HEYVO server (${getApiOrigin()}). Please try again.`,
       );
     }
     throw new ApiError(
       0,
       'NETWORK_ERROR',
-      `Unable to reach HEYVO server (${getApiOrigin()}). Check your internet connection or server URL.`,
+      `Unable to reach HEYVO server. Check your internet connection or server URL.`,
     );
   } finally {
     clearTimeout(timer);

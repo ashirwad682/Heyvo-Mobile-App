@@ -2,7 +2,7 @@
  * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
  * Proprietary Software — HEYVO Mobile Application.
  */
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -104,6 +104,41 @@ export function AppLockOverlay() {
     }
   }, [method, capabilities]);
 
+  // Live countdown for lockout timer so the displayed seconds tick down in real-time
+  const [lockoutSecondsLeft, setLockoutSecondsLeft] = useState(0);
+  const lockoutTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    if (rateLimit.isLockedOut && rateLimit.remainingSeconds > 0) {
+      setLockoutSecondsLeft(rateLimit.remainingSeconds);
+      if (lockoutTimerRef.current) clearInterval(lockoutTimerRef.current);
+      lockoutTimerRef.current = setInterval(() => {
+        setLockoutSecondsLeft((prev) => {
+          if (prev <= 1) {
+            if (lockoutTimerRef.current) clearInterval(lockoutTimerRef.current);
+            lockoutTimerRef.current = null;
+            // Refresh the rate limit status from storage
+            void useAppLockStore.getState().initializeLockState();
+            return 0;
+          }
+          return prev - 1;
+        });
+      }, 1000);
+    } else {
+      setLockoutSecondsLeft(0);
+      if (lockoutTimerRef.current) {
+        clearInterval(lockoutTimerRef.current);
+        lockoutTimerRef.current = null;
+      }
+    }
+    return () => {
+      if (lockoutTimerRef.current) {
+        clearInterval(lockoutTimerRef.current);
+        lockoutTimerRef.current = null;
+      }
+    };
+  }, [rateLimit.isLockedOut, rateLimit.remainingSeconds]);
+
   // Handle PIN input
   const handleDigitPress = async (digit: string) => {
     if (rateLimit.isLockedOut || isVerifying) return;
@@ -174,13 +209,37 @@ export function AppLockOverlay() {
           verified = true;
         }
       } catch (apiErr) {
-        // If 404 (endpoint not deployed on server yet), fallback to loginAccount in useAuthStore
+        // If 404 (endpoint not deployed on production yet), fall back to a lightweight
+        // login attempt that only validates credentials. We use the login endpoint but
+        // catch all errors — a successful response proves the password is correct.
+        // IMPORTANT: We do NOT call useAuthStore.loginAccount() because that creates
+        // a new device, generates E2EE keys, and can cause "Invalid Credentials" on
+        // device conflicts. Instead we use a raw API call and discard any session tokens.
         if (apiErr instanceof ApiError && apiErr.status === 404 && userIdentifier) {
-          await useAuthStore.getState().loginAccount({
-            identifier: userIdentifier,
-            password: recoveryPassword,
-          });
-          verified = true;
+          try {
+            await api.post(
+              '/auth/login',
+              { identifier: userIdentifier, password: recoveryPassword },
+              false,
+            );
+            // Login succeeded — password is correct. We don't persist the new session;
+            // the existing authenticated session remains active.
+            verified = true;
+          } catch (loginErr) {
+            if (loginErr instanceof ApiError && (loginErr.status === 401 || loginErr.code === 'INVALID_CREDENTIALS')) {
+              throw new Error('Incorrect account password. Please try again.');
+            }
+            // For device-related errors (DEVICE_REVOKED etc.) the password itself was correct
+            // — the error is about the device, not the credentials.
+            if (
+              loginErr instanceof ApiError &&
+              ['DEVICE_REVOKED', 'DEVICE_NOT_ACTIVE', 'DEVICE_NOT_FOUND', 'DEVICE_KEYS_REQUIRED'].includes(loginErr.code)
+            ) {
+              verified = true;
+            } else {
+              throw loginErr;
+            }
+          }
         } else if (apiErr instanceof ApiError && apiErr.status === 401) {
           throw new Error('Incorrect account password. Please try again.');
         } else {
@@ -279,7 +338,7 @@ export function AppLockOverlay() {
               <GlassCard style={styles.lockoutBox}>
                 <AlertTriangle size={20} color={palette.error} />
                 <Text style={[styles.lockoutText, { color: palette.error }]}>
-                  App locked out due to repeated attempts. Wait {rateLimit.remainingSeconds}s.
+                  App locked out due to repeated attempts. Wait {lockoutSecondsLeft}s.
                 </Text>
               </GlassCard>
             ) : null}

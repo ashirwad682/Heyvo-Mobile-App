@@ -283,16 +283,29 @@ export default function LoginScreen() {
                     <Text style={{ color: palette.error, fontSize: 13, fontWeight: '600' }}>
                       {error}
                     </Text>
-                    {error.includes('Unable to reach HEYVO server') || error.includes('server URL') || error.includes('timed out') ? (
-                      <Pressable
-                        onPress={() => setServerModalOpen(true)}
-                        style={{ marginTop: 8, flexDirection: 'row', alignItems: 'center', gap: 6 }}
-                      >
-                        <Server size={14} color={palette.primary} />
-                        <Text style={{ color: palette.primary, fontWeight: '700', fontSize: 13 }}>
-                          Configure Server URL / Test Connection →
-                        </Text>
-                      </Pressable>
+                    {error.includes('Unable to reach HEYVO server') || error.includes('server URL') || error.includes('timed out') || error.includes('waking up') || error.includes('cold start') ? (
+                      <View style={{ gap: 6 }}>
+                        <Pressable
+                          onPress={() => {
+                            setError(null);
+                            void handleLogin();
+                          }}
+                          style={{ marginTop: 6, flexDirection: 'row', alignItems: 'center', gap: 6 }}
+                        >
+                          <Text style={{ color: palette.primary, fontWeight: '700', fontSize: 13 }}>
+                            🔄 Retry (server may be waking up from sleep)
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          onPress={() => setServerModalOpen(true)}
+                          style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}
+                        >
+                          <Server size={14} color={palette.primary} />
+                          <Text style={{ color: palette.primary, fontWeight: '700', fontSize: 13 }}>
+                            Configure Server URL / Test Connection →
+                          </Text>
+                        </Pressable>
+                      </View>
                     ) : null}
                   </View>
                 ) : null}
