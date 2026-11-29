@@ -322,6 +322,7 @@ const AppLockSection: React.FC = () => {
         }
       }
       await setAppLockPin(newPin);
+      await useAppLockStore.getState().initializeLockState();
       setShowPinModal(false);
       setCurrentPin('');
       setNewPin('');

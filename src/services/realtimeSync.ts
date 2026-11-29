@@ -10,6 +10,7 @@ import { setupNativeCallKeep } from './nativeCallBridge';
 import type { NotificationTapPayload } from './pushNotifications';
 import { prefetchIceServers } from './webrtcCallService';
 import { useAuthStore } from '../store/useAuthStore';
+import { checkAndReplenishPreKeys } from '../crypto/e2eeManager';
 
 const handleConnectPrefetchIce = () => {
   void prefetchIceServers();
@@ -235,6 +236,8 @@ export function bindRealtimeEvents(onNavigate: (href: string) => void): () => vo
       void useChatStore.getState().openConversationMessages(activeConv);
     }
     void useCallLogStore.getState().loadCallLogs(true);
+    // Replenish pre-keys on reconnect to ensure E2EE sessions can be established
+    void checkAndReplenishPreKeys();
   });
 
   if (!initialized) {

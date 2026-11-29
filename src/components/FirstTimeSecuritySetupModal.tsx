@@ -50,6 +50,7 @@ export function FirstTimeSecuritySetupModal() {
   const setupMethod = useAppLockStore((s) => s.setupMethod);
 
   const [selectedMethod, setSelectedMethod] = useState<AppLockMethod>('biometric');
+  const [selectedPinLength, setSelectedPinLength] = useState<4 | 6>(6);
   const [pinStep, setPinStep] = useState<'initial' | 'confirm'>('initial');
   const [firstPin, setFirstPin] = useState('');
   const [confirmPin, setConfirmPin] = useState('');
@@ -79,11 +80,11 @@ export function FirstTimeSecuritySetupModal() {
   const handleDigitPress = (digit: string) => {
     setErrorMessage(null);
     if (pinStep === 'initial') {
-      if (firstPin.length < 6) {
+      if (firstPin.length < selectedPinLength) {
         setFirstPin((p) => p + digit);
       }
     } else {
-      if (confirmPin.length < 6) {
+      if (confirmPin.length < selectedPinLength) {
         setConfirmPin((p) => p + digit);
       }
     }
@@ -120,12 +121,16 @@ export function FirstTimeSecuritySetupModal() {
       }
     } else if (selectedMethod === 'pin') {
       if (pinStep === 'initial') {
-        if (firstPin.length < 4) {
-          setErrorMessage('PIN must be at least 4 digits.');
+        if (firstPin.length !== selectedPinLength) {
+          setErrorMessage(`PIN must be exactly ${selectedPinLength} digits.`);
           return;
         }
         setPinStep('confirm');
       } else {
+        if (confirmPin.length !== selectedPinLength) {
+          setErrorMessage(`PIN must be exactly ${selectedPinLength} digits.`);
+          return;
+        }
         if (confirmPin !== firstPin) {
           setErrorMessage('PINs do not match. Please re-enter.');
           setConfirmPin('');
@@ -134,7 +139,7 @@ export function FirstTimeSecuritySetupModal() {
         setIsSubmitting(true);
         try {
           await setupMethod('pin', confirmPin);
-          Alert.alert('App Lock Configured', 'Your app-specific PIN is now active.');
+          Alert.alert('App Lock Configured', `Your ${selectedPinLength}-digit PIN is now active.`);
         } catch (err) {
           setErrorMessage(err instanceof Error ? err.message : 'PIN setup failed.');
         } finally {
@@ -279,7 +284,9 @@ export function FirstTimeSecuritySetupModal() {
           {selectedMethod === 'pin' ? (
             <View style={styles.pinConfigSection}>
               <Text style={[styles.pinPromptTitle, { color: palette.textPrimary }]}>
-                {pinStep === 'initial' ? 'Create a 4-to-6 digit PIN' : 'Confirm your PIN'}
+                {pinStep === 'initial'
+                  ? `Create a ${selectedPinLength}-digit PIN`
+                  : `Confirm your ${selectedPinLength}-digit PIN`}
               </Text>
               <Text style={[styles.pinPromptDesc, { color: palette.textSecondary }]}>
                 {pinStep === 'initial'
@@ -287,9 +294,63 @@ export function FirstTimeSecuritySetupModal() {
                   : 'Re-enter your PIN to confirm.'}
               </Text>
 
+              {/* Length selector */}
+              {pinStep === 'initial' ? (
+                <View style={styles.lengthSelectorRow}>
+                  <Pressable
+                    onPress={() => {
+                      setSelectedPinLength(4);
+                      setFirstPin('');
+                      setConfirmPin('');
+                      setErrorMessage(null);
+                    }}
+                    style={[
+                      styles.lengthOption,
+                      {
+                        backgroundColor: selectedPinLength === 4 ? palette.primarySoft : palette.bgCard,
+                        borderColor: selectedPinLength === 4 ? palette.primary : palette.borderSubtle,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.lengthOptionText,
+                        { color: selectedPinLength === 4 ? palette.primary : palette.textSecondary },
+                      ]}
+                    >
+                      4 Digits
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => {
+                      setSelectedPinLength(6);
+                      setFirstPin('');
+                      setConfirmPin('');
+                      setErrorMessage(null);
+                    }}
+                    style={[
+                      styles.lengthOption,
+                      {
+                        backgroundColor: selectedPinLength === 6 ? palette.primarySoft : palette.bgCard,
+                        borderColor: selectedPinLength === 6 ? palette.primary : palette.borderSubtle,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.lengthOptionText,
+                        { color: selectedPinLength === 6 ? palette.primary : palette.textSecondary },
+                      ]}
+                    >
+                      6 Digits
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : null}
+
               {/* Dots */}
               <View style={styles.pinDotsRow}>
-                {[0, 1, 2, 3, 4, 5].map((index) => {
+                {Array.from({ length: selectedPinLength }).map((_, index) => {
                   const currentStr = pinStep === 'initial' ? firstPin : confirmPin;
                   const isFilled = currentStr.length > index;
                   return (
@@ -399,7 +460,13 @@ export function FirstTimeSecuritySetupModal() {
                     : `Enable & Verify ${biometricName}`
               }
               onPress={handleProceedWithMethod}
-              disabled={isSubmitting || (selectedMethod === 'pin' && (pinStep === 'initial' ? firstPin.length < 4 : confirmPin.length < 4))}
+              disabled={
+                isSubmitting ||
+                (selectedMethod === 'pin' &&
+                  (pinStep === 'initial'
+                    ? firstPin.length !== selectedPinLength
+                    : confirmPin.length !== selectedPinLength))
+              }
             />
           </View>
         </ScrollView>
@@ -557,5 +624,23 @@ const styles = StyleSheet.create({
     width: '100%',
     marginTop: SPACING.md,
     marginBottom: SPACING.xl,
+  },
+  lengthSelectorRow: {
+    flexDirection: 'row',
+    gap: SPACING.md,
+    width: '100%',
+    marginBottom: SPACING.xs,
+  },
+  lengthOption: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: RADII.lg,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  lengthOptionText: {
+    fontSize: 14,
+    fontWeight: '700',
   },
 });

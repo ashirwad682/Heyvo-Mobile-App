@@ -50,21 +50,38 @@ export function AppLockOverlay() {
   const method = useAppLockStore((s) => s.method);
   const capabilities = useAppLockStore((s) => s.capabilities);
   const rateLimit = useAppLockStore((s) => s.rateLimit);
+  const pinLength = useAppLockStore((s) => s.pinLength);
   const promptUnlock = useAppLockStore((s) => s.promptUnlock);
   const verifyPin = useAppLockStore((s) => s.verifyPin);
   const unlock = useAppLockStore((s) => s.unlock);
 
+  const [targetPinLength, setTargetPinLength] = useState<number>(pinLength || 6);
   const [enteredPin, setEnteredPin] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
   const [hasPinConfigured, setHasPinConfigured] = useState(false);
   const [showPinPad, setShowPinPad] = useState(false);
 
-  // Password Recovery Modal for forgotten PIN
+  // Sync targetPinLength when store pinLength initializes or updates
+  useEffect(() => {
+    if (pinLength && (pinLength === 4 || pinLength === 6)) {
+      setTargetPinLength(pinLength);
+    }
+  }, [pinLength]);
+
+  // Password Recovery & PIN Reset Modal for forgotten PIN
   const [showPasswordRecovery, setShowPasswordRecovery] = useState(false);
+  const [recoveryStage, setRecoveryStage] = useState<'verify_password' | 'set_new_pin'>('verify_password');
   const [recoveryPassword, setRecoveryPassword] = useState('');
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const [isRecovering, setIsRecovering] = useState(false);
+
+  // Reset PIN fields
+  const [resetPinLength, setResetPinLength] = useState<4 | 6>(6);
+  const [newResetPin, setNewResetPin] = useState('');
+  const [confirmResetPin, setConfirmResetPin] = useState('');
+  const [resetPinError, setResetPinError] = useState<string | null>(null);
+  const [isSavingResetPin, setIsSavingResetPin] = useState(false);
 
   // Prevent hardware back button from closing lock screen
   useEffect(() => {
@@ -90,12 +107,14 @@ export function AppLockOverlay() {
   // Handle PIN input
   const handleDigitPress = async (digit: string) => {
     if (rateLimit.isLockedOut || isVerifying) return;
+    if (enteredPin.length >= targetPinLength) return;
+
     const nextPin = enteredPin + digit;
     setEnteredPin(nextPin);
     setPinError(null);
 
-    // If reached 4 or 6 digits, verify automatically
-    if (nextPin.length === 6 || (nextPin.length === 4 && hasPinConfigured)) {
+    // Only submit when full PIN for configured length has been entered
+    if (nextPin.length === targetPinLength) {
       setIsVerifying(true);
       try {
         const ok = await verifyPin(nextPin);
@@ -142,20 +161,75 @@ export function AppLockOverlay() {
     setRecoveryError(null);
     try {
       if (!user) throw new Error('No user profile found.');
-      // Verify password against auth endpoint
-      await api.post('/auth/login', {
-        identifier: user.username,
-        password: recoveryPassword,
-      });
-      // Correct password! Reset lock and let user into app
-      setShowPasswordRecovery(false);
-      setRecoveryPassword('');
-      unlock();
-      Alert.alert('Unlocked Successfully', 'You can update your App Lock PIN under Settings > Security.');
+      const userIdentifier = user.phoneNumber || user.username;
+      let verified = false;
+
+      // 1. Try dedicated verify-password endpoint
+      try {
+        const resp = await api.post<{ verified: boolean }>('/auth/verify-password', {
+          password: recoveryPassword,
+          ...(userIdentifier ? { identifier: userIdentifier } : {}),
+        });
+        if (resp?.verified) {
+          verified = true;
+        }
+      } catch (apiErr) {
+        // If 404 (endpoint not deployed on server yet), fallback to loginAccount in useAuthStore
+        if (apiErr instanceof ApiError && apiErr.status === 404 && userIdentifier) {
+          await useAuthStore.getState().loginAccount({
+            identifier: userIdentifier,
+            password: recoveryPassword,
+          });
+          verified = true;
+        } else if (apiErr instanceof ApiError && apiErr.status === 401) {
+          throw new Error('Incorrect account password. Please try again.');
+        } else {
+          throw apiErr;
+        }
+      }
+
+      if (verified) {
+        // Correct password! Advance to Set New PIN stage
+        setRecoveryStage('set_new_pin');
+        setRecoveryPassword('');
+        setRecoveryError(null);
+        setNewResetPin('');
+        setConfirmResetPin('');
+        setResetPinError(null);
+      }
     } catch (err) {
       setRecoveryError(err instanceof Error ? err.message : 'Invalid password.');
     } finally {
       setIsRecovering(false);
+    }
+  };
+
+  // Apply new PIN after password recovery
+  const handleApplyNewResetPin = async () => {
+    if (newResetPin.length !== resetPinLength) {
+      setResetPinError(`PIN must be exactly ${resetPinLength} digits.`);
+      return;
+    }
+    if (newResetPin !== confirmResetPin) {
+      setResetPinError('PIN confirmation does not match.');
+      return;
+    }
+    setIsSavingResetPin(true);
+    setResetPinError(null);
+    try {
+      await useAppLockStore.getState().resetPin(newResetPin);
+      setTargetPinLength(resetPinLength);
+      setShowPasswordRecovery(false);
+      setRecoveryStage('verify_password');
+      setNewResetPin('');
+      setConfirmResetPin('');
+      setEnteredPin('');
+      setPinError(null);
+      Alert.alert('App Lock PIN Updated', `Your new ${resetPinLength}-digit PIN is now active.`);
+    } catch (err) {
+      setResetPinError(err instanceof Error ? err.message : 'Failed to update PIN.');
+    } finally {
+      setIsSavingResetPin(false);
     }
   };
 
@@ -251,7 +325,7 @@ export function AppLockOverlay() {
 
                 {/* PIN bullet dots */}
                 <View style={styles.pinDotsRow}>
-                  {[0, 1, 2, 3, 4, 5].map((index) => {
+                  {Array.from({ length: targetPinLength }).map((_, index) => {
                     const isFilled = enteredPin.length > index;
                     return (
                       <View
@@ -271,6 +345,21 @@ export function AppLockOverlay() {
                 {pinError ? (
                   <Text style={[styles.pinErrorText, { color: palette.error }]}>{pinError}</Text>
                 ) : null}
+
+                {/* PIN Length Switch Option */}
+                <Pressable
+                  onPress={() => {
+                    const nextLen = targetPinLength === 6 ? 4 : 6;
+                    setTargetPinLength(nextLen);
+                    setEnteredPin('');
+                    setPinError(null);
+                  }}
+                  style={styles.pinLengthToggle}
+                >
+                  <Text style={[styles.pinLengthToggleText, { color: palette.primary }]}>
+                    {targetPinLength === 6 ? 'Using a 4-digit PIN? Switch to 4 digits' : 'Using a 6-digit PIN? Switch to 6 digits'}
+                  </Text>
+                </Pressable>
 
                 {/* Keypad */}
                 <View style={styles.keypadGrid}>
@@ -359,51 +448,166 @@ export function AppLockOverlay() {
         </SafeAreaView>
       </BlurView>
 
-      {/* Forgot PIN Recovery Modal */}
+      {/* Forgot PIN Recovery & Reset Modal */}
       <Modal visible={showPasswordRecovery} transparent animationType="slide">
         <View style={styles.modalBackdrop}>
           <GlassCard style={styles.modalCard}>
-            <View style={styles.modalHeader}>
-              <ShieldCheck size={28} color={palette.primary} />
-              <Text style={[styles.modalTitle, { color: palette.textPrimary }]}>
-                Recover App Lock
-              </Text>
-              <Text style={[styles.modalSubtitle, { color: palette.textSecondary }]}>
-                Enter your HEYVO account password to unlock the app and reset your PIN.
-              </Text>
-            </View>
+            {recoveryStage === 'verify_password' ? (
+              <>
+                <View style={styles.modalHeader}>
+                  <ShieldCheck size={28} color={palette.primary} />
+                  <Text style={[styles.modalTitle, { color: palette.textPrimary }]}>
+                    Verify Account Password
+                  </Text>
+                  <Text style={[styles.modalSubtitle, { color: palette.textSecondary }]}>
+                    Enter your HEYVO account password to authenticate and reset your App Lock PIN.
+                  </Text>
+                </View>
 
-            <GlassInput
-              value={recoveryPassword}
-              onChangeText={setRecoveryPassword}
-              placeholder="Account password"
-              secureTextEntry
-              autoCapitalize="none"
-              style={{ marginVertical: SPACING.md }}
-            />
+                <GlassInput
+                  value={recoveryPassword}
+                  onChangeText={setRecoveryPassword}
+                  placeholder="Account password"
+                  secureTextEntry
+                  autoCapitalize="none"
+                  style={{ marginVertical: SPACING.md }}
+                />
 
-            {recoveryError ? (
-              <Text style={[styles.pinErrorText, { color: palette.error, marginBottom: SPACING.md }]}>
-                {recoveryError}
-              </Text>
-            ) : null}
+                {recoveryError ? (
+                  <Text style={[styles.pinErrorText, { color: palette.error, marginBottom: SPACING.md }]}>
+                    {recoveryError}
+                  </Text>
+                ) : null}
 
-            <View style={styles.modalActions}>
-              <SecondaryButton
-                title="Cancel"
-                onPress={() => {
-                  setShowPasswordRecovery(false);
-                  setRecoveryPassword('');
-                  setRecoveryError(null);
-                }}
-                disabled={isRecovering}
-              />
-              <PrimaryButton
-                title={isRecovering ? 'Verifying…' : 'Unlock App'}
-                onPress={handleVerifyAccountPassword}
-                disabled={isRecovering || !recoveryPassword}
-              />
-            </View>
+                <View style={styles.modalActions}>
+                  <SecondaryButton
+                    title="Cancel"
+                    onPress={() => {
+                      setShowPasswordRecovery(false);
+                      setRecoveryPassword('');
+                      setRecoveryError(null);
+                    }}
+                    disabled={isRecovering}
+                  />
+                  <PrimaryButton
+                    title={isRecovering ? 'Verifying…' : 'Continue'}
+                    onPress={handleVerifyAccountPassword}
+                    disabled={isRecovering || !recoveryPassword}
+                  />
+                </View>
+              </>
+            ) : (
+              <>
+                <View style={styles.modalHeader}>
+                  <KeyRound size={28} color={palette.primary} />
+                  <Text style={[styles.modalTitle, { color: palette.textPrimary }]}>
+                    Reset App Lock PIN
+                  </Text>
+                  <Text style={[styles.modalSubtitle, { color: palette.textSecondary }]}>
+                    Password verified! Choose a new 4 or 6-digit PIN to secure your app.
+                  </Text>
+                </View>
+
+                {/* Length selector */}
+                <View style={styles.lengthSelectorRow}>
+                  <Pressable
+                    onPress={() => {
+                      setResetPinLength(4);
+                      setNewResetPin('');
+                      setConfirmResetPin('');
+                      setResetPinError(null);
+                    }}
+                    style={[
+                      styles.lengthOption,
+                      {
+                        backgroundColor: resetPinLength === 4 ? palette.primarySoft : palette.bgCard,
+                        borderColor: resetPinLength === 4 ? palette.primary : palette.borderSubtle,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.lengthOptionText,
+                        { color: resetPinLength === 4 ? palette.primary : palette.textSecondary },
+                      ]}
+                    >
+                      4 Digits
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => {
+                      setResetPinLength(6);
+                      setNewResetPin('');
+                      setConfirmResetPin('');
+                      setResetPinError(null);
+                    }}
+                    style={[
+                      styles.lengthOption,
+                      {
+                        backgroundColor: resetPinLength === 6 ? palette.primarySoft : palette.bgCard,
+                        borderColor: resetPinLength === 6 ? palette.primary : palette.borderSubtle,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.lengthOptionText,
+                        { color: resetPinLength === 6 ? palette.primary : palette.textSecondary },
+                      ]}
+                    >
+                      6 Digits
+                    </Text>
+                  </Pressable>
+                </View>
+
+                <GlassInput
+                  value={newResetPin}
+                  onChangeText={(val) => setNewResetPin(val.replace(/\D/g, '').slice(0, resetPinLength))}
+                  placeholder={`New ${resetPinLength}-digit PIN`}
+                  secureTextEntry
+                  keyboardType="number-pad"
+                  maxLength={resetPinLength}
+                  style={{ marginTop: SPACING.sm }}
+                />
+
+                <GlassInput
+                  value={confirmResetPin}
+                  onChangeText={(val) => setConfirmResetPin(val.replace(/\D/g, '').slice(0, resetPinLength))}
+                  placeholder={`Confirm ${resetPinLength}-digit PIN`}
+                  secureTextEntry
+                  keyboardType="number-pad"
+                  maxLength={resetPinLength}
+                  style={{ marginTop: SPACING.sm, marginBottom: SPACING.md }}
+                />
+
+                {resetPinError ? (
+                  <Text style={[styles.pinErrorText, { color: palette.error, marginBottom: SPACING.md }]}>
+                    {resetPinError}
+                  </Text>
+                ) : null}
+
+                <View style={styles.modalActions}>
+                  <SecondaryButton
+                    title="Unlock Now"
+                    onPress={() => {
+                      setShowPasswordRecovery(false);
+                      setRecoveryStage('verify_password');
+                      unlock();
+                    }}
+                    disabled={isSavingResetPin}
+                  />
+                  <PrimaryButton
+                    title={isSavingResetPin ? 'Saving…' : 'Save & Unlock'}
+                    onPress={handleApplyNewResetPin}
+                    disabled={
+                      isSavingResetPin ||
+                      newResetPin.length !== resetPinLength ||
+                      confirmResetPin.length !== resetPinLength
+                    }
+                  />
+                </View>
+              </>
+            )}
           </GlassCard>
         </View>
       </Modal>
@@ -602,5 +806,33 @@ const styles = StyleSheet.create({
     gap: SPACING.sm,
     justifyContent: 'flex-end',
     marginTop: SPACING.sm,
+  },
+  pinLengthToggle: {
+    marginTop: 2,
+    paddingVertical: 4,
+    paddingHorizontal: 8,
+  },
+  pinLengthToggleText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    textAlign: 'center',
+  },
+  lengthSelectorRow: {
+    flexDirection: 'row',
+    gap: SPACING.md,
+    marginTop: SPACING.sm,
+    marginBottom: SPACING.xs,
+  },
+  lengthOption: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: RADII.lg,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  lengthOptionText: {
+    fontSize: 14,
+    fontWeight: '700',
   },
 });

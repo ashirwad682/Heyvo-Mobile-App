@@ -31,6 +31,7 @@ const APP_LOCK_METHOD_KEY = 'heyvo_app_lock_method_v1';
 const APP_LOCK_TIMEOUT_KEY = 'heyvo_app_lock_timeout_v1';
 const APP_LOCK_PIN_HASH_KEY = 'heyvo_app_lock_pin_hash_v1';
 const APP_LOCK_PIN_SALT_KEY = 'heyvo_app_lock_pin_salt_v1';
+const APP_LOCK_PIN_LENGTH_KEY = 'heyvo_app_lock_pin_length_v1';
 const APP_LOCK_FAILED_ATTEMPTS_KEY = 'heyvo_app_lock_failed_attempts_v1';
 const APP_LOCK_LOCKOUT_UNTIL_KEY = 'heyvo_app_lock_lockout_until_v1';
 const APP_LOCK_LAST_UNLOCK_KEY = 'heyvo_app_lock_last_unlock_v1';
@@ -110,7 +111,22 @@ export async function setAppLockPin(pin: string): Promise<void> {
   await Promise.all([
     secureStore.setItem(APP_LOCK_PIN_HASH_KEY, hash),
     secureStore.setItem(APP_LOCK_PIN_SALT_KEY, bytesToHex(salt)),
+    secureStore.setItem(APP_LOCK_PIN_LENGTH_KEY, String(pin.length)),
   ]);
+}
+
+/**
+ * Get the stored PIN length (default 6 if not explicitly saved).
+ */
+export async function getAppLockPinLength(): Promise<number> {
+  const raw = await secureStore.getItem(APP_LOCK_PIN_LENGTH_KEY);
+  if (raw) {
+    const parsed = parseInt(raw, 10);
+    if (!isNaN(parsed) && parsed >= 4 && parsed <= 8) {
+      return parsed;
+    }
+  }
+  return 6;
 }
 
 /**
@@ -206,8 +222,11 @@ export async function verifyAppLockPin(pin: string): Promise<boolean> {
   const computedHash = computePinHash(pin, salt);
 
   if (computedHash === storedHash) {
-    await resetFailedAttempts();
-    await recordUnlockSuccess();
+    await Promise.all([
+      resetFailedAttempts(),
+      recordUnlockSuccess(),
+      secureStore.setItem(APP_LOCK_PIN_LENGTH_KEY, String(pin.length)),
+    ]);
     return true;
   }
 

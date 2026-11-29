@@ -114,10 +114,16 @@ export async function checkAndReplenishPreKeys(): Promise<void> {
   if (!state || !state.deviceId) return;
 
   try {
-    const res = await api.post<{ ok: boolean; remainingOneTimePreKeys: number }>(
-      '/keys/upload-prekeys',
-      {},
-    );
+    let res: { ok: boolean; remainingOneTimePreKeys: number };
+    try {
+      res = await api.post<{ ok: boolean; remainingOneTimePreKeys: number }>(
+        '/keys/upload-prekeys',
+        {},
+      );
+    } catch {
+      // Offline or server unreachable — skip replenishment silently and retry on reconnect
+      return;
+    }
 
     const spkAge = state.signedPreKey.createdAt
       ? Date.now() - new Date(state.signedPreKey.createdAt).getTime()
@@ -142,11 +148,16 @@ export async function checkAndReplenishPreKeys(): Promise<void> {
       publicPreKeys = batch.publicPreKeys;
     }
 
+    // Save local state before uploading, so keys are never lost even if the upload fails
     await saveLocalDeviceState(state);
-    await api.post('/keys/upload-prekeys', {
-      ...(publicSignedPreKey ? { signedPreKey: publicSignedPreKey } : {}),
-      ...(publicPreKeys ? { oneTimePreKeys: publicPreKeys } : {}),
-    });
+    try {
+      await api.post('/keys/upload-prekeys', {
+        ...(publicSignedPreKey ? { signedPreKey: publicSignedPreKey } : {}),
+        ...(publicPreKeys ? { oneTimePreKeys: publicPreKeys } : {}),
+      });
+    } catch {
+      // Upload failed (network issue) — local keys are saved, they'll be re-uploaded next sync
+    }
   } catch {
     // Non-fatal prekey sync check
   }

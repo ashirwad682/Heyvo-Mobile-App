@@ -142,9 +142,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       const status = err && typeof err === 'object' ? (err as { status?: number }).status : undefined;
       if (status === 401 || status === 403) {
         await clearPersistedAuthTokens().catch(() => undefined);
+        // Preserve local device identity so the same device can re-authenticate
+        const localDeviceForCleanup = await getLocalDeviceState().catch(() => null);
         set({
           user: null,
-          deviceId: null,
+          deviceId: localDeviceForCleanup?.deviceId ?? null,
           isHydrated: true,
           isAuthenticated: false,
         });

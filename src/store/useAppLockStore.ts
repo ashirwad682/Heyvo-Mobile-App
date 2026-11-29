@@ -7,6 +7,7 @@ import type { AppStateStatus } from 'react-native';
 import {
   authenticateNativeBiometric,
   getAppLockConfig,
+  getAppLockPinLength,
   getBiometricCapabilities,
   getLastUnlockTimestamp,
   getRateLimitStatus,
@@ -32,10 +33,13 @@ interface AppLockState {
   lastUnlockTimestamp: number;
   isPrivacyCurtainVisible: boolean;
   rateLimit: RateLimitStatus;
+  pinLength: number;
 
   initializeLockState: () => Promise<void>;
   promptUnlock: (options?: { forceNativePrompt?: boolean }) => Promise<boolean>;
   verifyPin: (pin: string) => Promise<boolean>;
+  resetPin: (newPin: string) => Promise<void>;
+  setPinLength: (pinLength: number) => void;
   setupMethod: (method: AppLockMethod, pin?: string) => Promise<void>;
   updateMethod: (method: AppLockMethod) => Promise<void>;
   updateTimeoutPolicy: (policy: AppLockTimeoutPolicy) => Promise<void>;
@@ -55,6 +59,7 @@ export const useAppLockStore = create<AppLockState>((set, get) => ({
   lastActiveTimestamp: Date.now(),
   lastUnlockTimestamp: 0,
   isPrivacyCurtainVisible: false,
+  pinLength: 6,
   rateLimit: {
     isLockedOut: false,
     remainingSeconds: 0,
@@ -63,11 +68,12 @@ export const useAppLockStore = create<AppLockState>((set, get) => ({
 
   initializeLockState: async () => {
     try {
-      const [capabilities, config, lastUnlock, rateLimit] = await Promise.all([
+      const [capabilities, config, lastUnlock, rateLimit, storedPinLength] = await Promise.all([
         getBiometricCapabilities(),
         getAppLockConfig(),
         getLastUnlockTimestamp(),
         getRateLimitStatus(),
+        getAppLockPinLength(),
       ]);
 
       let chosenMethod = config.method;
@@ -83,6 +89,7 @@ export const useAppLockStore = create<AppLockState>((set, get) => ({
         timeoutPolicy: config.timeoutPolicy,
         lastUnlockTimestamp: lastUnlock,
         rateLimit,
+        pinLength: storedPinLength || 6,
         isInitializing: false,
         // If configured, start locked by default until authenticated
         isLocked: config.isConfigured,
@@ -133,6 +140,7 @@ export const useAppLockStore = create<AppLockState>((set, get) => ({
     try {
       const valid = await verifyAppLockPin(pin);
       if (valid) {
+        set({ pinLength: pin.length });
         get().unlock();
         return true;
       }
@@ -146,16 +154,36 @@ export const useAppLockStore = create<AppLockState>((set, get) => ({
     }
   },
 
+  resetPin: async (newPin: string) => {
+    await setAppLockPin(newPin);
+    await saveAppLockConfig({ method: 'pin' });
+    set({
+      method: 'pin',
+      pinLength: newPin.length,
+      isSetupComplete: true,
+      isLocked: false,
+      lastUnlockTimestamp: Date.now(),
+      rateLimit: { isLockedOut: false, remainingSeconds: 0, failedAttempts: 0 },
+    });
+  },
+
+  setPinLength: (pinLength: number) => {
+    set({ pinLength });
+  },
+
   setupMethod: async (method, pin) => {
+    let pinLen = get().pinLength;
     if (method === 'pin') {
       if (!pin) throw new Error('PIN is required.');
       await setAppLockPin(pin);
+      pinLen = pin.length;
     }
     await saveAppLockConfig({ method });
     const caps = await getBiometricCapabilities();
     set({
       method,
       capabilities: caps,
+      pinLength: pinLen,
       isSetupComplete: true,
       isLocked: false,
       lastUnlockTimestamp: Date.now(),
