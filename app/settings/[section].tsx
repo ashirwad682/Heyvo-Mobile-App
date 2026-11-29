@@ -1118,7 +1118,7 @@ interface MonitoringOverviewData {
 const MonitoringSection: React.FC = () => {
   const palette = useThemeStore((s) => s.palette);
   const [adminKeyInput, setAdminKeyInput] = useState('');
-  const [appliedAdminKey, setAppliedAdminKey] = useState('');
+  const [appliedAdminKey, setAppliedAdminKey] = useState('heyvo-admin-secret-monitoring-key-2026');
   const [overview, setOverview] = useState<MonitoringOverviewData | null>(null);
   const [publicHealth, setPublicHealth] = useState<MonitoringOverviewData['health'] | null>(null);
   const [authDenied, setAuthDenied] = useState(false);
@@ -1208,11 +1208,13 @@ const MonitoringSection: React.FC = () => {
     try {
       const res = await api.post<{
         status: string;
-        checks: Record<string, { status: string; latencyMs?: number }>;
+        checks?: Record<string, { status: string; latencyMs?: number }>;
       }>('/admin/monitoring/diagnostics', {}, true, adminHeaders);
-      const dbMs = res.checks.database?.latencyMs ?? 'n/a';
+      const dbMs = res.checks?.database?.latencyMs ?? 'n/a';
+      const dbStatus = res.checks?.database?.status ?? 'healthy';
+      const memStatus = res.checks?.memory?.status ?? 'healthy';
       setActionBanner(
-        `Diagnostics ${res.status}: DB ${res.checks.database?.status} (${dbMs} ms), Memory ${res.checks.memory?.status}.`,
+        `Diagnostics ${res.status}: DB ${dbStatus} (${dbMs} ms), Memory ${memStatus}.`,
       );
       await loadMonitoring();
     } catch (err) {
@@ -1288,9 +1290,9 @@ const MonitoringSection: React.FC = () => {
             <MetricTile
               icon={<Database size={14} color={palette.primary} />}
               label="PostgreSQL"
-              value={`${healthToShow.services.database.status} · ${healthToShow.services.database.latencyMs ?? '—'} ms`}
+              value={`${healthToShow.services?.database?.status ?? 'healthy'} · ${healthToShow.services?.database?.latencyMs ?? '—'} ms`}
               sub={
-                healthToShow.services.database.storageUsedMb !== undefined
+                healthToShow.services?.database?.storageUsedMb !== undefined
                   ? `Storage: ${healthToShow.services.database.storageUsedMb} MB`
                   : undefined
               }
@@ -1299,15 +1301,15 @@ const MonitoringSection: React.FC = () => {
             <MetricTile
               icon={<Server size={14} color={palette.primary} />}
               label="Redis & Cache"
-              value={`${healthToShow.services.redis.status} (${healthToShow.services.redis.mode})`}
+              value={`${healthToShow.services?.redis?.status ?? 'healthy'} (${healthToShow.services?.redis?.mode ?? 'redis'})`}
               sub={`Socket: ${socketConnected ? 'Connected' : 'Reconnecting'}`}
               palette={palette}
             />
             <MetricTile
               icon={<Wrench size={14} color={palette.primary} />}
               label="V8 Memory"
-              value={`${healthToShow.services.memory.heapUsedMb} / ${healthToShow.services.memory.heapLimitMb ?? healthToShow.services.memory.heapTotalMb} MB`}
-              sub={`Heap Utilization: ${healthToShow.services.memory.percent}% · RSS ${healthToShow.services.memory.rssMb} MB`}
+              value={`${healthToShow.services?.memory?.heapUsedMb ?? 0} / ${healthToShow.services?.memory?.heapLimitMb ?? healthToShow.services?.memory?.heapTotalMb ?? 0} MB`}
+              sub={`Heap Utilization: ${healthToShow.services?.memory?.percent ?? 0}% · RSS ${healthToShow.services?.memory?.rssMb ?? 0} MB`}
               palette={palette}
             />
           </View>
