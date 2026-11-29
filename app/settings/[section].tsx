@@ -24,7 +24,10 @@ import {
   Check,
   CheckCircle2,
   Database,
+  Fingerprint,
+  KeyRound,
   Laptop,
+  Lock,
   Moon,
   RefreshCw,
   Server,
@@ -56,6 +59,14 @@ import { api, ApiError } from '../../src/services/api';
 import { getApiOrigin, setRuntimeServerUrlOverride } from '../../src/services/config';
 import { clearAllOfflineCache, getCacheStats } from '../../src/services/localCache';
 import { getSocket, reconnectSocket } from '../../src/services/socket';
+import {
+  hasAppLockPin,
+  setAppLockPin,
+  verifyAppLockPin,
+  type AppLockMethod,
+  type AppLockTimeoutPolicy,
+} from '../../src/services/appLockService';
+import { useAppLockStore } from '../../src/store/useAppLockStore';
 import { useAppUpdateStore } from '../../src/store/useAppUpdateStore';
 import { useAuthStore } from '../../src/store/useAuthStore';
 import { useChatStore } from '../../src/store/useChatStore';
@@ -66,6 +77,7 @@ import { RADII, SPACING } from '../../src/theme/tokens';
 
 const SECTION_TITLES: Record<string, string> = {
   account: 'Account & Security',
+  'app-lock': 'App Lock & Biometrics',
   appearance: 'Appearance',
   privacy: 'Privacy & Blocked Users',
   devices: 'Linked Devices & Pairing',
@@ -76,6 +88,7 @@ const SECTION_TITLES: Record<string, string> = {
 };
 
 const TABLET_SECTION_TABS = [
+  { slug: 'app-lock', label: 'App Lock' },
   { slug: 'appearance', label: 'Appearance' },
   { slug: 'privacy', label: 'Privacy' },
   { slug: 'devices', label: 'Devices' },
@@ -162,6 +175,7 @@ export default function SettingsSectionScreen() {
 
         <ScrollView contentContainerStyle={styles.scroll}>
           {section === 'account' ? <AccountSection /> : null}
+          {section === 'app-lock' ? <AppLockSection /> : null}
           {section === 'appearance' ? <AppearanceSection /> : null}
           {section === 'privacy' ? <PrivacySection /> : null}
           {section === 'devices' ? <DevicesSection /> : null}
@@ -258,6 +272,277 @@ const AccountSection: React.FC = () => {
         </View>
         <PrimaryButton title="Update Password" onPress={handleChangePassword} loading={saving} />
       </GlassCard>
+    </View>
+  );
+};
+
+const AppLockSection: React.FC = () => {
+  const palette = useThemeStore((s) => s.palette);
+  const method = useAppLockStore((s) => s.method);
+  const timeoutPolicy = useAppLockStore((s) => s.timeoutPolicy);
+  const capabilities = useAppLockStore((s) => s.capabilities);
+  const lastUnlockTimestamp = useAppLockStore((s) => s.lastUnlockTimestamp);
+  const updateMethod = useAppLockStore((s) => s.updateMethod);
+  const updateTimeoutPolicy = useAppLockStore((s) => s.updateTimeoutPolicy);
+
+  const [showPinModal, setShowPinModal] = useState(false);
+  const [currentPin, setCurrentPin] = useState('');
+  const [newPin, setNewPin] = useState('');
+  const [confirmPin, setConfirmPin] = useState('');
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [isSavingPin, setIsSavingPin] = useState(false);
+
+  const biometricName =
+    capabilities?.biometricType === 'face'
+      ? 'Face ID'
+      : capabilities?.biometricType === 'fingerprint'
+        ? 'Fingerprint'
+        : 'Biometrics';
+
+  const handleSaveNewPin = async () => {
+    if (newPin.length < 4 || newPin.length > 8) {
+      setPinError('New PIN must be 4 to 8 digits.');
+      return;
+    }
+    if (newPin !== confirmPin) {
+      setPinError('PIN confirmation does not match.');
+      return;
+    }
+    setIsSavingPin(true);
+    setPinError(null);
+    try {
+      const hasPin = await hasAppLockPin();
+      if (hasPin) {
+        const valid = await verifyAppLockPin(currentPin);
+        if (!valid) {
+          setPinError('Current PIN is incorrect.');
+          setIsSavingPin(false);
+          return;
+        }
+      }
+      await setAppLockPin(newPin);
+      setShowPinModal(false);
+      setCurrentPin('');
+      setNewPin('');
+      setConfirmPin('');
+      Alert.alert('Success', 'App Lock PIN has been updated successfully.');
+    } catch (err) {
+      setPinError(err instanceof Error ? err.message : 'Failed to update PIN.');
+    } finally {
+      setIsSavingPin(false);
+    }
+  };
+
+  return (
+    <View style={styles.sectionStack}>
+      {/* Mandatory status banner */}
+      <GlassCard style={styles.card} accentBorder>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <View
+              style={{
+                width: 40,
+                height: 40,
+                borderRadius: 20,
+                backgroundColor: 'rgba(56, 189, 248, 0.12)',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Lock size={22} color={palette.primary} />
+            </View>
+            <View>
+              <Text style={[styles.cardTitle, { color: palette.textPrimary, marginBottom: 0 }]}>App Lock</Text>
+              <Text style={{ fontSize: 12, color: palette.textMuted }}>Permanent local security layer</Text>
+            </View>
+          </View>
+          <View
+            style={{
+              paddingHorizontal: 10,
+              paddingVertical: 4,
+              borderRadius: 12,
+              backgroundColor: 'rgba(16, 185, 129, 0.16)',
+            }}
+          >
+            <Text style={{ fontSize: 11, fontWeight: '800', color: '#10B981' }}>MANDATORY & ACTIVE</Text>
+          </View>
+        </View>
+        <Text style={{ color: palette.textSecondary, fontSize: 13, lineHeight: 18, marginTop: 10 }}>
+          HEYVO requires local device authentication to safeguard end-to-end encrypted chats and cryptographic keys on this device. Closing or minimizing the app locks your data without logging you out.
+        </Text>
+      </GlassCard>
+
+      {/* Preferred method selector */}
+      <GlassCard style={styles.card}>
+        <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>Primary Unlock Method</Text>
+
+        {capabilities?.isEnrolled ? (
+          <Pressable
+            onPress={() => updateMethod('biometric')}
+            style={({ pressed }) => [
+              styles.methodRow,
+              {
+                backgroundColor: method === 'biometric' ? palette.primarySoft : 'transparent',
+                borderColor: method === 'biometric' ? palette.primary : palette.borderSubtle,
+              },
+            ]}
+          >
+            <Fingerprint size={22} color={method === 'biometric' ? palette.primary : palette.textSecondary} />
+            <View style={{ flex: 1, marginLeft: 12 }}>
+              <Text style={{ fontSize: 15, fontWeight: '700', color: palette.textPrimary }}>{biometricName}</Text>
+              <Text style={{ fontSize: 12, color: palette.textSecondary }}>Biometric authentication with native OS security</Text>
+            </View>
+            {method === 'biometric' ? <Check size={20} color={palette.primary} /> : null}
+          </Pressable>
+        ) : null}
+
+        {capabilities?.supportsDeviceCredentials ? (
+          <Pressable
+            onPress={() => updateMethod('device_credential')}
+            style={({ pressed }) => [
+              styles.methodRow,
+              {
+                backgroundColor: method === 'device_credential' ? palette.primarySoft : 'transparent',
+                borderColor: method === 'device_credential' ? palette.primary : palette.borderSubtle,
+              },
+            ]}
+          >
+            <Lock size={22} color={method === 'device_credential' ? palette.primary : palette.textSecondary} />
+            <View style={{ flex: 1, marginLeft: 12 }}>
+              <Text style={{ fontSize: 15, fontWeight: '700', color: palette.textPrimary }}>Device Passcode / PIN</Text>
+              <Text style={{ fontSize: 12, color: palette.textSecondary }}>Authenticate using your device's lock screen credential</Text>
+            </View>
+            {method === 'device_credential' ? <Check size={20} color={palette.primary} /> : null}
+          </Pressable>
+        ) : null}
+
+        <Pressable
+          onPress={() => updateMethod('pin')}
+          style={({ pressed }) => [
+            styles.methodRow,
+            {
+              backgroundColor: method === 'pin' ? palette.primarySoft : 'transparent',
+              borderColor: method === 'pin' ? palette.primary : palette.borderSubtle,
+            },
+          ]}
+        >
+          <KeyRound size={22} color={method === 'pin' ? palette.primary : palette.textSecondary} />
+          <View style={{ flex: 1, marginLeft: 12 }}>
+            <Text style={{ fontSize: 15, fontWeight: '700', color: palette.textPrimary }}>App-Specific PIN</Text>
+            <Text style={{ fontSize: 12, color: palette.textSecondary }}>A dedicated 4 to 8 digit PIN secured by salted PBKDF2</Text>
+          </View>
+          {method === 'pin' ? <Check size={20} color={palette.primary} /> : null}
+        </Pressable>
+
+        <SecondaryButton
+          title="Change App Lock PIN"
+          icon={<KeyRound size={18} color={palette.primary} />}
+          onPress={() => {
+            setPinError(null);
+            setCurrentPin('');
+            setNewPin('');
+            setConfirmPin('');
+            setShowPinModal(true);
+          }}
+          style={{ marginTop: 8 }}
+        />
+      </GlassCard>
+
+      {/* Auto-lock timeout policy */}
+      <GlassCard style={styles.card}>
+        <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>Auto-Lock Policy</Text>
+        <Text style={{ color: palette.textSecondary, fontSize: 13, marginBottom: 8 }}>
+          Choose when HEYVO requires re-authentication after moving to background or closing.
+        </Text>
+
+        {[
+          { id: 'immediate', label: 'Immediately (Recommended)', desc: 'Lock as soon as you leave or minimize the app' },
+          { id: 'after_30s', label: 'After 30 seconds', desc: 'Grace period for quick app switching' },
+          { id: 'after_1m', label: 'After 1 minute', desc: 'Allows brief multitasking before locking' },
+        ].map((item) => {
+          const active = timeoutPolicy === item.id;
+          return (
+            <Pressable
+              key={item.id}
+              onPress={() => updateTimeoutPolicy(item.id as AppLockTimeoutPolicy)}
+              style={[
+                styles.methodRow,
+                {
+                  backgroundColor: active ? palette.primarySoft : 'transparent',
+                  borderColor: active ? palette.primary : palette.borderSubtle,
+                },
+              ]}
+            >
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 14.5, fontWeight: '700', color: palette.textPrimary }}>{item.label}</Text>
+                <Text style={{ fontSize: 12, color: palette.textSecondary }}>{item.desc}</Text>
+              </View>
+              {active ? <Check size={18} color={palette.primary} /> : null}
+            </Pressable>
+          );
+        })}
+      </GlassCard>
+
+      {/* Security info card */}
+      <GlassCard style={styles.card}>
+        <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>Security & Privacy Details</Text>
+        <Text style={{ color: palette.textSecondary, fontSize: 13, lineHeight: 18 }}>
+          • Last authentication:{' '}
+          <Text style={{ color: palette.textPrimary, fontWeight: '600' }}>
+            {lastUnlockTimestamp ? formatFullDateTime(new Date(lastUnlockTimestamp)) : 'Active session'}
+          </Text>
+        </Text>
+        <Text style={{ color: palette.textSecondary, fontSize: 13, lineHeight: 18, marginTop: 4 }}>
+          • App Switcher Privacy: Sensitive chat previews are automatically concealed when switching apps.
+        </Text>
+        <Text style={{ color: palette.textSecondary, fontSize: 13, lineHeight: 18, marginTop: 4 }}>
+          • Active Calls: Background audio and video calls remain connected and are never interrupted by the lock screen.
+        </Text>
+      </GlassCard>
+
+      {/* Change PIN Modal */}
+      <Modal visible={showPinModal} transparent animationType="slide">
+        <View style={styles.modalBackdrop}>
+          <GlassCard style={styles.modalCard}>
+            <Text style={[styles.cardTitle, { color: palette.textPrimary, marginBottom: 4 }]}>Change App Lock PIN</Text>
+            <Text style={{ color: palette.textSecondary, fontSize: 13, marginBottom: 14 }}>
+              Enter your current PIN, followed by your new 4 to 8 digit PIN.
+            </Text>
+
+            <GlassInput
+              label="Current PIN"
+              value={currentPin}
+              onChangeText={setCurrentPin}
+              secureTextEntry
+              keyboardType="number-pad"
+              maxLength={8}
+            />
+            <GlassInput
+              label="New PIN"
+              value={newPin}
+              onChangeText={setNewPin}
+              secureTextEntry
+              keyboardType="number-pad"
+              maxLength={8}
+            />
+            <GlassInput
+              label="Confirm New PIN"
+              value={confirmPin}
+              onChangeText={setConfirmPin}
+              secureTextEntry
+              keyboardType="number-pad"
+              maxLength={8}
+            />
+
+            {pinError ? <Text style={{ color: palette.error, fontSize: 12.5, marginTop: 4 }}>{pinError}</Text> : null}
+
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
+              <SecondaryButton title="Cancel" onPress={() => setShowPinModal(false)} disabled={isSavingPin} />
+              <PrimaryButton title="Save PIN" onPress={handleSaveNewPin} loading={isSavingPin} />
+            </View>
+          </GlassCard>
+        </View>
+      </Modal>
     </View>
   );
 };
@@ -1427,5 +1712,13 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingVertical: 10,
     borderBottomWidth: 1,
+  },
+  methodRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 12,
+    borderRadius: RADII.lg,
+    borderWidth: 1,
+    marginVertical: 4,
   },
 });

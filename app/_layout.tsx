@@ -11,10 +11,14 @@ import { StatusBar } from 'expo-status-bar';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ActiveCallBanner } from '../src/components/ActiveCallBanner';
+import { AppLockOverlay } from '../src/components/AppLockOverlay';
 import { AppUpdateModal } from '../src/components/AppUpdateModal';
+import { FirstTimeSecuritySetupModal } from '../src/components/FirstTimeSecuritySetupModal';
 import { IncomingCallOverlay } from '../src/components/IncomingCallOverlay';
+import { PrivacyCurtainOverlay } from '../src/components/PrivacyCurtainOverlay';
 import { PERIODIC_ACTIVE_CHECK_MS } from '../src/services/appUpdateService';
 import { bindRealtimeEvents } from '../src/services/realtimeSync';
+import { useAppLockStore } from '../src/store/useAppLockStore';
 import { useAppUpdateStore } from '../src/store/useAppUpdateStore';
 import { useAuthStore } from '../src/store/useAuthStore';
 import { useThemeStore } from '../src/store/useThemeStore';
@@ -29,10 +33,21 @@ export default function RootLayout() {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const bootstrapSession = useAuthStore((s) => s.bootstrapSession);
   const checkUpdates = useAppUpdateStore((s) => s.checkUpdates);
+  const initializeLockState = useAppLockStore((s) => s.initializeLockState);
+  const handleAppStateChange = useAppLockStore((s) => s.handleAppStateChange);
 
   useEffect(() => {
     void bootstrapSession();
-  }, [bootstrapSession]);
+    void initializeLockState();
+  }, [bootstrapSession, initializeLockState]);
+
+  // App lock lifecycle listener and automatic background/foreground lock management
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      void handleAppStateChange(nextState);
+    });
+    return () => sub.remove();
+  }, [handleAppStateChange]);
 
   // Automatic GitHub/Backend update detection on launch, foreground resume, and 6h active interval
   useEffect(() => {
@@ -92,6 +107,9 @@ export default function RootLayout() {
         </Stack>
         <IncomingCallOverlay />
         <AppUpdateModal />
+        <PrivacyCurtainOverlay />
+        <AppLockOverlay />
+        <FirstTimeSecuritySetupModal />
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );

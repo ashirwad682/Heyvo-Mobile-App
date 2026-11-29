@@ -128,6 +128,14 @@ export class HeyvoWebRtcController {
     onIceRestartRequested?: () => void;
   } = {};
 
+  isReady(): boolean {
+    return Boolean(this.pc);
+  }
+
+  hasRemoteDescription(): boolean {
+    return Boolean(this.pc?.remoteDescription);
+  }
+
   async startLocalMedia(callType: CallType): Promise<any> {
     await requestCallMediaPermissions(callType);
     const { mediaDevices } = loadWebRtc();
@@ -281,36 +289,49 @@ export class HeyvoWebRtcController {
       }
 
       if (incomingStream) {
-        if (!this.remoteStream || this.remoteStream.id !== incomingStream.id) {
-          this.remoteStream = incomingStream;
-          opts.onRemoteStream(incomingStream);
-        } else {
-          opts.onRemoteStream(this.remoteStream);
-        }
+        this.remoteStream = incomingStream;
+        opts.onRemoteStream(incomingStream);
       } else if (track) {
         if (!this.remoteStream) {
           // eslint-disable-next-line @typescript-eslint/no-require-imports
           const { MediaStream } = require('react-native-webrtc');
           this.remoteStream = new MediaStream([track]);
         } else {
-          this.remoteStream.addTrack(track);
+          try {
+            this.remoteStream.addTrack(track);
+          } catch {
+            // Already attached
+          }
         }
         opts.onRemoteStream(this.remoteStream);
+      }
+      checkMediaConnected();
+    };
+
+    const checkMediaConnected = () => {
+      const isConnected =
+        pc.connectionState === 'connected' ||
+        pc.iceConnectionState === 'connected' ||
+        pc.iceConnectionState === 'completed' ||
+        (this.remoteStream &&
+          typeof this.remoteStream.getTracks === 'function' &&
+          this.remoteStream.getTracks().length > 0 &&
+          this.remoteStream.getTracks().some((t: any) => t.readyState === 'live'));
+
+      if (isConnected && !this.mediaConnectedFired) {
+        this.mediaConnectedFired = true;
+        if (this.disconnectedRestartTimer) {
+          clearTimeout(this.disconnectedRestartTimer);
+          this.disconnectedRestartTimer = null;
+        }
+        this.callbacks.onMediaConnected?.();
       }
     };
 
     const handleStateTransition = (state: string) => {
       opts.onConnectionStateChange(state);
-      if (state === 'connected' || state === 'completed') {
-        if (this.disconnectedRestartTimer) {
-          clearTimeout(this.disconnectedRestartTimer);
-          this.disconnectedRestartTimer = null;
-        }
-        if (!this.mediaConnectedFired) {
-          this.mediaConnectedFired = true;
-          this.callbacks.onMediaConnected?.();
-        }
-      } else if (state === 'disconnected') {
+      checkMediaConnected();
+      if (state === 'disconnected') {
         if (!this.disconnectedRestartTimer) {
           this.disconnectedRestartTimer = setTimeout(() => {
             this.disconnectedRestartTimer = null;
@@ -350,9 +371,6 @@ export class HeyvoWebRtcController {
     try {
       this.makingOffer = true;
       const offer = await this.pc.createOffer(options?.iceRestart ? { iceRestart: true } : undefined);
-      if (this.pc.signalingState !== 'stable') {
-        return null;
-      }
       await this.pc.setLocalDescription(offer);
       const localSdp = this.pc.localDescription?.sdp ?? offer.sdp;
       const payload = {
@@ -375,7 +393,7 @@ export class HeyvoWebRtcController {
     fingerprint: string | null;
   } | null> {
     if (!this.pc) return null;
-    if (this.makingOffer || this.pc.signalingState !== 'stable') {
+    if (this.makingOffer) {
       this.pendingIceRestart = true;
       return null;
     }
@@ -402,21 +420,23 @@ export class HeyvoWebRtcController {
     }
     const { RTCSessionDescription } = loadWebRtc();
 
-    const readyForOffer =
-      !this.makingOffer &&
-      (this.pc.signalingState === 'stable' || this.isSettingRemoteAnswerPending);
-    const offerCollision = sdp.type === 'offer' && !readyForOffer;
-    this.ignoreOffer = !this.polite && offerCollision;
-
-    if (this.ignoreOffer) {
-      return { fingerprint: null, ignored: true };
+    // Rollback any uncommitted local offer if colliding with authoritative remote offer
+    if (this.pc.signalingState === 'have-local-offer') {
+      try {
+        await this.pc.setLocalDescription({ type: 'rollback' });
+      } catch {
+        // Rollback fallback
+      }
     }
 
-    if (offerCollision && this.polite) {
-      await this.pc.setLocalDescription({ type: 'rollback' });
+    try {
+      await this.pc.setRemoteDescription(new RTCSessionDescription(sdp));
+    } catch (err) {
+      if (this.pc.signalingState !== 'stable') {
+        throw err;
+      }
     }
 
-    await this.pc.setRemoteDescription(new RTCSessionDescription(sdp));
     const answer = await this.pc.createAnswer();
     await this.pc.setLocalDescription(answer);
     await this.flushPendingIce();
@@ -433,7 +453,7 @@ export class HeyvoWebRtcController {
 
   async handleRemoteAnswer(sdp: { type: string; sdp?: string }): Promise<void> {
     if (!this.pc) return;
-    if (this.pc.signalingState !== 'have-local-offer') {
+    if (this.pc.signalingState !== 'have-local-offer' && this.pc.signalingState !== 'stable') {
       return;
     }
     const { RTCSessionDescription } = loadWebRtc();
@@ -447,9 +467,7 @@ export class HeyvoWebRtcController {
   }
 
   async addIceCandidate(candidate: Record<string, unknown>): Promise<void> {
-    if (!this.pc) return;
-    if (this.ignoreOffer) return;
-    if (!this.pc.remoteDescription) {
+    if (!this.pc || !this.pc.remoteDescription) {
       this.pendingCandidates.push(candidate);
       return;
     }

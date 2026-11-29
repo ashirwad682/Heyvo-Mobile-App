@@ -114,14 +114,25 @@ export default function ActiveCallScreen() {
 
   const isVideo = (activeCall?.callType ?? type) === 'video';
   const hasRemoteVideo = Boolean(
-    isVideo && RtcView && activeCall?.remoteStream && activeCall.remoteStream.toURL,
+    isVideo &&
+      RtcView &&
+      activeCall?.remoteStream &&
+      typeof activeCall.remoteStream.toURL === 'function' &&
+      (typeof activeCall.remoteStream.getVideoTracks !== 'function' ||
+        activeCall.remoteStream.getVideoTracks().some(
+          (t: any) => t.readyState === 'live' && t.enabled !== false,
+        )),
   );
   const hasLocalVideo = Boolean(
     isVideo &&
       RtcView &&
       activeCall?.cameraEnabled &&
       activeCall?.localStream &&
-      activeCall.localStream.toURL,
+      typeof activeCall.localStream.toURL === 'function' &&
+      (typeof activeCall.localStream.getVideoTracks !== 'function' ||
+        activeCall.localStream.getVideoTracks().some(
+          (t: any) => t.readyState === 'live' && t.enabled !== false,
+        )),
   );
 
   const activeRoute = activeCall?.activeAudioRoute;

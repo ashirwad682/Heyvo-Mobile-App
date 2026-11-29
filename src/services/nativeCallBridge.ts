@@ -38,15 +38,17 @@ function getExpoAudio(): any {
 export async function applyMobileAudioMode(speakerOn: boolean): Promise<void> {
   lastAudioSpeakerRoute = speakerOn;
   const expoAudio = getExpoAudio();
-  if (!expoAudio || typeof expoAudio.setAudioModeAsync !== 'function') return;
+  if (!expoAudio) return;
   try {
-    await expoAudio.setAudioModeAsync({
-      allowsRecording: true,
-      playsInSilentMode: true,
-      shouldRouteThroughEarpiece: !speakerOn,
-      interruptionMode: 'doNotMix',
-      interruptionModeAndroid: 'doNotMix',
-    });
+    const fn = expoAudio.setAudioModeAsync ?? expoAudio.AudioModule?.setAudioModeAsync;
+    if (typeof fn === 'function') {
+      await fn({
+        allowsRecording: true,
+        playsInSilentMode: true,
+        shouldRouteThroughEarpiece: !speakerOn,
+        interruptionMode: 'doNotMix',
+      });
+    }
   } catch {
     // Best-effort OS audio session configuration
   }

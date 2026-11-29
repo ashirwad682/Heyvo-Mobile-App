@@ -553,11 +553,14 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       let serverMsg: EncryptedMessageRecord;
       if (sock?.connected) {
         try {
-          const ack = await emitSocketWithAck<{ ok: boolean; message: EncryptedMessageRecord }>(
+          const ack = await emitSocketWithAck<{ ok?: boolean; message?: EncryptedMessageRecord; error?: string }>(
             'message:send',
             payload,
             5000,
           );
+          if (!ack || !ack.ok || !ack.message) {
+            throw new Error(ack?.error || 'Socket send failed to acknowledge message delivery');
+          }
           serverMsg = ack.message;
         } catch (sockErr) {
           console.warn('[ChatStore] Socket emit failed, attempting direct HTTP fallback:', sockErr);
@@ -592,7 +595,8 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
 
     try {
       await transmitPayload();
-    } catch {
+    } catch (sendErr) {
+      console.warn('[ChatStore] Send message failed, enqueuing offline message:', sendErr);
       // Queue durably in encrypted SQLite for automatic flush when connectivity resumes
       await enqueueOfflineMessage({
         clientMessageId,
@@ -650,8 +654,27 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
         clientTimestamp: queued.queuedAt,
       },
     };
-    const res = await api.post<{ message: EncryptedMessageRecord }>('/messages', payload);
-    const serverMsg = res.message;
+    let serverMsg: EncryptedMessageRecord;
+    const sock = getSocket();
+    if (sock?.connected) {
+      try {
+        const ack = await emitSocketWithAck<{ ok?: boolean; message?: EncryptedMessageRecord; error?: string }>(
+          'message:send',
+          payload,
+          5000,
+        );
+        if (!ack || !ack.ok || !ack.message) {
+          throw new Error(ack?.error || 'Socket retry failed to acknowledge message delivery');
+        }
+        serverMsg = ack.message;
+      } catch {
+        const res = await api.post<{ message: EncryptedMessageRecord }>('/messages', payload);
+        serverMsg = res.message;
+      }
+    } else {
+      const res = await api.post<{ message: EncryptedMessageRecord }>('/messages', payload);
+      serverMsg = res.message;
+    }
     await cacheDecryptedMessage(serverMsg.id, queued.content);
     await upsertCachedMessages(queued.conversationId, [
       { record: serverMsg, decrypted: queued.content },

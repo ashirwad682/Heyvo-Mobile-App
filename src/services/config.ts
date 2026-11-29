@@ -14,6 +14,11 @@ function isProductionBuild(): boolean {
 }
 
 function getDefaultBaseUrl(): string {
+  if (isProductionBuild()) {
+    const prodEnv = process.env.EXPO_PUBLIC_API_URL?.trim();
+    if (prodEnv && prodEnv.startsWith('https://')) return prodEnv.replace(/\/+$/, '');
+    return 'https://heyvo.onrender.com';
+  }
   if (Platform.OS === 'android') {
     const androidEnv = process.env.EXPO_PUBLIC_ANDROID_API_URL?.trim();
     if (androidEnv) return androidEnv.replace(/\/+$/, '');
@@ -73,6 +78,11 @@ export function getApiBaseUrl(): string {
 
 export function getSocketBaseUrl(): string {
   if (runtimeServerUrlOverride) return runtimeServerUrlOverride;
+  if (isProductionBuild()) {
+    const prodSock = process.env.EXPO_PUBLIC_SOCKET_URL?.trim();
+    if (prodSock && prodSock.startsWith('https://')) return prodSock.replace(/\/+$/, '');
+    return 'https://heyvo.onrender.com';
+  }
   if (Platform.OS === 'android') {
     const androidSock = process.env.EXPO_PUBLIC_ANDROID_SOCKET_URL?.trim();
     if (androidSock) return androidSock.replace(/\/+$/, '');

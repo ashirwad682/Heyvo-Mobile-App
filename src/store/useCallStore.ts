@@ -139,6 +139,8 @@ const DEFAULT_QUALITY: CallQualityMetrics = {
 let rtcController: HeyvoWebRtcController | null = null;
 let statsInterval: ReturnType<typeof setInterval> | null = null;
 let ringTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingCallAcceptedId: string | null = null;
+let pendingRemoteCandidates: Array<{ callId: string; candidate: Record<string, unknown> }> = [];
 let pendingRemoteOffer: {
   callId: string;
   sdp: { type: 'offer' | 'answer' | 'pranswer' | 'rollback'; sdp?: string };
@@ -187,6 +189,8 @@ function cleanupRtc(): void {
   stopRingAlert();
   setCallKeepAwake(false);
   pendingRemoteOffer = null;
+  pendingCallAcceptedId = null;
+  pendingRemoteCandidates = [];
   rtcController?.destroy();
   rtcController = null;
 }
@@ -444,6 +448,18 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
         },
       });
 
+      // If recipient already accepted while local media was initializing, create offer now!
+      if (pendingCallAcceptedId === callId) {
+        pendingCallAcceptedId = null;
+        void controller.createOffer();
+      }
+      // Flush any early candidates
+      const queuedCallerCandidates = pendingRemoteCandidates.filter((c) => c.callId === callId);
+      pendingRemoteCandidates = pendingRemoteCandidates.filter((c) => c.callId !== callId);
+      for (const q of queuedCallerCandidates) {
+        void controller.addIceCandidate(q.candidate);
+      }
+
       stopStatsPolling();
       statsInterval = setInterval(async () => {
         const metrics = await controller.getStatsSummary();
@@ -635,6 +651,13 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
 
       setNativeCallAudioRouteSpeaker(callId, defaultSpeaker);
 
+      // Flush any queued ICE candidates for this call
+      const queuedCalleeCandidates = pendingRemoteCandidates.filter((c) => c.callId === callId);
+      pendingRemoteCandidates = pendingRemoteCandidates.filter((c) => c.callId !== callId);
+      for (const q of queuedCalleeCandidates) {
+        void controller.addIceCandidate(q.candidate);
+      }
+
       if (pendingRemoteOffer && pendingRemoteOffer.callId === callId) {
         const buffered = pendingRemoteOffer;
         pendingRemoteOffer = null;
@@ -813,7 +836,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
 
   handleCallAcceptedEvent: async (payload) => {
     const active = get().activeCall;
-    if (!active || active.callId !== payload.callId || !rtcController) return;
+    if (!active || active.callId !== payload.callId) return;
     stopRingAlert();
 
     set({
@@ -822,6 +845,11 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
         status: 'connecting',
       },
     });
+
+    if (!rtcController || !rtcController.isReady()) {
+      pendingCallAcceptedId = payload.callId;
+      return;
+    }
 
     try {
       await rtcController.createOffer();
@@ -971,7 +999,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
 
   handleRemoteOffer: async ({ callId, sdp, mediaFingerprint }) => {
     const active = get().activeCall;
-    if (!active || active.callId !== callId || !rtcController) {
+    if (!active || active.callId !== callId || !rtcController || !rtcController.isReady()) {
       pendingRemoteOffer = { callId, sdp, mediaFingerprint };
       return;
     }
@@ -1024,6 +1052,12 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
             : s,
         );
       }
+      // Flush any queued candidates
+      const queuedCandidates = pendingRemoteCandidates.filter((c) => c.callId === callId);
+      pendingRemoteCandidates = pendingRemoteCandidates.filter((c) => c.callId !== callId);
+      for (const q of queuedCandidates) {
+        void rtcController.addIceCandidate(q.candidate);
+      }
     } catch {
       // Non-fatal
     }
@@ -1031,7 +1065,11 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
 
   handleRemoteIceCandidate: async ({ callId, candidate }) => {
     const active = get().activeCall;
-    if (!active || active.callId !== callId || !rtcController) return;
+    if (!active || active.callId !== callId) return;
+    if (!rtcController || !rtcController.isReady()) {
+      pendingRemoteCandidates.push({ callId, candidate });
+      return;
+    }
     await rtcController.addIceCandidate(candidate);
   },
 

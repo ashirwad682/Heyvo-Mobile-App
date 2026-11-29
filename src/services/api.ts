@@ -110,13 +110,16 @@ async function refreshTokensInternal(): Promise<boolean> {
       });
 
       if (!res.ok) {
-        await clearPersistedAuthTokens();
+        // Only clear tokens if the server explicitly rejected the credentials with 401/403 (revoked/invalid)
+        // If the server responded with 5xx or transient error, NEVER wipe persistent credentials
+        if (res.status === 401 || res.status === 403) {
+          await clearPersistedAuthTokens();
+        }
         return false;
       }
 
       const data = (await res.json()) as { accessToken?: string; refreshToken?: string };
       if (!data.accessToken || !data.refreshToken) {
-        await clearPersistedAuthTokens();
         return false;
       }
 

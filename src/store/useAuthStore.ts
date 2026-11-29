@@ -375,10 +375,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     disconnectSocket();
     await clearPersistedAuthTokens();
     await clearAllOfflineCache();
-    await clearAllKeystoreData();
+    // Preserve local device identity so logging back into the same device reuses its cryptographic keys
     set({
       user: null,
-      deviceId: null,
       isAuthenticated: false,
       pendingRecoveryKey: null,
       isOfflineSession: false,
@@ -389,10 +388,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     disconnectSocket();
     await clearPersistedAuthTokens();
     await clearAllOfflineCache();
-    await clearAllKeystoreData();
+    // Preserve local device identity so logging back into the same device reuses its cryptographic keys
     set({
       user: null,
-      deviceId: null,
       isAuthenticated: false,
       pendingRecoveryKey: null,
       isOfflineSession: false,

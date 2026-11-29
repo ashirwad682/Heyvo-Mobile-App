@@ -39,6 +39,13 @@ const SECTIONS = [
     icon: Palette,
   },
   {
+    slug: 'app-lock',
+    route: '/settings/app-lock',
+    title: 'App Lock & Biometrics',
+    desc: 'Mandatory device authentication, Face ID, Fingerprint & PIN',
+    icon: Lock,
+  },
+  {
     slug: 'privacy',
     route: '/settings/privacy',
     title: 'Privacy, Receipts & Blocked Users',

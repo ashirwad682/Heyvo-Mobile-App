@@ -1,0 +1,228 @@
+/**
+ * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
+ * Proprietary Software — HEYVO Mobile Application.
+ */
+import { create } from 'zustand';
+import type { AppStateStatus } from 'react-native';
+import {
+  authenticateNativeBiometric,
+  getAppLockConfig,
+  getBiometricCapabilities,
+  getLastUnlockTimestamp,
+  getRateLimitStatus,
+  saveAppLockConfig,
+  setAppLockPin,
+  shouldLockOnResume,
+  verifyAppLockPin,
+  type AppLockMethod,
+  type AppLockTimeoutPolicy,
+  type BiometricCapabilities,
+  type RateLimitStatus,
+} from '../services/appLockService';
+import { useCallStore } from './useCallStore';
+
+interface AppLockState {
+  isLocked: boolean;
+  isSetupComplete: boolean;
+  isInitializing: boolean;
+  method: AppLockMethod;
+  timeoutPolicy: AppLockTimeoutPolicy;
+  capabilities: BiometricCapabilities | null;
+  lastActiveTimestamp: number;
+  lastUnlockTimestamp: number;
+  isPrivacyCurtainVisible: boolean;
+  rateLimit: RateLimitStatus;
+
+  initializeLockState: () => Promise<void>;
+  promptUnlock: (options?: { forceNativePrompt?: boolean }) => Promise<boolean>;
+  verifyPin: (pin: string) => Promise<boolean>;
+  setupMethod: (method: AppLockMethod, pin?: string) => Promise<void>;
+  updateMethod: (method: AppLockMethod) => Promise<void>;
+  updateTimeoutPolicy: (policy: AppLockTimeoutPolicy) => Promise<void>;
+  lock: () => void;
+  unlock: () => void;
+  setPrivacyCurtain: (visible: boolean) => void;
+  handleAppStateChange: (nextState: AppStateStatus) => Promise<void>;
+}
+
+export const useAppLockStore = create<AppLockState>((set, get) => ({
+  isLocked: true,
+  isSetupComplete: false,
+  isInitializing: true,
+  method: 'biometric',
+  timeoutPolicy: 'immediate',
+  capabilities: null,
+  lastActiveTimestamp: Date.now(),
+  lastUnlockTimestamp: 0,
+  isPrivacyCurtainVisible: false,
+  rateLimit: {
+    isLockedOut: false,
+    remainingSeconds: 0,
+    failedAttempts: 0,
+  },
+
+  initializeLockState: async () => {
+    try {
+      const [capabilities, config, lastUnlock, rateLimit] = await Promise.all([
+        getBiometricCapabilities(),
+        getAppLockConfig(),
+        getLastUnlockTimestamp(),
+        getRateLimitStatus(),
+      ]);
+
+      let chosenMethod = config.method;
+      // If biometric was selected but device has no enrolled biometrics, fallback to device credential or PIN
+      if (chosenMethod === 'biometric' && !capabilities.isEnrolled) {
+        chosenMethod = capabilities.supportsDeviceCredentials ? 'device_credential' : 'pin';
+      }
+
+      set({
+        capabilities,
+        isSetupComplete: config.isConfigured,
+        method: chosenMethod,
+        timeoutPolicy: config.timeoutPolicy,
+        lastUnlockTimestamp: lastUnlock,
+        rateLimit,
+        isInitializing: false,
+        // If configured, start locked by default until authenticated
+        isLocked: config.isConfigured,
+      });
+    } catch {
+      set({ isInitializing: false, isLocked: false });
+    }
+  },
+
+  promptUnlock: async (options) => {
+    const { method, capabilities, rateLimit } = get();
+
+    if (rateLimit.isLockedOut) {
+      const freshRateLimit = await getRateLimitStatus();
+      set({ rateLimit: freshRateLimit });
+      if (freshRateLimit.isLockedOut) {
+        return false;
+      }
+    }
+
+    // For biometrics or native device credentials:
+    if (method === 'biometric' || method === 'device_credential' || options?.forceNativePrompt) {
+      const promptLabel =
+        capabilities?.biometricType === 'face'
+          ? 'Authenticate with Face ID'
+          : capabilities?.biometricType === 'fingerprint'
+            ? 'Authenticate with Fingerprint'
+            : 'Unlock HEYVO';
+
+      const res = await authenticateNativeBiometric({
+        promptMessage: promptLabel,
+        fallbackLabel: 'Use App PIN',
+        disableDeviceFallback: method === 'biometric',
+      });
+
+      if (res.success) {
+        get().unlock();
+        return true;
+      }
+    }
+
+    const updatedLimit = await getRateLimitStatus();
+    set({ rateLimit: updatedLimit });
+    return false;
+  },
+
+  verifyPin: async (pin: string) => {
+    try {
+      const valid = await verifyAppLockPin(pin);
+      if (valid) {
+        get().unlock();
+        return true;
+      }
+      const updatedLimit = await getRateLimitStatus();
+      set({ rateLimit: updatedLimit });
+      return false;
+    } catch (err) {
+      const updatedLimit = await getRateLimitStatus();
+      set({ rateLimit: updatedLimit });
+      throw err;
+    }
+  },
+
+  setupMethod: async (method, pin) => {
+    if (method === 'pin') {
+      if (!pin) throw new Error('PIN is required.');
+      await setAppLockPin(pin);
+    }
+    await saveAppLockConfig({ method });
+    const caps = await getBiometricCapabilities();
+    set({
+      method,
+      capabilities: caps,
+      isSetupComplete: true,
+      isLocked: false,
+      lastUnlockTimestamp: Date.now(),
+    });
+  },
+
+  updateMethod: async (method) => {
+    await saveAppLockConfig({ method });
+    set({ method });
+  },
+
+  updateTimeoutPolicy: async (timeoutPolicy) => {
+    await saveAppLockConfig({ timeoutPolicy });
+    set({ timeoutPolicy });
+  },
+
+  lock: () => {
+    set({ isLocked: true });
+  },
+
+  unlock: () => {
+    set({
+      isLocked: false,
+      lastUnlockTimestamp: Date.now(),
+      rateLimit: { isLockedOut: false, remainingSeconds: 0, failedAttempts: 0 },
+    });
+  },
+
+  setPrivacyCurtain: (visible) => {
+    set({ isPrivacyCurtainVisible: visible });
+  },
+
+  handleAppStateChange: async (nextState) => {
+    const { isSetupComplete, timeoutPolicy, lastActiveTimestamp } = get();
+    const isCallActive = Boolean(useCallStore.getState().activeCall);
+
+    if (nextState === 'background' || nextState === 'inactive') {
+      // Show privacy screen in application switcher
+      set({ isPrivacyCurtainVisible: true, lastActiveTimestamp: Date.now() });
+
+      // If policy is immediate, lock right away (preserving active calls)
+      if (isSetupComplete && timeoutPolicy === 'immediate' && !isCallActive) {
+        set({ isLocked: true });
+      }
+    } else if (nextState === 'active') {
+      // Remove privacy curtain
+      set({ isPrivacyCurtainVisible: false });
+
+      if (isSetupComplete) {
+        const mustLock = shouldLockOnResume({
+          lastActiveTimestamp,
+          policy: timeoutPolicy,
+          isCallActive,
+        });
+
+        if (mustLock) {
+          set({ isLocked: true });
+          // Automatically prompt for biometrics on resume
+          const { method, capabilities } = get();
+          if (
+            (method === 'biometric' && capabilities?.isEnrolled) ||
+            method === 'device_credential'
+          ) {
+            void get().promptUnlock();
+          }
+        }
+      }
+    }
+  },
+}));

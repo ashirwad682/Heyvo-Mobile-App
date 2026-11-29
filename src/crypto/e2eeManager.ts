@@ -276,9 +276,9 @@ export async function encryptMessageForConversation(params: {
   const envelopes: EncryptedDeviceEnvelope[] = [];
   const identityAlerts: IdentityChangeAlert[] = [];
 
-  for (const target of targets) {
-    try {
-      await withSessionLock(`ratchet:${target.userId}:${target.deviceId}`, async () => {
+  const results = await Promise.allSettled(
+    targets.map(async (target) => {
+      return withSessionLock(`ratchet:${target.userId}:${target.deviceId}`, async () => {
         const { session, identityChanged } = await getOrEstablishRatchetSession(
           local,
           params.myUserId,
@@ -286,7 +286,6 @@ export async function encryptMessageForConversation(params: {
           target.deviceId,
           target.identityKeyPublic,
         );
-        if (identityChanged) identityAlerts.push(identityChanged);
 
         const { envelope, nextSession } = await ratchetEncryptMessage({
           local,
@@ -295,16 +294,19 @@ export async function encryptMessageForConversation(params: {
         });
 
         await putEncryptedSecret(`${SESSION_PREFIX}${target.userId}:${target.deviceId}`, nextSession);
-        envelopes.push(envelope);
+        return { envelope, identityChanged };
       });
-    } catch (targetErr) {
-      console.warn(
-        `[E2EE] Skipped envelope generation for target ${target.userId}:${target.deviceId}:`,
-        targetErr instanceof Error ? targetErr.message : targetErr,
-      );
-      if (target.userId === params.peerUserId && peerKeysRes.devices.length === 1) {
-        throw targetErr;
+    }),
+  );
+
+  for (const res of results) {
+    if (res.status === 'fulfilled') {
+      envelopes.push(res.value.envelope);
+      if (res.value.identityChanged) {
+        identityAlerts.push(res.value.identityChanged);
       }
+    } else {
+      console.warn('[E2EE] Skipped envelope generation for target device:', res.reason);
     }
   }
 
