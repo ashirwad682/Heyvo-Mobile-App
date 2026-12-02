@@ -23,9 +23,14 @@ let inMemoryAccessToken: string | null = null;
 let inMemoryRefreshToken: string | null = null;
 let refreshPromise: Promise<boolean> | null = null;
 let onUnauthorizedCallback: ((reason: string) => void) | null = null;
+let onTokensRefreshedCallback: ((accessToken: string) => void) | null = null;
 
 export function setApiUnauthorizedHandler(cb: ((reason: string) => void) | null): void {
   onUnauthorizedCallback = cb;
+}
+
+export function setOnTokensRefreshedHandler(cb: ((accessToken: string) => void) | null): void {
+  onTokensRefreshedCallback = cb;
 }
 
 export async function hydrateAuthTokens(): Promise<{
@@ -148,6 +153,7 @@ async function refreshTokensInternal(): Promise<boolean> {
       }
 
       await persistAuthTokens(data.accessToken, data.refreshToken);
+      onTokensRefreshedCallback?.(data.accessToken);
       return true;
     } catch {
       return false;

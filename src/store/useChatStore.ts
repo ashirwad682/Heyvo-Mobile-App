@@ -72,6 +72,7 @@ interface ChatStoreState {
   dismissIdentityAlerts: () => void;
   hydrateOfflineCache: () => Promise<void>;
   loadConversations: () => Promise<void>;
+  fetchConversationById: (conversationId: string) => Promise<ConversationSummary | null>;
   openOrCreateConversation: (peerUserId: string) => Promise<ConversationSummary>;
   openConversationMessages: (conversationId: string) => Promise<void>;
   loadOlderMessages: (conversationId: string) => Promise<void>;
@@ -111,15 +112,16 @@ interface ChatStoreState {
 
   // Socket handlers
   handleConversationCreated: (conv: ConversationSummary) => void;
+  handleConversationActivity: (conversationId: string, messageId?: string) => Promise<void>;
   handleMessageReceived: (record: EncryptedMessageRecord) => Promise<void>;
   handleMessageDelivered: (payload: {
     messageId: string;
-    conversationId: string;
+    conversationId?: string;
     deliveredAt?: string;
   }) => void;
   handleMessageRead: (payload: {
     messageId: string;
-    conversationId: string;
+    conversationId?: string;
     deliveredAt?: string;
     seenAt?: string | null;
     timestamp?: string;
@@ -191,6 +193,36 @@ function summarizePreview(content: DecryptedMessageContent | null, record: Encry
 
 let isFlushingOutbox = false;
 
+const pendingReceiptsByMsgId = new Map<
+  string,
+  { deliveryStatus: 'delivered' | 'read'; deliveredAt?: string; readAt?: string }
+>();
+
+function isLocalOptimisticId(id: string | undefined): boolean {
+  return Boolean(id && id.startsWith('local-'));
+}
+
+function sortMessageItems(items: ChatMessageItem[]): ChatMessageItem[] {
+  return [...items].sort((a, b) => {
+    const aLocal = isLocalOptimisticId(a.record.id);
+    const bLocal = isLocalOptimisticId(b.record.id);
+    if (aLocal !== bLocal) return aLocal ? 1 : -1;
+    if (!aLocal && a.record.sequenceNumber !== b.record.sequenceNumber) {
+      return a.record.sequenceNumber - b.record.sequenceNumber;
+    }
+    const aTs = new Date(a.record.sentAt || a.record.createdAt).getTime();
+    const bTs = new Date(b.record.sentAt || b.record.createdAt).getTime();
+    return aTs - bTs;
+  });
+}
+
+function statusRank(status: string | undefined): number {
+  if (status === 'read' || status === 'seen') return 3;
+  if (status === 'delivered') return 2;
+  if (status === 'sent') return 1;
+  return 0;
+}
+
 export const useChatStore = create<ChatStoreState>((set, get) => ({
   conversations: [],
   conversationPreviews: {},
@@ -209,6 +241,16 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
   setFilterTab: (tab) => set({ filterTab: tab }),
 
   setActiveConversation: (conversationId) => {
+    const prevConvId = get().activeConversationId;
+    const sock = getSocket();
+    if (sock?.connected) {
+      if (prevConvId && prevConvId !== conversationId) {
+        sock.emit('conversation:leave', { conversationId: prevConvId });
+      }
+      if (conversationId && conversationId !== prevConvId) {
+        sock.emit('conversation:join', { conversationId });
+      }
+    }
     set({ activeConversationId: conversationId });
     setActiveConversationForPushSuppression(conversationId);
   },
@@ -280,15 +322,73 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       participantUserId: peerUserId,
     });
     const conv = res.conversation;
+    const myUserId = useAuthStore.getState().user?.id;
+    let preview: string | undefined;
+    if (conv.lastMessage) {
+      const dec = await decryptIncomingMessage(conv.lastMessage, myUserId);
+      preview = summarizePreview(dec.content, conv.lastMessage);
+    }
     set((s) => {
       const exists = s.conversations.some((c) => c.id === conv.id);
       return {
         conversations: exists
           ? s.conversations.map((c) => (c.id === conv.id ? conv : c))
           : [conv, ...s.conversations],
+        ...(preview
+          ? {
+              conversationPreviews: {
+                ...s.conversationPreviews,
+                [conv.id]: preview,
+              },
+            }
+          : {}),
       };
     });
     return conv;
+  },
+
+  fetchConversationById: async (conversationId) => {
+    try {
+      const res = await api.get<{ conversation: ConversationSummary }>(
+        `/conversations/${conversationId}`,
+      );
+      const conv = res.conversation;
+      const myUserId = useAuthStore.getState().user?.id;
+      let preview = 'No messages yet';
+      let alert: IdentityChangeAlert | null = null;
+      if (conv.lastMessage) {
+        const dec = await decryptIncomingMessage(conv.lastMessage, myUserId);
+        if (dec.identityChanged) alert = dec.identityChanged;
+        preview = summarizePreview(dec.content, conv.lastMessage);
+      }
+
+      set((s) => {
+        const exists = s.conversations.some((c) => c.id === conv.id);
+        const nextConvs = (
+          exists
+            ? s.conversations.map((c) => (c.id === conv.id ? conv : c))
+            : [conv, ...s.conversations]
+        ).sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+        return {
+          conversations: nextConvs,
+          conversationPreviews: {
+            ...s.conversationPreviews,
+            [conv.id]: preview,
+          },
+          presenceByUser: {
+            ...s.presenceByUser,
+            [conv.peer.id]: {
+              isOnline: Boolean(conv.peer.isOnline),
+              lastSeenAt: conv.peer.lastSeenAt ?? null,
+            },
+          },
+          ...(alert ? { identityAlerts: [...s.identityAlerts, alert] } : {}),
+        };
+      });
+      return conv;
+    } catch {
+      return null;
+    }
   },
 
   openConversationMessages: async (conversationId) => {
@@ -305,7 +405,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
         conversationId: q.conversationId,
         senderId: myUserId,
         senderDeviceId: myDeviceId,
-        sequenceNumber: 999999,
+        sequenceNumber: Number.MAX_SAFE_INTEGER - 100000 + new Date(q.queuedAt).getTime() % 100000,
         clientMessageId: q.clientMessageId,
         encryptionVersion: 'aevra-x3dh-dr-v1',
         messageType: q.mediaIds && q.mediaIds.length > 0 ? 'media' : 'text',
@@ -323,19 +423,19 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
         expirationStatus: 'none',
         mediaIds: q.mediaIds,
         deletedAt: null,
-        deliveryStatus: (q.status === 'failed' ? 'sending' : (q.status as any)) as DeliveryStatus,
+        deliveryStatus: q.status as DeliveryStatus,
         deliveredAt: null,
         readAt: null,
       },
       decrypted: q.content,
     }));
 
-    const initialMerged = [...cached];
-    for (const p of pendingItems) {
-      if (!initialMerged.some((m) => m.record.clientMessageId === p.record.clientMessageId)) {
-        initialMerged.push(p);
-      }
-    }
+    const initialMerged = sortMessageItems([
+      ...cached,
+      ...pendingItems.filter(
+        (p) => !cached.some((m) => m.record.clientMessageId === p.record.clientMessageId),
+      ),
+    ]);
 
     if (initialMerged.length > 0 && !(get().messagesByConversation[conversationId]?.length)) {
       set((s) => ({
@@ -361,6 +461,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
         await purgeExpiredCachedMessages(res.expiredMessageIds);
         await deleteCachedMessagesByIds(res.expiredMessageIds);
       }
+      const expiredSet = new Set(res.expiredMessageIds ?? []);
 
       const existing = get().messagesByConversation[conversationId] ?? [];
       const existingMap = new Map<string, ChatMessageItem>();
@@ -373,36 +474,78 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       const newAlerts: IdentityChangeAlert[] = [];
 
       for (const msg of res.messages) {
-        const cachedItem = existingMap.get(msg.id) || (msg.clientMessageId ? existingMap.get(msg.clientMessageId) : undefined);
-        if (cachedItem?.decrypted && !msg.editedAt) {
+        if (expiredSet.has(msg.id)) continue;
+        const earlyReceipt = pendingReceiptsByMsgId.get(msg.id);
+        let finalMsg = msg;
+        if (earlyReceipt && statusRank(earlyReceipt.deliveryStatus) > statusRank(msg.deliveryStatus)) {
+          finalMsg = {
+            ...msg,
+            deliveryStatus: earlyReceipt.deliveryStatus,
+            deliveredAt: msg.deliveredAt ?? earlyReceipt.deliveredAt ?? null,
+            readAt: msg.readAt ?? earlyReceipt.readAt ?? null,
+          };
+        }
+
+        const cachedItem =
+          existingMap.get(finalMsg.id) ||
+          (finalMsg.clientMessageId ? existingMap.get(finalMsg.clientMessageId) : undefined);
+        if (cachedItem?.decrypted && !finalMsg.editedAt) {
           items.push({
-            record: msg,
+            record: finalMsg,
             decrypted: cachedItem.decrypted,
             decryptError: undefined,
           });
           continue;
         }
 
-        const dec = await decryptIncomingMessage(msg, myUserId);
+        const dec = await decryptIncomingMessage(finalMsg, myUserId);
         if (dec.identityChanged) newAlerts.push(dec.identityChanged);
         items.push({
-          record: msg,
+          record: finalMsg,
           decrypted: dec.content ?? cachedItem?.decrypted ?? null,
           decryptError: dec.content ? undefined : (cachedItem?.decrypted ? undefined : dec.error),
         });
       }
 
+      // Preserve older already-loaded server messages if there is no sequence gap
+      const minFetchedSeq = items.length > 0 ? Math.min(...items.map((i) => i.record.sequenceNumber)) : 0;
+      const existingServerMsgs = existing.filter(
+        (m) =>
+          !isLocalOptimisticId(m.record.id) &&
+          !expiredSet.has(m.record.id) &&
+          m.record.expirationStatus !== 'expired',
+      );
+      const maxExistingServerSeq =
+        existingServerMsgs.length > 0
+          ? Math.max(...existingServerMsgs.map((m) => m.record.sequenceNumber))
+          : 0;
+      const olderPreserved =
+        items.length > 0 && maxExistingServerSeq >= minFetchedSeq - 1
+          ? existingServerMsgs.filter(
+              (m) =>
+                m.record.sequenceNumber < minFetchedSeq &&
+                !items.some((srv) => srv.record.id === m.record.id),
+            )
+          : [];
+
       // Preserve any locally queued unsent items not yet confirmed by server
       const unsent = existing.filter(
         (item) =>
-          (((item.record.deliveryStatus as string) === 'pending' ||
+          isLocalOptimisticId(item.record.id) &&
+          ((item.record.deliveryStatus as string) === 'pending' ||
             (item.record.deliveryStatus as string) === 'sending' ||
-            (item.record.deliveryStatus as string) === 'failed')) &&
+            (item.record.deliveryStatus as string) === 'failed') &&
           !items.some((srv) => srv.record.clientMessageId === item.record.clientMessageId),
       );
-
-      const merged = [...items, ...unsent];
-      await upsertCachedMessages(conversationId, items);
+      // Include pendingItems from SQLite outbox that weren't in memory yet
+      for (const p of pendingItems) {
+        if (
+          !items.some((srv) => srv.record.clientMessageId === p.record.clientMessageId) &&
+          !unsent.some((u) => u.record.clientMessageId === p.record.clientMessageId)
+        ) {
+          unsent.push(p);
+        }
+      }
 
       // Mark unread incoming messages as read/viewed cleanly
       const unreadIncoming = items.filter(
@@ -422,7 +565,9 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       );
 
       const sock = getSocket();
+      const markedReadIds = new Set<string>();
       for (const unread of unreadIncoming) {
+        markedReadIds.add(unread.record.id);
         if (sock?.connected) {
           sock.emit('message:read', { messageId: unread.record.id });
         } else {
@@ -439,6 +584,24 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
         }
       }
 
+      const nowIso = new Date().toISOString();
+      const updatedItems = items.map((m) =>
+        markedReadIds.has(m.record.id)
+          ? {
+              ...m,
+              record: {
+                ...m.record,
+                deliveryStatus: 'read' as DeliveryStatus,
+                readAt: m.record.readAt ?? nowIso,
+              },
+            }
+          : m,
+      );
+
+      const merged = sortMessageItems([...olderPreserved, ...updatedItems, ...unsent]);
+      await upsertCachedMessages(conversationId, updatedItems);
+
+      const lastServerItem = updatedItems[updatedItems.length - 1] ?? null;
       const lastItem = merged[merged.length - 1] ?? null;
       set((s) => ({
         messagesByConversation: {
@@ -451,14 +614,22 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
         },
         hasMoreByConversation: {
           ...s.hasMoreByConversation,
-          [conversationId]: res.messages.length >= 50,
+          [conversationId]: olderPreserved.length > 0
+            ? s.hasMoreByConversation[conversationId] ?? true
+            : res.messages.length >= 50,
         },
         loadingMessagesByConversation: {
           ...s.loadingMessagesByConversation,
           [conversationId]: false,
         },
         conversations: s.conversations.map((c) =>
-          c.id === conversationId ? { ...c, unreadCount: 0 } : c,
+          c.id === conversationId
+            ? {
+                ...c,
+                unreadCount: 0,
+                ...(lastServerItem ? { lastMessage: lastServerItem.record } : {}),
+              }
+            : c,
         ),
         conversationPreviews: lastItem
           ? {
@@ -535,7 +706,10 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       set((s) => ({
         messagesByConversation: {
           ...s.messagesByConversation,
-          [conversationId]: [...dedupedOlder, ...(s.messagesByConversation[conversationId] ?? [])],
+          [conversationId]: sortMessageItems([
+            ...dedupedOlder,
+            ...(s.messagesByConversation[conversationId] ?? []),
+          ]),
         },
         hasMoreByConversation: {
           ...s.hasMoreByConversation,
@@ -605,7 +779,11 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
     try {
       serverMsg = await trySend(payload);
     } catch (err: unknown) {
-      if (err instanceof ApiError && (err.code === 'DEVICE_KEYS_STALE' || err.code === 'DEVICE_NOT_ACTIVE')) {
+      const staleErr =
+        (err instanceof ApiError &&
+          (err.code === 'DEVICE_KEYS_STALE' || err.code === 'DEVICE_NOT_ACTIVE')) ||
+        (err instanceof Error && err.message.includes('keys have changed'));
+      if (staleErr) {
         // Re-encrypt once if recipient active devices changed
         const fresh = await encryptMessageForConversation({
           myUserId: user.id,
@@ -619,6 +797,19 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       }
     }
 
+    const earlyReceipt = pendingReceiptsByMsgId.get(serverMsg.id);
+    if (earlyReceipt) {
+      pendingReceiptsByMsgId.delete(serverMsg.id);
+      if (statusRank(earlyReceipt.deliveryStatus) > statusRank(serverMsg.deliveryStatus)) {
+        serverMsg = {
+          ...serverMsg,
+          deliveryStatus: earlyReceipt.deliveryStatus,
+          deliveredAt: serverMsg.deliveredAt ?? earlyReceipt.deliveredAt ?? null,
+          readAt: serverMsg.readAt ?? earlyReceipt.readAt ?? null,
+        };
+      }
+    }
+
     await cacheDecryptedMessage(serverMsg.id, queued.content);
     const savedItem: ChatMessageItem = { record: serverMsg, decrypted: queued.content };
     await upsertCachedMessages(queued.conversationId, [savedItem]);
@@ -626,26 +817,39 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
     await removeOfflineQueuedMessage(queued.clientMessageId);
     const remaining = await loadOfflineQueue();
 
-    set((s) => ({
-      offlineQueueCount: remaining.length,
-      messagesByConversation: {
-        ...s.messagesByConversation,
-        [queued.conversationId]: (s.messagesByConversation[queued.conversationId] ?? []).map((item) =>
-          item.record.clientMessageId === queued.clientMessageId ? savedItem : item,
-        ),
-      },
-      conversations: s.conversations
-        .map((c) =>
-          c.id === queued.conversationId
-            ? { ...c, lastMessage: serverMsg, updatedAt: serverMsg.sentAt }
-            : c,
-        )
-        .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()),
-      conversationPreviews: {
-        ...s.conversationPreviews,
-        [queued.conversationId]: summarizePreview(queued.content, serverMsg),
-      },
-    }));
+    set((s) => {
+      const currentList = s.messagesByConversation[queued.conversationId] ?? [];
+      const hasMatch = currentList.some(
+        (item) => item.record.clientMessageId === queued.clientMessageId || item.record.id === serverMsg.id,
+      );
+      const nextList = sortMessageItems(
+        hasMatch
+          ? currentList.map((item) =>
+              item.record.clientMessageId === queued.clientMessageId || item.record.id === serverMsg.id
+                ? savedItem
+                : item,
+            )
+          : [...currentList, savedItem],
+      );
+      return {
+        offlineQueueCount: remaining.length,
+        messagesByConversation: {
+          ...s.messagesByConversation,
+          [queued.conversationId]: nextList,
+        },
+        conversations: s.conversations
+          .map((c) =>
+            c.id === queued.conversationId
+              ? { ...c, lastMessage: serverMsg, updatedAt: serverMsg.sentAt }
+              : c,
+          )
+          .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()),
+        conversationPreviews: {
+          ...s.conversationPreviews,
+          [queued.conversationId]: summarizePreview(queued.content, serverMsg),
+        },
+      };
+    });
 
     return serverMsg;
   },
@@ -668,10 +872,10 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
     };
 
     const existingList = get().messagesByConversation[conversationId] ?? [];
-    const nextSeq =
-      existingList.length > 0
-        ? existingList[existingList.length - 1].record.sequenceNumber + 1
-        : 1;
+    const maxServerSeq = existingList
+      .filter((m) => !isLocalOptimisticId(m.record.id))
+      .reduce((max, m) => Math.max(max, m.record.sequenceNumber), 0);
+    const nextSeq = Math.max(maxServerSeq + 1000, Number.MAX_SAFE_INTEGER - 100000 + (Date.now() % 100000));
 
     const optimisticRecord: EncryptedMessageRecord = {
       id: `local-${clientMessageId}`,
@@ -881,7 +1085,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
           ...s.messagesByConversation,
           [queued.conversationId]: (s.messagesByConversation[queued.conversationId] ?? []).map((m) =>
             m.record.clientMessageId === clientMessageId
-              ? { ...m, record: { ...m.record, deliveryStatus: (newStatus === 'failed' ? 'sending' : (newStatus as any)) as DeliveryStatus } }
+              ? { ...m, record: { ...m.record, deliveryStatus: newStatus as DeliveryStatus } }
               : m,
           ),
         },
@@ -1162,6 +1366,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
   },
 
   resetStore: () => {
+    pendingReceiptsByMsgId.clear();
     setActiveConversationForPushSuppression(null);
     set({
       conversations: [],
@@ -1179,17 +1384,45 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
   },
 
   handleConversationCreated: (conv) => {
+    const sock = getSocket();
+    if (sock?.connected) {
+      sock.emit('conversation:join', { conversationId: conv.id });
+    }
     set((s) => {
       const exists = s.conversations.some((c) => c.id === conv.id);
       if (exists) return s;
       return {
-        conversations: [conv, ...s.conversations],
+        conversations: [conv, ...s.conversations].sort(
+          (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
+        ),
         conversationPreviews: {
           ...s.conversationPreviews,
-          [conv.id]: 'No messages yet',
+          [conv.id]: s.conversationPreviews[conv.id] ?? 'No messages yet',
         },
       };
     });
+    if (conv.lastMessage) {
+      void decryptIncomingMessage(conv.lastMessage, useAuthStore.getState().user?.id).then((dec) => {
+        set((s) => ({
+          conversationPreviews: {
+            ...s.conversationPreviews,
+            [conv.id]: summarizePreview(dec.content, conv.lastMessage),
+          },
+        }));
+      });
+    }
+  },
+
+  handleConversationActivity: async (conversationId, messageId) => {
+    const list = get().messagesByConversation[conversationId] ?? [];
+    if (messageId && list.some((m) => m.record.id === messageId)) {
+      return;
+    }
+    if (get().activeConversationId === conversationId) {
+      await get().openConversationMessages(conversationId);
+    } else {
+      await get().loadConversations();
+    }
   },
 
   handleMessageReceived: async (record) => {
@@ -1209,14 +1442,6 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       finalError = finalDecrypted ? undefined : dec.error;
       identityAlert = dec.identityChanged ?? null;
     }
-
-    const item: ChatMessageItem = {
-      record,
-      decrypted: finalDecrypted,
-      decryptError: finalError,
-    };
-
-    await upsertCachedMessages(record.conversationId, [item]);
 
     const isActive = get().activeConversationId === record.conversationId;
     const isFromPeer = Boolean(myUserId && record.senderId !== myUserId);
@@ -1244,35 +1469,56 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       }
     }
 
+    const effectiveRecord: EncryptedMessageRecord =
+      isFromPeer && isActive && statusRank(record.deliveryStatus) < statusRank('read')
+        ? {
+            ...record,
+            deliveryStatus: 'read',
+            deliveredAt: record.deliveredAt ?? new Date().toISOString(),
+            readAt: record.readAt ?? new Date().toISOString(),
+          }
+        : record;
+
+    const item: ChatMessageItem = {
+      record: effectiveRecord,
+      decrypted: finalDecrypted,
+      decryptError: finalError,
+    };
+
+    await upsertCachedMessages(record.conversationId, [item]);
+
+    const hasConv = get().conversations.some((c) => c.id === record.conversationId);
+    if (!hasConv) {
+      void get().fetchConversationById(record.conversationId);
+    }
+
     set((s) => {
-      const currentList = s.messagesByConversation[record.conversationId] ?? [];
-      const existsIdx = currentList.findIndex(
+      const list = s.messagesByConversation[record.conversationId] ?? [];
+      const existsIdx = list.findIndex(
         (m) => m.record.id === record.id || m.record.clientMessageId === record.clientMessageId,
       );
-      const nextList =
+      const nextList = sortMessageItems(
         existsIdx >= 0
-          ? currentList.map((m, idx) => (idx === existsIdx ? item : m))
-          : [...currentList, item];
+          ? list.map((m, idx) => (idx === existsIdx ? item : m))
+          : [...list, item],
+      );
 
-      const hasConv = s.conversations.some((c) => c.id === record.conversationId);
-      const nextConvs = hasConv
-        ? s.conversations
-            .map((c) =>
-              c.id === record.conversationId
-                ? {
-                    ...c,
-                    lastMessage: record,
-                    updatedAt: record.sentAt,
-                    unreadCount: isFromPeer && !isActive ? c.unreadCount + 1 : isActive ? 0 : c.unreadCount,
-                  }
-                : c,
-            )
-            .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
-        : s.conversations;
-
-      if (!hasConv) {
-        void get().loadConversations();
-      }
+      const nextConvs = s.conversations
+        .map((c) => {
+          if (c.id !== record.conversationId) return c;
+          const isAlreadyCounted = existsIdx >= 0;
+          return {
+            ...c,
+            lastMessage: effectiveRecord,
+            updatedAt: effectiveRecord.sentAt,
+            unreadCount: isFromPeer && !isActive && !isAlreadyCounted
+              ? c.unreadCount + 1
+              : isActive
+                ? 0
+                : c.unreadCount,
+          };
+        })
+        .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
 
       return {
         messagesByConversation: {
@@ -1282,7 +1528,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
         conversations: nextConvs,
         conversationPreviews: {
           ...s.conversationPreviews,
-          [record.conversationId]: summarizePreview(finalDecrypted, record),
+          [record.conversationId]: summarizePreview(finalDecrypted, effectiveRecord),
         },
         ...(identityAlert
           ? { identityAlerts: [...s.identityAlerts, identityAlert] }
@@ -1292,33 +1538,109 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
   },
 
   handleMessageDelivered: ({ messageId, conversationId, deliveredAt }) => {
-    set((s) => ({
-      messagesByConversation: {
-        ...s.messagesByConversation,
-        [conversationId]: (s.messagesByConversation[conversationId] ?? []).map((item) => {
-          if (item.record.id !== messageId) return item;
-          const status = item.record.deliveryStatus === 'read' ? 'read' : 'delivered';
-          return {
-            ...item,
-            record: {
-              ...item.record,
-              deliveryStatus: status,
-              deliveredAt: item.record.deliveredAt ?? deliveredAt ?? new Date().toISOString(),
-            },
-          };
-        }),
-      },
-    }));
+    const deliveredIso = deliveredAt ?? new Date().toISOString();
+    const existingPending = pendingReceiptsByMsgId.get(messageId);
+    if (!existingPending || statusRank(existingPending.deliveryStatus) < statusRank('delivered')) {
+      pendingReceiptsByMsgId.set(messageId, {
+        deliveryStatus: 'delivered',
+        deliveredAt: deliveredIso,
+      });
+    }
+
+    let resolvedConvId = conversationId;
+    if (!resolvedConvId) {
+      for (const [cid, list] of Object.entries(get().messagesByConversation)) {
+        if (list.some((item) => item.record.id === messageId)) {
+          resolvedConvId = cid;
+          break;
+        }
+      }
+    }
+
+    let updatedItemToCache: ChatMessageItem | null = null;
+    set((s) => {
+      const targetConvId =
+        resolvedConvId ||
+        s.conversations.find((c) => c.lastMessage?.id === messageId)?.id;
+
+      const nextMessagesByConv = targetConvId
+        ? {
+            ...s.messagesByConversation,
+            [targetConvId]: (s.messagesByConversation[targetConvId] ?? []).map((item) => {
+              if (item.record.id !== messageId) return item;
+              const status = statusRank(item.record.deliveryStatus) >= statusRank('read')
+                ? item.record.deliveryStatus
+                : 'delivered';
+              const nextItem: ChatMessageItem = {
+                ...item,
+                record: {
+                  ...item.record,
+                  deliveryStatus: status,
+                  deliveredAt: item.record.deliveredAt ?? deliveredIso,
+                },
+              };
+              updatedItemToCache = nextItem;
+              return nextItem;
+            }),
+          }
+        : s.messagesByConversation;
+
+      const nextConvs = s.conversations.map((c) => {
+        if (c.lastMessage?.id !== messageId) return c;
+        const status = statusRank(c.lastMessage.deliveryStatus) >= statusRank('read')
+          ? c.lastMessage.deliveryStatus
+          : 'delivered';
+        return {
+          ...c,
+          lastMessage: {
+            ...c.lastMessage,
+            deliveryStatus: status,
+            deliveredAt: c.lastMessage.deliveredAt ?? deliveredIso,
+          },
+        };
+      });
+
+      return {
+        messagesByConversation: nextMessagesByConv,
+        conversations: nextConvs,
+      };
+    });
+
+    if (updatedItemToCache && resolvedConvId) {
+      void upsertCachedMessages(resolvedConvId, [updatedItemToCache]);
+    }
   },
 
   handleMessageRead: ({ messageId, conversationId, deliveredAt, seenAt, timestamp }) => {
     const readIso = seenAt || timestamp || new Date().toISOString();
-    set((s) => ({
-      messagesByConversation: {
-        ...s.messagesByConversation,
-        [conversationId]: (s.messagesByConversation[conversationId] ?? []).map((item) =>
-          item.record.id === messageId
-            ? {
+    pendingReceiptsByMsgId.set(messageId, {
+      deliveryStatus: 'read',
+      deliveredAt: deliveredAt ?? readIso,
+      readAt: readIso,
+    });
+
+    let resolvedConvId = conversationId;
+    if (!resolvedConvId) {
+      for (const [cid, list] of Object.entries(get().messagesByConversation)) {
+        if (list.some((item) => item.record.id === messageId)) {
+          resolvedConvId = cid;
+          break;
+        }
+      }
+    }
+
+    let updatedItemToCache: ChatMessageItem | null = null;
+    set((s) => {
+      const targetConvId =
+        resolvedConvId ||
+        s.conversations.find((c) => c.lastMessage?.id === messageId)?.id;
+
+      const nextMessagesByConv = targetConvId
+        ? {
+            ...s.messagesByConversation,
+            [targetConvId]: (s.messagesByConversation[targetConvId] ?? []).map((item) => {
+              if (item.record.id !== messageId) return item;
+              const nextItem: ChatMessageItem = {
                 ...item,
                 record: {
                   ...item.record,
@@ -1327,11 +1649,36 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
                   readAt: item.record.readAt ?? readIso,
                   seenAt: item.record.seenAt ?? readIso,
                 },
-              }
-            : item,
-        ),
-      },
-    }));
+              };
+              updatedItemToCache = nextItem;
+              return nextItem;
+            }),
+          }
+        : s.messagesByConversation;
+
+      const nextConvs = s.conversations.map((c) => {
+        if (c.lastMessage?.id !== messageId) return c;
+        return {
+          ...c,
+          lastMessage: {
+            ...c.lastMessage,
+            deliveryStatus: 'read' as const,
+            deliveredAt: c.lastMessage.deliveredAt ?? deliveredAt ?? readIso,
+            readAt: c.lastMessage.readAt ?? readIso,
+            seenAt: c.lastMessage.seenAt ?? readIso,
+          },
+        };
+      });
+
+      return {
+        messagesByConversation: nextMessagesByConv,
+        conversations: nextConvs,
+      };
+    });
+
+    if (updatedItemToCache && resolvedConvId) {
+      void upsertCachedMessages(resolvedConvId, [updatedItemToCache]);
+    }
   },
 
   handleMessageEdited: async (payload) => {

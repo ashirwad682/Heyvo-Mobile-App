@@ -127,6 +127,7 @@ export const ChatThreadView: React.FC<{
   const loadingMsgs = useChatStore((s) => s.loadingMessagesByConversation[conversationId]);
 
   const openConversationMessages = useChatStore((s) => s.openConversationMessages);
+  const fetchConversationById = useChatStore((s) => s.fetchConversationById);
   const loadOlderMessages = useChatStore((s) => s.loadOlderMessages);
   const sendMessage = useChatStore((s) => s.sendMessage);
   const editMessage = useChatStore((s) => s.editMessage);
@@ -216,8 +217,30 @@ export const ChatThreadView: React.FC<{
     searchOpen,
   ]);
 
+  const [loadingConvFallback, setLoadingConvFallback] = useState(false);
+  const [convLoadFailed, setConvLoadFailed] = useState(false);
+
   const flatListRef = useRef<FlatList>(null);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (!conversationId || conversation) {
+      setConvLoadFailed(false);
+      return;
+    }
+    let cancelled = false;
+    setLoadingConvFallback(true);
+    setConvLoadFailed(false);
+    void fetchConversationById(conversationId).then((fetched) => {
+      if (!cancelled) {
+        setLoadingConvFallback(false);
+        if (!fetched) setConvLoadFailed(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [conversationId, conversation, fetchConversationById]);
 
   useEffect(() => {
     if (!conversationId) return;
@@ -236,13 +259,51 @@ export const ChatThreadView: React.FC<{
         }
       })
       .catch(() => undefined);
+
+    const appSub = AppState.addEventListener('change', (state) => {
+      if (state === 'active' && !cancelled) {
+        void openConversationMessages(conversationId);
+      }
+    });
+
+    // Fallback catch-up sync only while Socket.IO is temporarily disconnected in an open chat
+    const fallbackTimer = setInterval(() => {
+      if (AppState.currentState === 'active' && !getSocket()?.connected) {
+        void openConversationMessages(conversationId);
+      }
+    }, 5000);
+
     return () => {
       cancelled = true;
+      appSub.remove();
+      clearInterval(fallbackTimer);
+      if (typingTimerRef.current) {
+        clearTimeout(typingTimerRef.current);
+        typingTimerRef.current = null;
+      }
       if (useChatStore.getState().activeConversationId === conversationId) {
         setActiveConversation(null);
       }
     };
   }, [conversationId, openConversationMessages, setActiveConversation]);
+
+  // Refresh live peer presence when chat opens or socket connects
+  const peerIdForPresence = conversation?.peer.id;
+  useEffect(() => {
+    if (!peerIdForPresence) return;
+    const sock = getSocket();
+    if (!sock?.connected) return;
+    sock.emit(
+      'user:presence',
+      { userIds: [peerIdForPresence] },
+      (res: { statuses?: Array<{ userId: string; isOnline: boolean; lastSeenAt?: string | null }> }) => {
+        const match = res?.statuses?.find((s) => s.userId === peerIdForPresence);
+        if (match) {
+          useChatStore.getState().handleUserPresence(match.userId, match.isOnline, match.lastSeenAt ?? null);
+        }
+      },
+    );
+  }, [peerIdForPresence]);
 
   const mergedConvCallLogs = useMemo(() => {
     const map = new Map<string, CallLogEntry>();
@@ -577,7 +638,38 @@ export const ChatThreadView: React.FC<{
   if (!conversation) {
     return (
       <GlassBackground style={styles.emptyCenter}>
-        <ActivityIndicator size="large" color={palette.primary} />
+        {loadingConvFallback || !convLoadFailed ? (
+          <ActivityIndicator size="large" color={palette.primary} />
+        ) : (
+          <View style={{ alignItems: 'center', padding: 24, gap: 12 }}>
+            <Text style={{ fontSize: 16, fontWeight: '700', color: palette.textPrimary }}>
+              Unable to load conversation
+            </Text>
+            <Pressable
+              onPress={() => {
+                setConvLoadFailed(false);
+                setLoadingConvFallback(true);
+                void fetchConversationById(conversationId).then((fetched) => {
+                  setLoadingConvFallback(false);
+                  if (!fetched) setConvLoadFailed(true);
+                });
+              }}
+              style={{
+                paddingHorizontal: 18,
+                paddingVertical: 10,
+                borderRadius: 12,
+                backgroundColor: palette.primary,
+              }}
+            >
+              <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>Retry</Text>
+            </Pressable>
+            {!embedded ? (
+              <Pressable onPress={() => router.back()} style={{ padding: 8 }}>
+                <Text style={{ color: palette.textSecondary, fontWeight: '600' }}>Go Back</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        )}
       </GlassBackground>
     );
   }

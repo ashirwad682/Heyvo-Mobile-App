@@ -13,13 +13,36 @@ HEYVO adheres strictly to [Semantic Versioning (SemVer 2.0.0)](https://semver.or
 
 | Platform | Latest Stable Version | Build Number / Version Code | Release Date | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **Android** | `1.1.0` | `3` | November 29, 2026 | Active Stable Production |
-| **iOS** | `1.1.0` | `3` | November 29, 2026 | Active Stable Production |
-| **Website** | `1.1.0` | `3` | November 29, 2026 | Active Stable Production |
+| **Android** | `1.1.1` | `4` | December 2, 2026 | Active Stable Production |
+| **iOS** | `1.1.1` | `4` | December 2, 2026 | Active Stable Production |
+| **Website** | `1.1.1` | `4` | December 2, 2026 | Active Stable Production |
 
 ---
 
 ## Release Notes
+
+### [1.1.1] — 2026-12-02
+
+**Classification**: Patch Release (Critical Real-Time Messaging, Receipt & Sync Fixes)
+
+#### Bug Fixes & Real-Time Messaging Reliability
+- **Socket.IO Connection & Listener Lifecycle**:
+  - Replaced fragile `boundSocketId` guard with instance-scoped listener attachment (`WeakSet` + socket-creation callback) so recreated sockets after token refresh or reconnect always receive real-time events (`message:received`, `message:delivered`, `message:read`, `conversation:created`).
+  - Added automatic JWT access token refresh inside Socket.IO `connect_error` (`UNAUTHENTICATED` / `SESSION_INVALID`) and synced refreshed REST tokens back to active sockets.
+  - Switched Socket.IO transport order to `['polling', 'websocket']` for reliable connections across cellular networks and reverse proxies, and deferred background pause disconnects to prevent drops during transient Android dialogs/pickers.
+- **Cross-Platform Synchronization (Android <-> Website <-> Android)**:
+  - Fixed backend `formatConversationSummary` so `lastMessage.deliveryStatus` accurately aggregates peer `delivered`/`read` receipts instead of defaulting to `'sent'`.
+  - Added Socket.IO conversation room membership (`conversation:${conversationId}`), `conversation:join` / `conversation:leave` authorization events, and automatic undelivered message catch-up push on reconnect.
+  - Fixed Website REST read-receipt fallback endpoint (`/messages/receipt`) and synced conversation `lastMessage` status in real time.
+- **Receipt Status & Message History**:
+  - Added early server receipt buffering, monotonic `pending -> sending -> sent -> delivered -> read` progression, and SQLite persistence for updated delivery statuses.
+  - Enforced strict chronological message ordering (`sequenceNumber` + timestamp tiebreaker), contiguous history preservation across reconnect catch-ups, and automatic loading of newly created website conversations when opening or receiving messages.
+  - Fixed `failed` status visibility in the offline outbox instead of masking failures as `sending`.
+
+#### Known Issues
+- Push notifications on Android require active Google Play Services; devices without Play Services rely on WebSocket foreground delivery.
+
+---
 
 ### [1.1.0] — 2026-11-29
 

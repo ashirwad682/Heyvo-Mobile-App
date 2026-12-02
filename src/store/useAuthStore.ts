@@ -20,8 +20,10 @@ import {
   api,
   ApiError,
   clearPersistedAuthTokens,
+  getAccessToken,
   hydrateAuthTokens,
   persistAuthTokens,
+  refreshAuthSession,
   setApiUnauthorizedHandler,
 } from '../services/api';
 import { loadRuntimeServerUrlOverride } from '../services/config';
@@ -32,7 +34,7 @@ import {
   savePushPreferences,
   unregisterPushTokensOnLogout,
 } from '../services/pushNotifications';
-import { connectSocket, disconnectSocket } from '../services/socket';
+import { connectSocket, disconnectSocket, getSocket, updateSocketAuthToken } from '../services/socket';
 import { useThemeStore } from './useThemeStore';
 
 const CACHED_SELF_PROFILE_KEY = 'cached_self_profile_v1';
@@ -80,6 +82,7 @@ interface AuthState {
   ) => Promise<PushNotificationPreferences>;
   logout: () => Promise<void>;
   forceClearSession: (reason?: string) => Promise<void>;
+  ensureSocketConnected: () => Promise<void>;
 }
 
 export const useAuthStore = create<AuthState>((set, get) => ({
@@ -397,5 +400,40 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       pendingRecoveryKey: null,
       isOfflineSession: false,
     });
+  },
+
+  ensureSocketConnected: async () => {
+    if (!get().isAuthenticated) return;
+    const existing = getSocket();
+    if (existing?.connected) {
+      if (get().isOfflineSession) {
+        set({ isOfflineSession: false });
+      }
+      return;
+    }
+
+    let token = getAccessToken();
+    if (!token) {
+      const hydrated = await hydrateAuthTokens().catch(() => ({ accessToken: null, refreshToken: null }));
+      token = hydrated.accessToken;
+    }
+
+    if (get().isOfflineSession || !token) {
+      const refreshed = await refreshAuthSession().catch(() => false);
+      if (refreshed) {
+        token = getAccessToken();
+      }
+    }
+
+    if (!token) return;
+    if (get().isOfflineSession) {
+      set({ isOfflineSession: false });
+    }
+    const latestSocket = getSocket();
+    if (latestSocket) {
+      updateSocketAuthToken(token);
+    } else {
+      connectSocket(token);
+    }
   },
 }));
