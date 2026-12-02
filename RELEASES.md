@@ -13,13 +13,35 @@ HEYVO adheres strictly to [Semantic Versioning (SemVer 2.0.0)](https://semver.or
 
 | Platform | Latest Stable Version | Build Number / Version Code | Release Date | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **Android** | `1.1.1` | `4` | December 2, 2026 | Active Stable Production |
-| **iOS** | `1.1.1` | `4` | December 2, 2026 | Active Stable Production |
-| **Website** | `1.1.1` | `4` | December 2, 2026 | Active Stable Production |
+| **Android** | `1.2.0` | `5` | December 2, 2026 | Active Stable Production |
+| **iOS** | `1.2.0` | `5` | December 2, 2026 | Active Stable Production |
+| **Website** | `1.2.0` | `5` | December 2, 2026 | Active Stable Production |
 
 ---
 
 ## Release Notes
+
+### [1.2.0] — 2026-12-02
+
+**Classification**: Minor Release (Full App Reliability, Responsiveness & Performance Optimization)
+
+#### New Features & Enhancements
+- **Interaction Reliability & Duplicate-Tap Protection**:
+  - Added module-level re-entrancy locks (`initiatingCall`, `acceptingCallId`, `endingCall`, `restartingIce`) in `useCallStore` and UI busy locks across call buttons, incoming call accept/decline overlay, account registration, password recovery, profile updates, and message/media sending.
+  - Added immediate search clear actions and keyboard `returnKeyType="search"` submit handling on contacts & call logs.
+  - Added delivery status ticks (`DeliveryTickIcon`) directly inside outgoing conversation preview rows on Chats tab.
+- **Performance & Responsiveness Optimization**:
+  - Debounced Call Log search queries (`260ms`) with request sequence guards to eliminate race conditions and redundant API traffic while keeping cleared search instantaneous.
+  - Added pagination ID deduplication in `useCallLogStore` and React `memo`-ized list rows (`ConversationRow`, `CallLogRow`, `BubbleBody`, `EncryptedAttachmentView`) plus Android `removeClippedSubviews` windowing for 60 FPS scrolling.
+- **UI, Keyboard & Error Handling Audit**:
+  - Standardized `ServerConfigModal` on the Welcome screen with live state reset and `KeyboardAvoidingView`.
+  - Fixed UI Back step navigation, password reveal toggles, and clipboard confirmation feedback on Account Recovery & Account Settings.
+  - Added `KeyboardAvoidingView`, visible error/retry panels (Privacy, Linked Devices), `reconnectSocket()` on server override changes, unmount-safe media decryption, and document preview fallbacks across all modals and settings sections.
+
+#### Known Issues
+- Push notifications on Android require active Google Play Services; devices without Play Services rely on WebSocket foreground delivery.
+
+---
 
 ### [1.1.1] — 2026-12-02
 

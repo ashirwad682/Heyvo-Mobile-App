@@ -48,10 +48,29 @@ export default function ContactsScreen() {
   const [error, setError] = useState<string | null>(null);
   const [foundContact, setFoundContact] = useState<UserPublicProfile | null>(null);
   const [localContacts, setLocalContacts] = useState<Array<{ id: string; name: string; phone: string }>>([]);
+  const [actionBusy, setActionBusy] = useState<'message' | 'audio' | 'video' | null>(null);
+  const [browsingContacts, setBrowsingContacts] = useState(false);
 
   const handleLookup = async (overrideUsername?: string, overridePhone?: string) => {
+    if (searching) return;
     setError(null);
     setFoundContact(null);
+
+    if (mode === 'username' && !overridePhone) {
+      const cleanedUser = (overrideUsername ?? usernameInput).trim().replace(/^@+/, '');
+      if (cleanedUser.length < 3) {
+        setError('Enter an exact username (at least 3 characters).');
+        return;
+      }
+    } else {
+      const candidatePhone = overridePhone ?? phoneInput;
+      const digits = sanitizeNationalDigits(candidatePhone);
+      if (digits.length < 7) {
+        setError('Enter a valid mobile number (at least 7 digits).');
+        return;
+      }
+    }
+
     setSearching(true);
     try {
       let payload: { username: string } | { countryCode: string; phoneNumber: string };
@@ -74,46 +93,88 @@ export default function ContactsScreen() {
   };
 
   const handleMessagePeer = async (peer: UserPublicProfile) => {
-    const conv = await openOrCreateConversation(peer.id);
-    router.push(`/chat/${conv.id}`);
+    if (actionBusy) return;
+    setActionBusy('message');
+    try {
+      const conv = await openOrCreateConversation(peer.id);
+      router.push(`/chat/${conv.id}`);
+    } catch (err) {
+      Alert.alert(
+        'Unable to Open Chat',
+        err instanceof Error ? err.message : 'Could not open encrypted conversation.',
+      );
+    } finally {
+      setActionBusy(null);
+    }
   };
 
   const handleCallPeer = async (peer: UserPublicProfile, callType: 'audio' | 'video') => {
-    const conv = await openOrCreateConversation(peer.id);
-    const callId = await initiateCall({ conversationId: conv.id, peer, callType });
-    if (callId) {
-      router.push(`/call/${callType}/${callId}`);
+    if (actionBusy) return;
+    setActionBusy(callType);
+    try {
+      const conv = await openOrCreateConversation(peer.id);
+      const callId = await initiateCall({ conversationId: conv.id, peer, callType });
+      if (callId) {
+        router.push(`/call/${callType}/${callId}`);
+      } else {
+        const err = useCallStore.getState().callError;
+        if (err) {
+          Alert.alert('Unable to Start Call', err);
+          useCallStore.getState().clearError();
+        }
+      }
+    } catch (err) {
+      Alert.alert(
+        'Call Unavailable',
+        err instanceof Error ? err.message : 'Could not initiate encrypted call.',
+      );
+    } finally {
+      setActionBusy(null);
     }
   };
 
   const handleOptInDeviceContacts = async () => {
-    const { status } = await Contacts.requestPermissionsAsync();
-    if (status !== 'granted') {
+    if (browsingContacts) return;
+    setBrowsingContacts(true);
+    try {
+      const { status } = await Contacts.requestPermissionsAsync();
+      if (status !== 'granted') {
+        Alert.alert(
+          'Permission Declined',
+          'HEYVO only accesses local device contacts when you explicitly choose to pick one.',
+        );
+        return;
+      }
+      const res = await Contacts.getContactsAsync({
+        fields: [Contacts.Fields.PhoneNumbers, Contacts.Fields.Name],
+        pageSize: 30,
+      });
+      const list = res.data
+        .filter((c) => c.phoneNumbers && c.phoneNumbers.length > 0)
+        .map((c) => {
+          const raw = (c.phoneNumbers![0].number || '').trim();
+          const resolved = resolvePhoneInput(countryCode, raw);
+          return {
+            id: c.id || String(Math.random()),
+            name: c.name || 'Contact',
+            phone: raw.startsWith('+')
+              ? `${resolved.countryCode}${resolved.nationalDigits}`
+              : sanitizeNationalDigits(raw),
+          };
+        })
+        .filter((c) => c.phone.length >= 7);
+      setLocalContacts(list);
+      if (list.length === 0) {
+        Alert.alert('No Contacts Found', 'No contacts with phone numbers were found on this device.');
+      }
+    } catch (err) {
       Alert.alert(
-        'Permission Declined',
-        'HEYVO only accesses local device contacts when you explicitly choose to pick one.',
+        'Contacts Unavailable',
+        err instanceof Error ? err.message : 'Unable to read device contacts.',
       );
-      return;
+    } finally {
+      setBrowsingContacts(false);
     }
-    const res = await Contacts.getContactsAsync({
-      fields: [Contacts.Fields.PhoneNumbers, Contacts.Fields.Name],
-      pageSize: 30,
-    });
-    const list = res.data
-      .filter((c) => c.phoneNumbers && c.phoneNumbers.length > 0)
-      .map((c) => {
-        const raw = (c.phoneNumbers![0].number || '').trim();
-        const resolved = resolvePhoneInput(countryCode, raw);
-        return {
-          id: c.id || String(Math.random()),
-          name: c.name || 'Contact',
-          phone: raw.startsWith('+')
-            ? `${resolved.countryCode}${resolved.nationalDigits}`
-            : sanitizeNationalDigits(raw),
-        };
-      })
-      .filter((c) => c.phone.length >= 7);
-    setLocalContacts(list);
   };
 
   return (
@@ -170,6 +231,8 @@ export default function ContactsScreen() {
                   placeholder="@friend_username"
                   autoCapitalize="none"
                   autoCorrect={false}
+                  returnKeyType="search"
+                  onSubmitEditing={() => void handleLookup()}
                 />
               ) : (
                 <View style={{ gap: 8 }}>
@@ -213,6 +276,8 @@ export default function ContactsScreen() {
                     }}
                     keyboardType="phone-pad"
                     placeholder="6204938005"
+                    returnKeyType="search"
+                    onSubmitEditing={() => void handleLookup()}
                   />
                 </View>
               )}
@@ -267,18 +332,24 @@ export default function ContactsScreen() {
                   <PrimaryButton
                     title="Message"
                     onPress={() => void handleMessagePeer(foundContact)}
+                    loading={actionBusy === 'message'}
+                    disabled={actionBusy !== null}
                     style={{ flex: 2 }}
                     icon={<MessageSquare size={16} color="#FFFFFF" />}
                   />
                   <SecondaryButton
                     title="Call"
                     onPress={() => void handleCallPeer(foundContact, 'audio')}
+                    loading={actionBusy === 'audio'}
+                    disabled={actionBusy !== null}
                     style={{ flex: 1 }}
                     icon={<Phone size={15} color={palette.primary} />}
                   />
                   <SecondaryButton
                     title="Video"
                     onPress={() => void handleCallPeer(foundContact, 'video')}
+                    loading={actionBusy === 'video'}
+                    disabled={actionBusy !== null}
                     style={{ flex: 1 }}
                     icon={<Video size={15} color={palette.primary} />}
                   />
@@ -294,7 +365,11 @@ export default function ContactsScreen() {
                 HEYVO never uploads your contacts automatically. Tap below to pick a single number
                 locally and check whether that contact uses HEYVO.
               </Text>
-              <SecondaryButton title="Browse Local Contacts" onPress={handleOptInDeviceContacts} />
+              <SecondaryButton
+                title="Browse Local Contacts"
+                onPress={handleOptInDeviceContacts}
+                loading={browsingContacts}
+              />
 
               {localContacts.length > 0 ? (
                 <FlatList

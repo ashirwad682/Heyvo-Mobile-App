@@ -200,6 +200,7 @@ export default function RegisterScreen() {
   };
 
   const handleRegisterAccount = async () => {
+    if (loading) return;
     setError(null);
     const local = checkUsernameLocally(username);
     if (!local.valid) {

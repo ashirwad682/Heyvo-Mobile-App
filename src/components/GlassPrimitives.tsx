@@ -196,31 +196,37 @@ export const SecondaryButton: React.FC<{
   title: string;
   onPress: () => void;
   disabled?: boolean;
+  loading?: boolean;
   style?: StyleProp<ViewStyle>;
   icon?: React.ReactNode;
-}> = ({ title, onPress, disabled, style, icon }) => {
+}> = ({ title, onPress, disabled, loading, style, icon }) => {
   const palette = useThemeStore((s) => s.palette);
+  const isDisabled = Boolean(disabled || loading);
   return (
     <Pressable
       onPress={onPress}
-      disabled={disabled}
+      disabled={isDisabled}
       style={({ pressed }) => [
         styles.buttonBase,
         {
           backgroundColor: palette.primarySoft,
           borderWidth: 1,
           borderColor: palette.glassAccentBorder,
-          opacity: disabled ? 0.5 : pressed ? 0.85 : 1,
+          opacity: isDisabled ? 0.5 : pressed ? 0.85 : 1,
         },
         style,
       ]}
       accessibilityRole="button"
       accessibilityLabel={title}
     >
-      <View style={styles.buttonRow}>
-        {icon}
-        <Text style={[styles.secondaryBtnText, { color: palette.primary }]}>{title}</Text>
-      </View>
+      {loading ? (
+        <ActivityIndicator color={palette.primary} size="small" />
+      ) : (
+        <View style={styles.buttonRow}>
+          {icon}
+          <Text style={[styles.secondaryBtnText, { color: palette.primary }]}>{title}</Text>
+        </View>
+      )}
     </Pressable>
   );
 };

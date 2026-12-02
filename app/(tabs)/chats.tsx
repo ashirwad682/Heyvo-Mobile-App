@@ -2,12 +2,13 @@
  * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
  * Proprietary Software — HEYVO Mobile Application.
  */
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   BackHandler,
   FlatList,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -30,6 +31,7 @@ import type { ConversationSummary, UserPublicProfile } from '@aevra/shared';
 import { ChatThreadView } from '../../src/components/ChatThreadView';
 import {
   AvatarBadge,
+  DeliveryTickIcon,
   GlassBackground,
   GlassCard,
   HeyvoLogoMark,
@@ -157,13 +159,16 @@ export default function ChatsTabScreen() {
     };
   }, [search, isOfflineSession]);
 
-  const handleOpenChat = (conv: ConversationSummary) => {
-    if (layout.showSplitPane) {
-      setSelectedTabletConvId(conv.id);
-    } else {
-      router.push(`/chat/${conv.id}`);
-    }
-  };
+  const handleOpenChat = useCallback(
+    (conv: ConversationSummary) => {
+      if (layout.showSplitPane) {
+        setSelectedTabletConvId(conv.id);
+      } else {
+        router.push(`/chat/${conv.id}`);
+      }
+    },
+    [layout.showSplitPane, router],
+  );
 
   const handleStartLookupChat = async (contact: UserPublicProfile) => {
     const existing = conversations.find((c) => c.peer.id === contact.id);
@@ -189,22 +194,43 @@ export default function ChatsTabScreen() {
     }
   };
 
-  const handleLongPressChat = (conv: ConversationSummary) => {
-    Alert.alert(`Chat with ${getPrimaryDisplayName(conv.peer)}`, undefined, [
-      { text: 'Open Chat', onPress: () => handleOpenChat(conv) },
-      {
-        text: 'Clear Chat (For Me)',
-        style: 'destructive',
-        onPress: () => void deleteConversation(conv.id, 'me'),
-      },
-      {
-        text: 'Clear for Everyone',
-        style: 'destructive',
-        onPress: () => void deleteConversation(conv.id, 'everyone'),
-      },
-      { text: 'Cancel', style: 'cancel' },
-    ]);
-  };
+  const handleLongPressChat = useCallback(
+    (conv: ConversationSummary) => {
+      Alert.alert(`Chat with ${getPrimaryDisplayName(conv.peer)}`, undefined, [
+        { text: 'Open Chat', onPress: () => handleOpenChat(conv) },
+        {
+          text: 'Clear Chat (For Me)',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await deleteConversation(conv.id, 'me');
+            } catch (err) {
+              Alert.alert(
+                'Clear Chat Failed',
+                err instanceof Error ? err.message : 'Unable to clear chat history.',
+              );
+            }
+          },
+        },
+        {
+          text: 'Clear for Everyone',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await deleteConversation(conv.id, 'everyone');
+            } catch (err) {
+              Alert.alert(
+                'Clear Chat Failed',
+                err instanceof Error ? err.message : 'Unable to clear chat for everyone.',
+              );
+            }
+          },
+        },
+        { text: 'Cancel', style: 'cancel' },
+      ]);
+    },
+    [deleteConversation, handleOpenChat],
+  );
 
   const listPane = (
     <View
@@ -378,6 +404,7 @@ export default function ChatsTabScreen() {
         initialNumToRender={14}
         maxToRenderPerBatch={10}
         windowSize={7}
+        removeClippedSubviews={Platform.OS === 'android'}
         refreshing={loadingConversations}
         onRefresh={() => void loadConversations()}
         contentContainerStyle={{
@@ -407,61 +434,16 @@ export default function ChatsTabScreen() {
           const online = presenceByUser[item.peer.id]?.isOnline ?? Boolean(item.peer.isOnline);
           const selected = layout.showSplitPane && selectedTabletConvId === item.id;
           return (
-            <Pressable
+            <ConversationRow
+              item={item}
+              preview={previews[item.id] ?? 'Encrypted chat'}
+              online={online}
+              selected={selected}
+              myUserId={me?.id}
+              palette={palette}
               onPress={() => handleOpenChat(item)}
               onLongPress={() => handleLongPressChat(item)}
-              style={({ pressed }) => [
-                styles.convRow,
-                {
-                  backgroundColor: selected ? palette.primarySoft : palette.glassCard,
-                  borderColor: selected ? palette.primary : palette.glassBorder,
-                  opacity: pressed ? 0.84 : 1,
-                },
-              ]}
-            >
-              <AvatarBadge
-                username={item.peer.username}
-                displayName={item.peer.displayName}
-                avatarUrl={item.peer.avatarUrl}
-                size={48}
-                isOnline={online}
-                verified={item.peer.identityVerified}
-              />
-              <View style={{ flex: 1 }}>
-                <View style={styles.convTop}>
-                  <Text numberOfLines={1} style={[styles.convName, { color: palette.textPrimary }]}>
-                    {getPrimaryDisplayName(item.peer)}
-                  </Text>
-                  <Text style={{ fontSize: 11.5, color: palette.textMuted }}>
-                    {formatConversationTimestamp(item.lastMessage?.sentAt ?? item.updatedAt)}
-                  </Text>
-                </View>
-
-                <View style={styles.convBottom}>
-                  {item.disappearingSettings.disappearingEnabled ? (
-                    <Timer size={12} color={palette.primary} />
-                  ) : null}
-                  <Text
-                    numberOfLines={1}
-                    style={{
-                      flex: 1,
-                      fontSize: 13.5,
-                      color: item.unreadCount > 0 ? palette.textPrimary : palette.textSecondary,
-                      fontWeight: item.unreadCount > 0 ? '600' : '400',
-                    }}
-                  >
-                    {previews[item.id] ?? 'Encrypted chat'}
-                  </Text>
-                  {item.unreadCount > 0 ? (
-                    <View style={[styles.unreadBadge, { backgroundColor: palette.primary }]}>
-                      <Text style={styles.unreadText}>
-                        {item.unreadCount > 99 ? '99+' : item.unreadCount}
-                      </Text>
-                    </View>
-                  ) : null}
-                </View>
-              </View>
-            </Pressable>
+            />
           );
         }}
       />
@@ -497,6 +479,79 @@ export default function ChatsTabScreen() {
     </GlassBackground>
   );
 }
+
+const ConversationRow = memo<{
+  item: ConversationSummary;
+  preview: string;
+  online: boolean;
+  selected: boolean;
+  myUserId?: string;
+  palette: ReturnType<typeof useThemeStore.getState>['palette'];
+  onPress: () => void;
+  onLongPress: () => void;
+}>(({ item, preview, online, selected, myUserId, palette, onPress, onLongPress }) => {
+  const showOutgoingTick = Boolean(myUserId && item.lastMessage?.senderId === myUserId);
+  return (
+    <Pressable
+      onPress={onPress}
+      onLongPress={onLongPress}
+      style={({ pressed }) => [
+        styles.convRow,
+        {
+          backgroundColor: selected ? palette.primarySoft : palette.glassCard,
+          borderColor: selected ? palette.primary : palette.glassBorder,
+          opacity: pressed ? 0.84 : 1,
+        },
+      ]}
+    >
+      <AvatarBadge
+        username={item.peer.username}
+        displayName={item.peer.displayName}
+        avatarUrl={item.peer.avatarUrl}
+        size={48}
+        isOnline={online}
+        verified={item.peer.identityVerified}
+      />
+      <View style={{ flex: 1 }}>
+        <View style={styles.convTop}>
+          <Text numberOfLines={1} style={[styles.convName, { color: palette.textPrimary }]}>
+            {getPrimaryDisplayName(item.peer)}
+          </Text>
+          <Text style={{ fontSize: 11.5, color: palette.textMuted }}>
+            {formatConversationTimestamp(item.lastMessage?.sentAt ?? item.updatedAt)}
+          </Text>
+        </View>
+
+        <View style={styles.convBottom}>
+          {item.disappearingSettings.disappearingEnabled ? (
+            <Timer size={12} color={palette.primary} />
+          ) : null}
+          {showOutgoingTick && item.lastMessage ? (
+            <DeliveryTickIcon status={item.lastMessage.deliveryStatus} />
+          ) : null}
+          <Text
+            numberOfLines={1}
+            style={{
+              flex: 1,
+              fontSize: 13.5,
+              color: item.unreadCount > 0 ? palette.textPrimary : palette.textSecondary,
+              fontWeight: item.unreadCount > 0 ? '600' : '400',
+            }}
+          >
+            {preview}
+          </Text>
+          {item.unreadCount > 0 ? (
+            <View style={[styles.unreadBadge, { backgroundColor: palette.primary }]}>
+              <Text style={styles.unreadText}>
+                {item.unreadCount > 99 ? '99+' : item.unreadCount}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+      </View>
+    </Pressable>
+  );
+});
 
 const styles = StyleSheet.create({
   splitRow: { flex: 1, flexDirection: 'row' },

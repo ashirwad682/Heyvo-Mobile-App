@@ -48,6 +48,10 @@ interface CallLogState {
   }) => void;
 }
 
+const SEARCH_DEBOUNCE_MS = 260;
+let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let latestLoadSeq = 0;
+
 export const useCallLogStore = create<CallLogState>((set, get) => ({
   logs: [],
   counts: EMPTY_COUNTS,
@@ -59,16 +63,32 @@ export const useCallLogStore = create<CallLogState>((set, get) => ({
   loading: false,
 
   setFilter: (filter) => {
+    if (searchDebounceTimer) {
+      clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = null;
+    }
     set({ filter });
     void get().loadCallLogs(true);
   },
 
   setSearch: (search) => {
     set({ search });
-    void get().loadCallLogs(true);
+    if (searchDebounceTimer) {
+      clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = null;
+    }
+    if (!search.trim()) {
+      void get().loadCallLogs(true);
+      return;
+    }
+    searchDebounceTimer = setTimeout(() => {
+      searchDebounceTimer = null;
+      void get().loadCallLogs(true);
+    }, SEARCH_DEBOUNCE_MS);
   },
 
   loadCallLogs: async (reset = true) => {
+    const seq = ++latestLoadSeq;
     const { filter, search, logs } = get();
     set({ loading: true });
     try {
@@ -80,17 +100,40 @@ export const useCallLogStore = create<CallLogState>((set, get) => ({
       });
       if (search.trim()) params.set('search', search.trim());
       const res = await api.get<CallLogsListResponse>(`/call-logs?${params.toString()}`);
+      if (seq !== latestLoadSeq) return;
 
-      set({
-        logs: reset ? res.callLogs : [...logs, ...res.callLogs],
-        counts: res.counts,
-        missedCount: res.missedCount,
-        total: res.total,
-        hasMore: res.hasMore,
-        loading: false,
+      set((state) => {
+        if (reset) {
+          return {
+            logs: res.callLogs,
+            counts: res.counts,
+            missedCount: res.missedCount,
+            total: res.total,
+            hasMore: res.hasMore,
+            loading: false,
+          };
+        }
+        const seen = new Set(state.logs.map((entry) => entry.id));
+        const merged = [...state.logs];
+        for (const item of res.callLogs) {
+          if (!seen.has(item.id)) {
+            seen.add(item.id);
+            merged.push(item);
+          }
+        }
+        return {
+          logs: merged,
+          counts: res.counts,
+          missedCount: res.missedCount,
+          total: res.total,
+          hasMore: res.hasMore,
+          loading: false,
+        };
       });
     } catch {
-      set({ loading: false });
+      if (seq === latestLoadSeq) {
+        set({ loading: false });
+      }
     }
   },
 

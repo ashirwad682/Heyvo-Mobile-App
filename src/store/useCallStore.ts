@@ -151,6 +151,10 @@ let lifecycleListenersRegistered = false;
 let lastNetworkType: string | null = null;
 let wasOffline = false;
 let lastAppState: string = AppState?.currentState ?? 'active';
+let initiatingCallLock = false;
+let acceptingCallIdLock: string | null = null;
+let endingCallLock = false;
+let restartingIceLock = false;
 
 function stopRingAlert(): void {
   if (ringTimeoutTimer) {
@@ -304,6 +308,10 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
       set({ callError: 'Another call is already active.' });
       return null;
     }
+    if (initiatingCallLock) {
+      return null;
+    }
+    initiatingCallLock = true;
 
     cleanupRtc();
     const controller = new HeyvoWebRtcController();
@@ -486,6 +494,8 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
       const message = err instanceof Error ? err.message : 'Unable to start call.';
       set({ callError: message, activeCall: null });
       return null;
+    } finally {
+      initiatingCallLock = false;
     }
   },
 
@@ -494,6 +504,8 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     const prompt = get().incomingCall;
     const callId = targetCallId ?? prompt?.callId;
     if (!callId) return;
+    if (acceptingCallIdLock === callId || get().activeCall?.callId === callId) return;
+    acceptingCallIdLock = callId;
 
     const verified = await verifyIncomingCallIsActive(callId);
     if (!verified && !prompt) {
@@ -674,6 +686,10 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
         activeCall: null,
         callError: err instanceof Error ? err.message : 'Unable to answer call.',
       });
+    } finally {
+      if (acceptingCallIdLock === callId) {
+        acceptingCallIdLock = null;
+      }
     }
   },
 
@@ -688,13 +704,19 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
   },
 
   endActiveCall: async (reason = 'hangup') => {
+    if (endingCallLock) return;
     const active = get().activeCall;
     cleanupRtc();
     set({ activeCall: null, incomingCall: null });
     if (!active) return;
-    endNativeCallUi(active.callId);
-    getSocket()?.emit('call:end', { callId: active.callId, reason });
-    await api.post('/calls/end', { callId: active.callId, reason }).catch(() => undefined);
+    endingCallLock = true;
+    try {
+      endNativeCallUi(active.callId);
+      getSocket()?.emit('call:end', { callId: active.callId, reason });
+      await api.post('/calls/end', { callId: active.callId, reason }).catch(() => undefined);
+    } finally {
+      endingCallLock = false;
+    }
   },
 
   toggleMute: () => {
@@ -788,12 +810,15 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
 
   restartIce: async () => {
     const active = get().activeCall;
-    if (!active || !rtcController) return;
+    if (!active || !rtcController || restartingIceLock) return;
+    restartingIceLock = true;
     try {
       set({ activeCall: { ...active, status: 'reconnecting', recoveringConnection: true } });
       await rtcController.restartIceAndOffer();
     } catch {
       // Keep waiting cleanly without tearing down call
+    } finally {
+      restartingIceLock = false;
     }
   },
 

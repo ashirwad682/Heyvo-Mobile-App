@@ -22,6 +22,7 @@ export const ActiveCallBanner: React.FC = () => {
   const endActiveCall = useCallStore((s) => s.endActiveCall);
 
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [ending, setEnding] = useState(false);
 
   useEffect(() => {
     if (!activeCall?.connectedAt) {
@@ -75,12 +76,19 @@ export const ActiveCallBanner: React.FC = () => {
           )}
         </Pressable>
         <Pressable
-          onPress={(e) => {
+          disabled={ending}
+          onPress={async (e) => {
             e.stopPropagation?.();
-            void endActiveCall('completed');
+            if (ending) return;
+            setEnding(true);
+            try {
+              await endActiveCall('completed');
+            } finally {
+              setEnding(false);
+            }
           }}
           hitSlop={8}
-          style={[styles.action, { backgroundColor: '#EF4444' }]}
+          style={[styles.action, { backgroundColor: '#EF4444', opacity: ending ? 0.6 : 1 }]}
         >
           <PhoneOff size={14} color="#FFFFFF" />
         </Pressable>

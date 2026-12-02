@@ -65,6 +65,8 @@ export default function ActiveCallScreen() {
 
   const [elapsedSec, setElapsedSec] = useState(0);
   const [showAudioPicker, setShowAudioPicker] = useState(false);
+  const [endingCall, setEndingCall] = useState(false);
+  const [reconnectingIce, setReconnectingIce] = useState(false);
   const RtcView = getRtcViewComponent();
 
   useEffect(() => {
@@ -247,10 +249,26 @@ export default function ActiveCallScreen() {
 
         <View style={styles.controlsArea}>
           {activeCall?.status === 'reconnecting' || activeCall?.peerReconnecting || activeCall?.recoveringConnection ? (
-            <Pressable onPress={() => void restartIce()} style={styles.retryPill}>
+            <Pressable
+              disabled={reconnectingIce}
+              onPress={async () => {
+                if (reconnectingIce) return;
+                setReconnectingIce(true);
+                try {
+                  await restartIce();
+                } finally {
+                  setReconnectingIce(false);
+                }
+              }}
+              style={[styles.retryPill, reconnectingIce && { opacity: 0.7 }]}
+            >
               <RefreshCw size={14} color="#FFFFFF" />
               <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 12.5 }}>
-                {activeCall?.peerReconnecting ? 'Peer Reconnecting… Tap to Sync' : 'Reconnect Media'}
+                {reconnectingIce
+                  ? 'Syncing Media…'
+                  : activeCall?.peerReconnecting
+                    ? 'Peer Reconnecting… Tap to Sync'
+                    : 'Reconnect Media'}
               </Text>
             </Pressable>
           ) : null}
@@ -320,11 +338,22 @@ export default function ActiveCallScreen() {
             ) : null}
 
             <Pressable
+              disabled={endingCall}
               onPress={async () => {
-                await endActiveCall('hangup');
-                if (router.canGoBack()) router.back();
+                if (endingCall) return;
+                setEndingCall(true);
+                try {
+                  await endActiveCall('hangup');
+                  if (router.canGoBack()) {
+                    router.back();
+                  } else {
+                    router.replace('/(tabs)/chats');
+                  }
+                } finally {
+                  setEndingCall(false);
+                }
               }}
-              style={[styles.endBtn, { backgroundColor: '#EF4444' }]}
+              style={[styles.endBtn, { backgroundColor: '#EF4444', opacity: endingCall ? 0.65 : 1 }]}
               accessibilityLabel={`End call ${callId}`}
             >
               <PhoneOff size={24} color="#FFFFFF" />

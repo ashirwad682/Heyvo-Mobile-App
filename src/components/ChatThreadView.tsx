@@ -2,7 +2,7 @@
  * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
  * Proprietary Software — HEYVO Mobile Application.
  */
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -154,6 +154,9 @@ export const ChatThreadView: React.FC<{
   const [editTarget, setEditTarget] = useState<ChatMessageItem | null>(null);
   const [stagedAttachments, setStagedAttachments] = useState<StagedAttachment[]>([]);
   const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [sendingMessage, setSendingMessage] = useState(false);
+  const [startingCall, setStartingCall] = useState(false);
+  const [blockBusy, setBlockBusy] = useState(false);
   const [convCallLogs, setConvCallLogs] = useState<CallLogEntry[]>([]);
 
   const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
@@ -537,74 +540,94 @@ export const ChatThreadView: React.FC<{
   };
 
   const handleSendOrSaveEdit = async () => {
-    if (!conversation) return;
+    if (!conversation || sendingMessage) return;
     const trimmed = draft.trim();
     if (!trimmed && stagedAttachments.length === 0) return;
 
+    setSendingMessage(true);
     emitTyping(false);
 
-    if (editTarget) {
-      try {
-        await editMessage({
-          conversationId,
-          peerUserId: conversation.peer.id,
-          messageId: editTarget.record.id,
-          newText: trimmed,
-        });
-        setEditTarget(null);
-        setDraft('');
-      } catch (err) {
-        Alert.alert('Edit Unavailable', err instanceof Error ? err.message : 'Edit failed.');
+    try {
+      if (editTarget) {
+        try {
+          await editMessage({
+            conversationId,
+            peerUserId: conversation.peer.id,
+            messageId: editTarget.record.id,
+            newText: trimmed,
+          });
+          setEditTarget(null);
+          setDraft('');
+        } catch (err) {
+          Alert.alert('Edit Unavailable', err instanceof Error ? err.message : 'Edit failed.');
+        }
+        return;
       }
-      return;
+
+      const attachments = stagedAttachments.map((s) => s.attachment);
+      const mediaIds = attachments.map((a) => a.mediaId);
+      setDraft('');
+      if (conversationId) {
+        void setMeta(`heyvo_draft_${conversationId}`, '').catch(() => undefined);
+      }
+      setReplyTarget(null);
+      setStagedAttachments([]);
+
+      await sendMessage({
+        conversationId,
+        peerUserId: conversation.peer.id,
+        text: trimmed,
+        replyTo: replyTarget ?? undefined,
+        attachments: attachments.length > 0 ? attachments : undefined,
+        mediaIds: mediaIds.length > 0 ? mediaIds : undefined,
+      });
+
+      setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 80);
+    } finally {
+      setSendingMessage(false);
     }
-
-    const attachments = stagedAttachments.map((s) => s.attachment);
-    const mediaIds = attachments.map((a) => a.mediaId);
-    setDraft('');
-    if (conversationId) {
-      void setMeta(`heyvo_draft_${conversationId}`, '').catch(() => undefined);
-    }
-    setReplyTarget(null);
-    setStagedAttachments([]);
-
-    await sendMessage({
-      conversationId,
-      peerUserId: conversation.peer.id,
-      text: trimmed,
-      replyTo: replyTarget ?? undefined,
-      attachments: attachments.length > 0 ? attachments : undefined,
-      mediaIds: mediaIds.length > 0 ? mediaIds : undefined,
-    });
-
-    setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 80);
   };
 
   const handleCallPeer = async (callType: 'audio' | 'video') => {
-    if (!conversation) return;
-    const callId = await initiateCall({
-      conversationId,
-      peer: conversation.peer,
-      callType,
-    });
-    if (callId) {
-      router.push(`/call/${callType}/${callId}`);
-    } else {
-      const err = useCallStore.getState().callError ?? 'Unable to start call.';
-      Alert.alert('Call Failed', err);
+    if (!conversation || startingCall) return;
+    setStartingCall(true);
+    try {
+      const callId = await initiateCall({
+        conversationId,
+        peer: conversation.peer,
+        callType,
+      });
+      if (callId) {
+        router.push(`/call/${callType}/${callId}`);
+      } else {
+        const err = useCallStore.getState().callError ?? 'Unable to start call.';
+        Alert.alert('Call Failed', err);
+      }
+    } finally {
+      setStartingCall(false);
     }
   };
 
   const handleBlockToggle = async () => {
-    if (!conversation) return;
+    if (!conversation || blockBusy) return;
     setMenuOpen(false);
-    const blocked = Boolean(conversation.peer.isBlocked);
-    if (blocked) {
-      await api.delete(`/users/block/${conversation.peer.id}`);
-    } else {
-      await api.post('/users/block', { userId: conversation.peer.id });
+    setBlockBusy(true);
+    try {
+      const blocked = Boolean(conversation.peer.isBlocked);
+      if (blocked) {
+        await api.delete(`/users/block/${conversation.peer.id}`);
+      } else {
+        await api.post('/users/block', { userId: conversation.peer.id });
+      }
+      await useChatStore.getState().loadConversations();
+    } catch (err) {
+      Alert.alert(
+        'Action Failed',
+        err instanceof Error ? err.message : 'Could not update block preference. Check connection.',
+      );
+    } finally {
+      setBlockBusy(false);
     }
-    await useChatStore.getState().loadConversations();
   };
 
   const handleDeleteChat = () => {
@@ -619,16 +642,30 @@ export const ChatThreadView: React.FC<{
           text: 'Clear for Me',
           style: 'destructive',
           onPress: async () => {
-            await deleteConversation(conversationId, 'me');
-            setConvCallLogs([]);
+            try {
+              await deleteConversation(conversationId, 'me');
+              setConvCallLogs([]);
+            } catch (err) {
+              Alert.alert(
+                'Clear Chat Failed',
+                err instanceof Error ? err.message : 'Unable to clear conversation history.',
+              );
+            }
           },
         },
         {
           text: 'Clear for Everyone',
           style: 'destructive',
           onPress: async () => {
-            await deleteConversation(conversationId, 'everyone');
-            setConvCallLogs([]);
+            try {
+              await deleteConversation(conversationId, 'everyone');
+              setConvCallLogs([]);
+            } catch (err) {
+              Alert.alert(
+                'Clear Chat Failed',
+                err instanceof Error ? err.message : 'Unable to clear chat for everyone.',
+              );
+            }
           },
         },
       ],
@@ -849,6 +886,7 @@ export const ChatThreadView: React.FC<{
           ListHeaderComponent={
             hasMoreByConv[conversationId] ? (
               <Pressable
+                disabled={Boolean(loadingMsgs)}
                 onPress={() => void loadOlderMessages(conversationId)}
                 style={[styles.loadMoreBtn, { backgroundColor: palette.glassCard }]}
               >
@@ -1326,7 +1364,14 @@ export const ChatThreadView: React.FC<{
                 onPress={async () => {
                   const id = contextItem.record.id;
                   setContextItem(null);
-                  await deleteMessageForMe(conversationId, id);
+                  try {
+                    await deleteMessageForMe(conversationId, id);
+                  } catch (err) {
+                    Alert.alert(
+                      'Delete Failed',
+                      err instanceof Error ? err.message : 'Unable to delete message.',
+                    );
+                  }
                 }}
                 palette={palette}
               />
@@ -1339,7 +1384,14 @@ export const ChatThreadView: React.FC<{
                   onPress={async () => {
                     const id = contextItem.record.id;
                     setContextItem(null);
-                    await deleteMessageForEveryone(conversationId, id);
+                    try {
+                      await deleteMessageForEveryone(conversationId, id);
+                    } catch (err) {
+                      Alert.alert(
+                        'Delete Failed',
+                        err instanceof Error ? err.message : 'Unable to delete message for everyone.',
+                      );
+                    }
                   }}
                   palette={palette}
                 />
@@ -1384,7 +1436,7 @@ export const ChatThreadView: React.FC<{
   );
 };
 
-const BubbleBody: React.FC<{
+const BubbleBody = memo<{
   msg: ChatMessageItem;
   isMine: boolean;
   peerHandle?: string;
@@ -1392,7 +1444,7 @@ const BubbleBody: React.FC<{
   countdown: string | null;
   palette: ReturnType<typeof useThemeStore.getState>['palette'];
   onRetry?: () => void;
-}> = ({ msg, isMine, peerHandle, isDeleted, countdown, palette, onRetry }) => {
+}>(({ msg, isMine, peerHandle, isDeleted, countdown, palette, onRetry }) => {
   if (isDeleted) {
     return (
       <Text
@@ -1503,7 +1555,7 @@ const BubbleBody: React.FC<{
       ) : null}
     </View>
   );
-};
+});
 
 const MenuAction: React.FC<{
   icon: React.ReactNode;

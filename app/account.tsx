@@ -7,6 +7,8 @@ import {
   ActivityIndicator,
   Alert,
   BackHandler,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -21,6 +23,8 @@ import {
   ArrowLeft,
   Camera,
   Check,
+  Eye,
+  EyeOff,
   ImagePlus,
   KeyRound,
   Trash2,
@@ -62,8 +66,11 @@ export default function AccountScreen() {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPw, setConfirmPw] = useState('');
+  const [showCurrentPw, setShowCurrentPw] = useState(false);
+  const [showNewPw, setShowNewPw] = useState(false);
   const [revokeOther, setRevokeOther] = useState(false);
   const [savingPassword, setSavingPassword] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
 
   useEffect(() => {
     setDisplayNameInput(user?.displayName ?? '');
@@ -82,6 +89,7 @@ export default function AccountScreen() {
   }, [router]);
 
   const handleSaveDisplayName = async () => {
+    if (savingProfile) return;
     setSavingProfile(true);
     setProfileNotice(null);
     try {
@@ -119,6 +127,7 @@ export default function AccountScreen() {
   };
 
   const handlePickLibraryPhoto = async () => {
+    if (photoBusy) return;
     setPhotoBusy(true);
     setProfileNotice(null);
     try {
@@ -145,6 +154,7 @@ export default function AccountScreen() {
   };
 
   const handleTakeCameraPhoto = async () => {
+    if (photoBusy) return;
     setPhotoBusy(true);
     setProfileNotice(null);
     try {
@@ -170,6 +180,7 @@ export default function AccountScreen() {
   };
 
   const handleRemovePhoto = () => {
+    if (photoBusy) return;
     Alert.alert('Remove Profile Photo', 'Revert your avatar back to your initials badge?', [
       { text: 'Cancel', style: 'cancel' },
       {
@@ -180,6 +191,8 @@ export default function AccountScreen() {
           try {
             await updateProfile({ avatarUrl: null });
             setProfileNotice('Profile photo removed.');
+          } catch (err) {
+            Alert.alert('Remove Photo Failed', err instanceof Error ? err.message : 'Unable to remove photo.');
           } finally {
             setPhotoBusy(false);
           }
@@ -189,6 +202,11 @@ export default function AccountScreen() {
   };
 
   const handleChangePassword = async () => {
+    if (savingPassword) return;
+    if (!currentPassword) {
+      Alert.alert('Current Password Required', 'Enter your current password to continue.');
+      return;
+    }
     if (newPassword.length < 12) {
       Alert.alert('Weak Password', 'New password must be at least 12 characters.');
       return;
@@ -216,9 +234,17 @@ export default function AccountScreen() {
   };
 
   const handleLogout = async () => {
-    await logout();
-    resetChatStore();
-    router.replace('/(auth)/welcome');
+    if (signingOut) return;
+    setSigningOut(true);
+    try {
+      await logout();
+      resetChatStore();
+      router.replace('/(auth)/welcome');
+    } catch (err) {
+      Alert.alert('Sign Out Failed', err instanceof Error ? err.message : 'Unable to sign out cleanly.');
+    } finally {
+      setSigningOut(false);
+    }
   };
 
   return (
@@ -240,7 +266,8 @@ export default function AccountScreen() {
           </Pressable>
         </View>
 
-        <ScrollView contentContainerStyle={styles.scroll}>
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1 }}>
+          <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
           {/* Identity & Profile Photo */}
           <GlassCard style={styles.card} accentBorder>
             <View style={styles.avatarCenter}>
@@ -280,7 +307,7 @@ export default function AccountScreen() {
             </View>
 
             {user?.avatarUrl ? (
-              <Pressable onPress={handleRemovePhoto} style={styles.removePhotoBtn}>
+              <Pressable disabled={photoBusy} onPress={handleRemovePhoto} style={[styles.removePhotoBtn, photoBusy && { opacity: 0.55 }]}>
                 <Trash2 size={14} color={palette.error} />
                 <Text style={{ color: palette.error, fontSize: 13, fontWeight: '700' }}>
                   Remove Profile Photo
@@ -338,19 +365,37 @@ export default function AccountScreen() {
             </View>
             <GlassInput
               label="Current Password"
-              secureTextEntry
+              secureTextEntry={!showCurrentPw}
               value={currentPassword}
               onChangeText={setCurrentPassword}
+              rightElement={
+                <Pressable onPress={() => setShowCurrentPw((v) => !v)} hitSlop={8}>
+                  {showCurrentPw ? (
+                    <EyeOff size={18} color={palette.textMuted} />
+                  ) : (
+                    <Eye size={18} color={palette.textMuted} />
+                  )}
+                </Pressable>
+              }
             />
             <GlassInput
               label="New Password (12+ chars)"
-              secureTextEntry
+              secureTextEntry={!showNewPw}
               value={newPassword}
               onChangeText={setNewPassword}
+              rightElement={
+                <Pressable onPress={() => setShowNewPw((v) => !v)} hitSlop={8}>
+                  {showNewPw ? (
+                    <EyeOff size={18} color={palette.textMuted} />
+                  ) : (
+                    <Eye size={18} color={palette.textMuted} />
+                  )}
+                </Pressable>
+              }
             />
             <GlassInput
               label="Confirm New Password"
-              secureTextEntry
+              secureTextEntry={!showNewPw}
               value={confirmPw}
               onChangeText={setConfirmPw}
             />
@@ -378,6 +423,7 @@ export default function AccountScreen() {
             </Text>
             <DangerButton
               title="Sign Out"
+              loading={signingOut}
               onPress={() =>
                 Alert.alert('Log Out of HEYVO?', 'Your device session and local cache will be cleared.', [
                   { text: 'Cancel', style: 'cancel' },
@@ -386,7 +432,8 @@ export default function AccountScreen() {
               }
             />
           </GlassCard>
-        </ScrollView>
+          </ScrollView>
+        </KeyboardAvoidingView>
       </SafeAreaView>
     </SettingsAmbientBackground>
   );

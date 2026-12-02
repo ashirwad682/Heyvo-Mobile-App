@@ -2,10 +2,12 @@
  * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
  * Proprietary Software — HEYVO Mobile Application.
  */
-import React, { useEffect, useState } from 'react';
+import React, { memo, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Image,
+  Linking,
   Modal,
   Pressable,
   StyleSheet,
@@ -137,11 +139,12 @@ const InlineVideoPlayer: React.FC<{ uri: string }> = ({ uri }) => {
   );
 };
 
-export const EncryptedAttachmentView: React.FC<{
+export const EncryptedAttachmentView = memo<{
   attachment: EncryptedMediaAttachment;
   isMine: boolean;
-}> = ({ attachment, isMine }) => {
+}>(({ attachment, isMine }) => {
   const palette = useThemeStore((s) => s.palette);
+  const mountedRef = useRef(true);
   const [localUri, setLocalUri] = useState<string | null>(() =>
     getCachedMediaUri(attachment.mediaId),
   );
@@ -149,18 +152,28 @@ export const EncryptedAttachmentView: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const [lightbox, setLightbox] = useState(false);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const isImage = attachment.mimeType.startsWith('image/');
   const isAudio = attachment.mimeType.startsWith('audio/');
   const isVideo = attachment.mimeType.startsWith('video/');
 
-  const loadMedia = async () => {
+  const loadMedia = async (): Promise<string | null> => {
     const cached = getCachedMediaUri(attachment.mediaId);
     if (cached) {
-      setLocalUri(cached);
-      return;
+      if (mountedRef.current) setLocalUri(cached);
+      return cached;
     }
-    setLoading(true);
-    setError(null);
+    if (loading) return null;
+    if (mountedRef.current) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const cipherBytes = await api.downloadEncryptedBinary(attachment.mediaId);
       const plainBytes = decryptMediaBytes({
@@ -176,11 +189,19 @@ export const EncryptedAttachmentView: React.FC<{
       );
       await cacheFile.write(plainBytes);
       setCachedMediaUri(attachment.mediaId, cacheFile.uri);
-      setLocalUri(cacheFile.uri);
+      if (mountedRef.current) {
+        setLocalUri(cacheFile.uri);
+      }
+      return cacheFile.uri;
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to decrypt media.');
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : 'Unable to decrypt media.');
+      }
+      return null;
     } finally {
-      setLoading(false);
+      if (mountedRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -192,13 +213,28 @@ export const EncryptedAttachmentView: React.FC<{
   }, [attachment.mediaId]);
 
   const handleOpenDocument = async () => {
-    if (!localUri) {
-      await loadMedia();
+    if (loading) return;
+    let targetUri = getCachedMediaUri(attachment.mediaId) || localUri;
+    if (!targetUri) {
+      targetUri = await loadMedia();
     }
-    const targetUri = getCachedMediaUri(attachment.mediaId) || localUri;
-    if (targetUri) {
+    if (!targetUri) {
+      Alert.alert('Attachment Unavailable', 'Unable to decrypt and open this file right now.');
+      return;
+    }
+    try {
       const f = new File(targetUri);
-      await File.preview(f).catch(() => undefined);
+      await File.preview(f);
+    } catch {
+      const canOpen = await Linking.canOpenURL(targetUri).catch(() => false);
+      if (canOpen) {
+        await Linking.openURL(targetUri).catch(() => undefined);
+      } else {
+        Alert.alert(
+          'Decrypted Locally',
+          `File "${attachment.fileName}" is decrypted in local cache, but no preview handler is installed on this device.`,
+        );
+      }
     }
   };
 
@@ -307,7 +343,7 @@ export const EncryptedAttachmentView: React.FC<{
       </View>
     </Pressable>
   );
-};
+});
 
 const styles = StyleSheet.create({
   loadingBox: {

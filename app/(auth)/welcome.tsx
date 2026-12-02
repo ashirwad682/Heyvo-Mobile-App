@@ -3,20 +3,20 @@
  * Proprietary Software — HEYVO Mobile Application.
  */
 import React, { useState } from 'react';
-import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { KeyRound, Lock, PhoneCall, Server, ShieldCheck, Timer, X } from 'lucide-react-native';
+import { KeyRound, Lock, PhoneCall, Server, ShieldCheck, Timer } from 'lucide-react-native';
 import {
   E2EEBadge,
   GlassBackground,
   GlassCard,
-  GlassInput,
   HeyvoLogoMark,
   PrimaryButton,
   SecondaryButton,
 } from '../../src/components/GlassPrimitives';
-import { getApiOrigin, setRuntimeServerUrlOverride } from '../../src/services/config';
+import { ServerConfigModal } from '../../src/components/ServerConfigModal';
+import { getApiOrigin } from '../../src/services/config';
 import { useThemeStore } from '../../src/store/useThemeStore';
 import { useResponsiveLayout } from '../../src/theme/responsive';
 import { RADII, SPACING } from '../../src/theme/tokens';
@@ -26,18 +26,7 @@ export default function WelcomeScreen() {
   const palette = useThemeStore((s) => s.palette);
   const layout = useResponsiveLayout();
   const [serverModal, setServerModal] = useState(false);
-  const [serverUrl, setServerUrl] = useState(getApiOrigin());
-  const [serverErr, setServerErr] = useState<string | null>(null);
-
-  const handleSaveServerUrl = async () => {
-    setServerErr(null);
-    try {
-      await setRuntimeServerUrlOverride(serverUrl.trim() || null);
-      setServerModal(false);
-    } catch (err) {
-      setServerErr(err instanceof Error ? err.message : 'Invalid server URL');
-    }
-  };
+  const [originLabel, setOriginLabel] = useState(() => getApiOrigin());
 
   return (
     <GlassBackground>
@@ -106,16 +95,12 @@ export default function WelcomeScreen() {
             </View>
 
             <Pressable
-              onPress={() => {
-                setServerUrl(getApiOrigin());
-                setServerErr(null);
-                setServerModal(true);
-              }}
+              onPress={() => setServerModal(true)}
               style={[styles.serverPill, { borderColor: palette.borderSubtle }]}
             >
               <Server size={14} color={palette.textMuted} />
               <Text style={[styles.serverText, { color: palette.textMuted }]}>
-                Server: {getApiOrigin()}
+                Server: {originLabel}
               </Text>
             </Pressable>
 
@@ -125,39 +110,17 @@ export default function WelcomeScreen() {
           </View>
         </ScrollView>
 
-        <Modal visible={serverModal} transparent statusBarTranslucent animationType="fade" onRequestClose={() => setServerModal(false)}>
-          <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.modalBackdrop}>
-            <GlassCard style={[styles.modalBox, { backgroundColor: palette.bgElevated, maxWidth: 460, width: '100%', alignSelf: 'center' }]} accentBorder>
-              <View style={styles.modalHeader}>
-                <Text style={[styles.modalTitle, { color: palette.textPrimary }]}>Backend Server URL</Text>
-                <Pressable onPress={() => setServerModal(false)}>
-                  <X size={20} color={palette.textSecondary} />
-                </Pressable>
-              </View>
-              <GlassInput
-                label="HEYVO Backend Origin"
-                value={serverUrl}
-                onChangeText={setServerUrl}
-                autoCapitalize="none"
-                autoCorrect={false}
-                placeholder="https://api.yourdomain.com"
-                errorText={serverErr}
-              />
-              <View style={{ flexDirection: 'row', gap: 10 }}>
-                <SecondaryButton
-                  title="Reset Default"
-                  onPress={async () => {
-                    await setRuntimeServerUrlOverride(null);
-                    setServerUrl(getApiOrigin());
-                    setServerModal(false);
-                  }}
-                  style={{ flex: 1 }}
-                />
-                <PrimaryButton title="Save" onPress={handleSaveServerUrl} style={{ flex: 1 }} />
-              </View>
-            </GlassCard>
-          </KeyboardAvoidingView>
-        </Modal>
+        <ServerConfigModal
+          visible={serverModal}
+          onClose={() => {
+            setServerModal(false);
+            setOriginLabel(getApiOrigin());
+          }}
+          onSaved={(newOrigin) => {
+            setOriginLabel(newOrigin);
+            setServerModal(false);
+          }}
+        />
       </SafeAreaView>
     </GlassBackground>
   );

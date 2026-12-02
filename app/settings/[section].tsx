@@ -7,7 +7,9 @@ import {
   ActivityIndicator,
   Alert,
   BackHandler,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -174,7 +176,8 @@ export default function SettingsSectionScreen() {
           </ScrollView>
         ) : null}
 
-        <ScrollView contentContainerStyle={styles.scroll}>
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1 }}>
+          <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
           {section === 'account' ? <AccountSection /> : null}
           {section === 'app-lock' ? <AppLockSection /> : null}
           {section === 'appearance' ? <AppearanceSection /> : null}
@@ -184,7 +187,8 @@ export default function SettingsSectionScreen() {
           {section === 'notifications' ? <NotificationsSection /> : null}
           {section === 'storage' ? <StorageAndChatDeletionSection /> : null}
           {section === 'about' ? <AboutSection /> : null}
-        </ScrollView>
+          </ScrollView>
+        </KeyboardAvoidingView>
       </SafeAreaView>
     </SettingsAmbientBackground>
   );
@@ -200,6 +204,11 @@ const AccountSection: React.FC = () => {
   const [saving, setSaving] = useState(false);
 
   const handleChangePassword = async () => {
+    if (saving) return;
+    if (!currentPassword) {
+      Alert.alert('Current Password Required', 'Enter your current password to continue.');
+      return;
+    }
     if (newPassword.length < 12) {
       Alert.alert('Weak Password', 'New password must be at least 12 characters.');
       return;
@@ -503,9 +512,16 @@ const AppLockSection: React.FC = () => {
       </GlassCard>
 
       {/* Change PIN Modal */}
-      <Modal visible={showPinModal} transparent animationType="slide">
-        <View style={styles.modalBackdrop}>
-          <GlassCard style={styles.modalCard}>
+      <Modal
+        visible={showPinModal}
+        transparent
+        animationType="slide"
+        onRequestClose={() => {
+          if (!isSavingPin) setShowPinModal(false);
+        }}
+      >
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.modalBackdrop}>
+          <GlassCard style={[styles.modalCard, { backgroundColor: palette.bgElevated }]} accentBorder>
             <Text style={[styles.cardTitle, { color: palette.textPrimary, marginBottom: 4 }]}>Change App Lock PIN</Text>
             <Text style={{ color: palette.textSecondary, fontSize: 13, marginBottom: 14 }}>
               Enter your current PIN, followed by your new 4 to 8 digit PIN.
@@ -539,11 +555,21 @@ const AppLockSection: React.FC = () => {
             {pinError ? <Text style={{ color: palette.error, fontSize: 12.5, marginTop: 4 }}>{pinError}</Text> : null}
 
             <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
-              <SecondaryButton title="Cancel" onPress={() => setShowPinModal(false)} disabled={isSavingPin} />
-              <PrimaryButton title="Save PIN" onPress={handleSaveNewPin} loading={isSavingPin} />
+              <SecondaryButton
+                title="Cancel"
+                onPress={() => setShowPinModal(false)}
+                disabled={isSavingPin}
+                style={{ flex: 1 }}
+              />
+              <PrimaryButton
+                title="Save PIN"
+                onPress={handleSaveNewPin}
+                loading={isSavingPin}
+                style={{ flex: 1 }}
+              />
             </View>
           </GlassCard>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );
@@ -666,26 +692,49 @@ const PrivacySection: React.FC = () => {
   >([]);
   const [events, setEvents] = useState<SecurityEventItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [updatingPrivacy, setUpdatingPrivacy] = useState(false);
+  const [unblockingId, setUnblockingId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  useEffect(() => {
-    Promise.all([
-      api.get<{ blockedUsers: Array<{ id: string; username: string; phoneNumberMasked: string }> }>(
-        '/users/blocked',
-      ),
-      api.get<{ events: SecurityEventItem[] }>('/users/me/security-events'),
-    ])
-      .then(([bRes, eRes]) => {
-        setBlockedUsers(bRes.blockedUsers);
-        setEvents(eRes.events.slice(0, 12));
-      })
-      .finally(() => setLoading(false));
+  const loadPrivacy = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const [bRes, eRes] = await Promise.all([
+        api.get<{ blockedUsers: Array<{ id: string; username: string; phoneNumberMasked: string }> }>(
+          '/users/blocked',
+        ),
+        api.get<{ events: SecurityEventItem[] }>('/users/me/security-events'),
+      ]);
+      setBlockedUsers(bRes.blockedUsers);
+      setEvents(eRes.events.slice(0, 12));
+    } catch (err) {
+      setLoadError(err instanceof ApiError ? err.message : 'Unable to load privacy details.');
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
-  const cycleVisibility = (field: 'onlineStatusVisibility' | 'lastSeenVisibility') => {
-    const order: PrivacyVisibility[] = ['everyone', 'contacts', 'nobody'];
-    const current = user?.privacySettings?.[field] ?? 'contacts';
-    const next = order[(order.indexOf(current) + 1) % order.length];
-    void updatePrivacySettings({ [field]: next });
+  useEffect(() => {
+    void loadPrivacy();
+  }, [loadPrivacy]);
+
+  const cycleVisibility = async (field: 'onlineStatusVisibility' | 'lastSeenVisibility') => {
+    if (updatingPrivacy) return;
+    setUpdatingPrivacy(true);
+    try {
+      const order: PrivacyVisibility[] = ['everyone', 'contacts', 'nobody'];
+      const current = user?.privacySettings?.[field] ?? 'contacts';
+      const next = order[(order.indexOf(current) + 1) % order.length];
+      await updatePrivacySettings({ [field]: next });
+    } catch (err) {
+      Alert.alert(
+        'Privacy Update Failed',
+        err instanceof Error ? err.message : 'Unable to update privacy setting.',
+      );
+    } finally {
+      setUpdatingPrivacy(false);
+    }
   };
 
   return (
@@ -693,8 +742,9 @@ const PrivacySection: React.FC = () => {
       <GlassCard style={styles.card} accentBorder>
         <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>Presence & Receipts</Text>
         <Pressable
-          onPress={() => cycleVisibility('onlineStatusVisibility')}
-          style={[styles.rowBtn, { borderColor: palette.borderSubtle }]}
+          disabled={updatingPrivacy}
+          onPress={() => void cycleVisibility('onlineStatusVisibility')}
+          style={[styles.rowBtn, { borderColor: palette.borderSubtle, opacity: updatingPrivacy ? 0.65 : 1 }]}
         >
           <Text style={{ fontWeight: '600', color: palette.textPrimary }}>Online Status</Text>
           <Text style={{ fontWeight: '700', color: palette.primary, textTransform: 'capitalize' }}>
@@ -703,8 +753,9 @@ const PrivacySection: React.FC = () => {
         </Pressable>
 
         <Pressable
-          onPress={() => cycleVisibility('lastSeenVisibility')}
-          style={[styles.rowBtn, { borderColor: palette.borderSubtle }]}
+          disabled={updatingPrivacy}
+          onPress={() => void cycleVisibility('lastSeenVisibility')}
+          style={[styles.rowBtn, { borderColor: palette.borderSubtle, opacity: updatingPrivacy ? 0.65 : 1 }]}
         >
           <Text style={{ fontWeight: '600', color: palette.textPrimary }}>Last Seen Timestamp</Text>
           <Text style={{ fontWeight: '700', color: palette.primary, textTransform: 'capitalize' }}>
@@ -717,8 +768,22 @@ const PrivacySection: React.FC = () => {
             Send Read Receipts
           </Text>
           <Switch
+            disabled={updatingPrivacy}
             value={user?.privacySettings.readReceiptsEnabled ?? true}
-            onValueChange={(val) => void updatePrivacySettings({ readReceiptsEnabled: val })}
+            onValueChange={async (val) => {
+              if (updatingPrivacy) return;
+              setUpdatingPrivacy(true);
+              try {
+                await updatePrivacySettings({ readReceiptsEnabled: val });
+              } catch (err) {
+                Alert.alert(
+                  'Privacy Update Failed',
+                  err instanceof Error ? err.message : 'Unable to update read receipt preference.',
+                );
+              } finally {
+                setUpdatingPrivacy(false);
+              }
+            }}
           />
         </View>
       </GlassCard>
@@ -729,6 +794,11 @@ const PrivacySection: React.FC = () => {
         </Text>
         {loading ? (
           <ActivityIndicator color={palette.primary} />
+        ) : loadError ? (
+          <View style={{ gap: 10 }}>
+            <Text style={{ color: palette.error, fontSize: 13 }}>{loadError}</Text>
+            <SecondaryButton title="Retry" onPress={() => void loadPrivacy()} />
+          </View>
         ) : blockedUsers.length === 0 ? (
           <Text style={{ color: palette.textMuted, fontSize: 13 }}>No blocked contacts.</Text>
         ) : (
@@ -736,12 +806,26 @@ const PrivacySection: React.FC = () => {
             <View key={b.id} style={[styles.rowBtn, { borderColor: palette.borderSubtle }]}>
               <Text style={{ fontWeight: '700', color: palette.textPrimary }}>@{b.username}</Text>
               <Pressable
+                disabled={unblockingId === b.id}
                 onPress={async () => {
-                  await api.delete(`/users/block/${b.id}`);
-                  setBlockedUsers((prev) => prev.filter((x) => x.id !== b.id));
+                  if (unblockingId) return;
+                  setUnblockingId(b.id);
+                  try {
+                    await api.delete(`/users/block/${b.id}`);
+                    setBlockedUsers((prev) => prev.filter((x) => x.id !== b.id));
+                  } catch (err) {
+                    Alert.alert(
+                      'Unblock Failed',
+                      err instanceof ApiError ? err.message : 'Unable to unblock contact.',
+                    );
+                  } finally {
+                    setUnblockingId(null);
+                  }
                 }}
               >
-                <Text style={{ color: palette.primary, fontWeight: '700' }}>Unblock</Text>
+                <Text style={{ color: palette.primary, fontWeight: '700' }}>
+                  {unblockingId === b.id ? 'Unblocking…' : 'Unblock'}
+                </Text>
               </Pressable>
             </View>
           ))
@@ -773,9 +857,12 @@ const DevicesSection: React.FC = () => {
   >([]);
   const [pairingCodeInput, setPairingCodeInput] = useState('');
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [approvingId, setApprovingId] = useState<string | null>(null);
 
   const load = async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const [sessRes, pairRes] = await Promise.all([
         api.get<{ devices: DeviceSessionInfo[] }>('/auth/sessions'),
@@ -790,6 +877,8 @@ const DevicesSection: React.FC = () => {
       ]);
       setDevices(sessRes.devices);
       setPairings(pairRes.requests);
+    } catch (err) {
+      setLoadError(err instanceof ApiError ? err.message : 'Unable to load linked devices.');
     } finally {
       setLoading(false);
     }
@@ -809,8 +898,15 @@ const DevicesSection: React.FC = () => {
           text: 'Revoke',
           style: 'destructive',
           onPress: async () => {
-            await api.delete(`/auth/sessions/${device.deviceId}`);
-            await load();
+            try {
+              await api.delete(`/auth/sessions/${device.deviceId}`);
+              await load();
+            } catch (err) {
+              Alert.alert(
+                'Revoke Failed',
+                err instanceof ApiError ? err.message : 'Unable to revoke device session.',
+              );
+            }
           },
         },
       ],
@@ -843,7 +939,15 @@ const DevicesSection: React.FC = () => {
               </View>
               <PrimaryButton
                 title="Approve"
+                loading={approvingId === p.id}
+                disabled={approvingId !== null}
                 onPress={async () => {
+                  if (approvingId) return;
+                  if (!pairingCodeInput.trim()) {
+                    Alert.alert('Verification Code Required', 'Enter the 8-character code displayed on the new device.');
+                    return;
+                  }
+                  setApprovingId(p.id);
                   try {
                     await api.post('/keys/pairing/approve', {
                       requestId: p.id,
@@ -853,6 +957,8 @@ const DevicesSection: React.FC = () => {
                     await load();
                   } catch (err) {
                     Alert.alert('Pairing Failed', err instanceof ApiError ? err.message : 'Invalid code');
+                  } finally {
+                    setApprovingId(null);
                   }
                 }}
               />
@@ -865,6 +971,11 @@ const DevicesSection: React.FC = () => {
         <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>Linked Devices</Text>
         {loading ? (
           <ActivityIndicator color={palette.primary} />
+        ) : loadError ? (
+          <View style={{ gap: 10 }}>
+            <Text style={{ color: palette.error, fontSize: 13 }}>{loadError}</Text>
+            <SecondaryButton title="Retry" onPress={() => void load()} />
+          </View>
         ) : (
           devices.map((d) => (
             <View
@@ -900,6 +1011,22 @@ const NotificationsSection: React.FC = () => {
   const palette = useThemeStore((s) => s.palette);
   const pushPreferences = useAuthStore((s) => s.pushPreferences);
   const updatePushPreferences = useAuthStore((s) => s.updatePushPreferences);
+  const [savingPush, setSavingPush] = useState(false);
+
+  const togglePush = async (patch: Partial<typeof pushPreferences>) => {
+    if (savingPush) return;
+    setSavingPush(true);
+    try {
+      await updatePushPreferences(patch);
+    } catch (err) {
+      Alert.alert(
+        'Notification Settings Error',
+        err instanceof Error ? err.message : 'Unable to save push preferences.',
+      );
+    } finally {
+      setSavingPush(false);
+    }
+  };
 
   return (
     <View style={styles.sectionStack}>
@@ -917,8 +1044,9 @@ const NotificationsSection: React.FC = () => {
             Enable Push Notifications
           </Text>
           <Switch
+            disabled={savingPush}
             value={pushPreferences.notificationsEnabled}
-            onValueChange={(val) => void updatePushPreferences({ notificationsEnabled: val })}
+            onValueChange={(val) => void togglePush({ notificationsEnabled: val })}
           />
         </View>
 
@@ -927,8 +1055,9 @@ const NotificationsSection: React.FC = () => {
             Incoming Voice & Video Call Rings (PushKit / FCM)
           </Text>
           <Switch
+            disabled={savingPush}
             value={pushPreferences.callNotificationsEnabled}
-            onValueChange={(val) => void updatePushPreferences({ callNotificationsEnabled: val })}
+            onValueChange={(val) => void togglePush({ callNotificationsEnabled: val })}
           />
         </View>
 
@@ -937,8 +1066,9 @@ const NotificationsSection: React.FC = () => {
             Show Sender @username in Banner
           </Text>
           <Switch
+            disabled={savingPush}
             value={pushPreferences.showMessagePreview}
-            onValueChange={(val) => void updatePushPreferences({ showMessagePreview: val })}
+            onValueChange={(val) => void togglePush({ showMessagePreview: val })}
           />
         </View>
       </GlassCard>
@@ -1017,7 +1147,17 @@ const StorageAndChatDeletionSection: React.FC = () => {
                       {
                         text: 'Clear History',
                         style: 'destructive',
-                        onPress: () => void deleteConversationWithPeer(c.peer.id, 'me'),
+                        onPress: async () => {
+                          try {
+                            await deleteConversationWithPeer(c.peer.id, 'me');
+                            refreshStats();
+                          } catch (err) {
+                            Alert.alert(
+                              'Clear History Failed',
+                              err instanceof Error ? err.message : 'Unable to clear chat history.',
+                            );
+                          }
+                        },
                       },
                     ],
                   )
@@ -1062,12 +1202,18 @@ const StorageAndChatDeletionSection: React.FC = () => {
                 title="Confirm Clear All Chats"
                 loading={deleting}
                 onPress={async () => {
+                  if (deleting) return;
                   setDeleting(true);
                   try {
                     await deleteAllConversations();
                     await clearAllOfflineCache();
                     refreshStats();
                     setConfirmAllModal(false);
+                  } catch (err) {
+                    Alert.alert(
+                      'Clear All Chats Failed',
+                      err instanceof Error ? err.message : 'Unable to clear all conversations.',
+                    );
                   } finally {
                     setDeleting(false);
                   }
@@ -1508,6 +1654,7 @@ const AboutSection: React.FC = () => {
   const [policy, setPolicy] = useState<Record<string, unknown> | null>(null);
   const [serverInput, setServerInput] = useState(getApiOrigin());
   const [errMsg, setErrMsg] = useState<string | null>(null);
+  const [savingServerUrl, setSavingServerUrl] = useState(false);
   const [updateNote, setUpdateNote] = useState<string | null>(null);
 
   const installed = useAppUpdateStore((s) => s.installed);
@@ -1607,22 +1754,36 @@ const AboutSection: React.FC = () => {
         <View style={{ flexDirection: 'row', gap: 10 }}>
           <SecondaryButton
             title="Reset Default"
+            disabled={savingServerUrl}
             onPress={async () => {
-              await setRuntimeServerUrlOverride(null);
-              setServerInput(getApiOrigin());
-              setErrMsg(null);
+              if (savingServerUrl) return;
+              setSavingServerUrl(true);
+              try {
+                await setRuntimeServerUrlOverride(null);
+                setServerInput(getApiOrigin());
+                setErrMsg(null);
+                reconnectSocket();
+              } finally {
+                setSavingServerUrl(false);
+              }
             }}
             style={{ flex: 1 }}
           />
           <PrimaryButton
             title="Apply URL"
+            loading={savingServerUrl}
             onPress={async () => {
+              if (savingServerUrl) return;
               setErrMsg(null);
+              setSavingServerUrl(true);
               try {
                 await setRuntimeServerUrlOverride(serverInput);
-                Alert.alert('Saved', 'Server URL updated. Restart or sign in again to connect.');
+                reconnectSocket();
+                Alert.alert('Saved', 'Server URL updated and socket reconnected.');
               } catch (err) {
                 setErrMsg(err instanceof Error ? err.message : 'Invalid URL');
+              } finally {
+                setSavingServerUrl(false);
               }
             }}
             style={{ flex: 1 }}

@@ -3,7 +3,7 @@
  * Proprietary Software — HEYVO Mobile Application.
  */
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, BackHandler, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
@@ -46,6 +46,19 @@ export default function CallLogDetailScreen() {
   );
   const [loading, setLoading] = useState(!entry);
   const [deleting, setDeleting] = useState(false);
+  const [callingType, setCallingType] = useState<'audio' | 'video' | null>(null);
+
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (router.canGoBack()) {
+        router.back();
+      } else {
+        router.replace('/(tabs)/calls');
+      }
+      return true;
+    });
+    return () => sub.remove();
+  }, [router]);
 
   useEffect(() => {
     if (!callLogId) return;
@@ -57,7 +70,7 @@ export default function CallLogDetailScreen() {
   }, [callLogId]);
 
   const handleDelete = () => {
-    if (!entry) return;
+    if (!entry || deleting) return;
     Alert.alert(
       'Delete Call Log',
       'Remove this entry strictly from your call history without affecting your messages?',
@@ -70,7 +83,13 @@ export default function CallLogDetailScreen() {
             setDeleting(true);
             try {
               await deleteSingleLog(entry.id);
-              router.back();
+              if (router.canGoBack()) {
+                router.back();
+              } else {
+                router.replace('/(tabs)/calls');
+              }
+            } catch (err) {
+              Alert.alert('Unable to Delete', err instanceof Error ? err.message : 'Could not delete call log.');
             } finally {
               setDeleting(false);
             }
@@ -81,20 +100,31 @@ export default function CallLogDetailScreen() {
   };
 
   const handleCallback = async (callType: 'audio' | 'video') => {
-    if (!entry) return;
-    const callId = await initiateCall({
-      conversationId: entry.conversationId,
-      peer: {
-        id: entry.contact.id,
-        username: entry.contact.username,
-        displayName: entry.contact.displayName,
-        avatarUrl: entry.contact.avatarUrl ?? null,
-        phoneVerified: entry.contact.phoneVerified,
-      },
-      callType,
-    });
-    if (callId) {
-      router.push(`/call/${callType}/${callId}`);
+    if (!entry || callingType !== null) return;
+    setCallingType(callType);
+    try {
+      const callId = await initiateCall({
+        conversationId: entry.conversationId,
+        peer: {
+          id: entry.contact.id,
+          username: entry.contact.username,
+          displayName: entry.contact.displayName,
+          avatarUrl: entry.contact.avatarUrl ?? null,
+          phoneVerified: entry.contact.phoneVerified,
+        },
+        callType,
+      });
+      if (callId) {
+        router.push(`/call/${callType}/${callId}`);
+      } else {
+        const err = useCallStore.getState().callError;
+        if (err) {
+          Alert.alert('Call Unavailable', err);
+          useCallStore.getState().clearError();
+        }
+      }
+    } finally {
+      setCallingType(null);
     }
   };
 
@@ -102,12 +132,15 @@ export default function CallLogDetailScreen() {
     <GlassBackground>
       <SafeAreaView style={{ flex: 1 }}>
         <View style={styles.header}>
-          <Pressable onPress={() => router.back()} style={styles.backBtn}>
+          <Pressable
+            onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)/calls'))}
+            style={styles.backBtn}
+          >
             <ArrowLeft size={22} color={palette.textPrimary} />
             <Text style={[styles.headerTitle, { color: palette.textPrimary }]}>Call Details</Text>
           </Pressable>
           {entry ? (
-            <Pressable onPress={handleDelete} hitSlop={8}>
+            <Pressable disabled={deleting} onPress={handleDelete} hitSlop={8} style={{ opacity: deleting ? 0.5 : 1 }}>
               <Trash2 size={20} color={palette.error} />
             </Pressable>
           ) : null}
@@ -170,12 +203,16 @@ export default function CallLogDetailScreen() {
               <PrimaryButton
                 title="Voice Call"
                 onPress={() => void handleCallback('audio')}
+                loading={callingType === 'audio'}
+                disabled={callingType !== null}
                 icon={<Phone size={16} color="#FFFFFF" />}
                 style={{ flex: 1 }}
               />
               <SecondaryButton
                 title="Video Call"
                 onPress={() => void handleCallback('video')}
+                loading={callingType === 'video'}
+                disabled={callingType !== null}
                 icon={<Video size={16} color={palette.primary} />}
                 style={{ flex: 1 }}
               />

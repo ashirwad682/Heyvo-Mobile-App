@@ -2,10 +2,12 @@
  * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
  * Proprietary Software — HEYVO Mobile Application.
  */
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -45,6 +47,14 @@ export const ServerConfigModal: React.FC<ServerConfigModalProps> = ({
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (visible) {
+      setUrlInput(getApiOrigin());
+      setTestResult(null);
+      setError(null);
+    }
+  }, [visible]);
 
   const handleTest = async (testTarget: string) => {
     setTesting(true);
@@ -121,8 +131,8 @@ export const ServerConfigModal: React.FC<ServerConfigModalProps> = ({
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <View style={styles.backdrop}>
-        <GlassCard style={[styles.card, { backgroundColor: palette.glassStrong }]} accentBorder>
+      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.backdrop}>
+        <GlassCard style={[styles.card, { backgroundColor: palette.bgElevated }]} accentBorder>
           <View style={styles.headerRow}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
               <Server size={20} color={palette.primary} />
@@ -210,7 +220,7 @@ export const ServerConfigModal: React.FC<ServerConfigModalProps> = ({
             disabled={saving || testing}
           />
         </GlassCard>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 };

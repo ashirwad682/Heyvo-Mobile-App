@@ -128,15 +128,15 @@ export function getInstalledAppVersion(): InstalledVersionInfo {
   const version =
     (nativeVersion && parseSemver(nativeVersion) ? nativeVersion : null) ??
     (configVersion && parseSemver(configVersion) ? configVersion : null) ??
-    '1.1.1';
+    '1.2.0';
   const buildNumber =
     Application.nativeBuildVersion?.trim() ||
     (Platform.OS === 'ios'
       ? Constants.expoConfig?.ios?.buildNumber
       : Constants.expoConfig?.android?.versionCode
         ? String(Constants.expoConfig.android.versionCode)
-        : '4') ||
-    '4';
+        : '5') ||
+    '5';
   return { version, buildNumber };
 }
 

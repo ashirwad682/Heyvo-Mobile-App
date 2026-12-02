@@ -2,11 +2,13 @@
  * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
  * Proprietary Software — HEYVO Mobile Application.
  */
-import React, { useEffect, useState } from 'react';
+import React, { memo, useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   FlatList,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -24,6 +26,7 @@ import {
   Search,
   Trash2,
   Video,
+  X,
 } from 'lucide-react-native';
 import {
   CALL_LOG_FILTER_LABELS,
@@ -68,31 +71,55 @@ export default function CallsScreen() {
 
   const [clearModalVisible, setClearModalVisible] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [startingCallId, setStartingCallId] = useState<string | null>(null);
 
   useEffect(() => {
     void loadCallLogs(true);
   }, [loadCallLogs]);
 
-  const handleStartCall = async (entry: CallLogEntry, callType: 'audio' | 'video') => {
-    const callId = await initiateCall({
-      conversationId: entry.conversationId,
-      peer: {
-        id: entry.contact.id,
-        username: entry.contact.username,
-        phoneVerified: entry.contact.phoneVerified,
-      },
-      callType,
-    });
-    if (callId) {
-      router.push(`/call/${callType}/${callId}`);
-    }
-  };
+  const handleStartCall = useCallback(
+    async (entry: CallLogEntry, callType: 'audio' | 'video') => {
+      if (startingCallId) return;
+      setStartingCallId(`${entry.id}:${callType}`);
+      try {
+        const callId = await initiateCall({
+          conversationId: entry.conversationId,
+          peer: {
+            id: entry.contact.id,
+            username: entry.contact.username,
+            displayName: entry.contact.displayName,
+            avatarUrl: entry.contact.avatarUrl ?? null,
+            phoneVerified: entry.contact.phoneVerified,
+          },
+          callType,
+        });
+        if (callId) {
+          router.push(`/call/${callType}/${callId}`);
+        } else {
+          const err = useCallStore.getState().callError;
+          if (err) {
+            Alert.alert('Unable to Start Call', err);
+            useCallStore.getState().clearError();
+          }
+        }
+      } finally {
+        setStartingCallId(null);
+      }
+    },
+    [initiateCall, router, startingCallId],
+  );
 
   const handleBulkClear = async () => {
+    if (deleting) return;
     setDeleting(true);
     try {
       await bulkDeleteLogs(filter, search);
       setClearModalVisible(false);
+    } catch (err) {
+      Alert.alert(
+        'Clear Call Logs Failed',
+        err instanceof Error ? err.message : 'Unable to clear call logs. Please try again.',
+      );
     } finally {
       setDeleting(false);
     }
@@ -143,6 +170,11 @@ export default function CallsScreen() {
               placeholderTextColor={palette.textMuted}
               style={[styles.searchInput, { color: palette.textPrimary }]}
             />
+            {search.length > 0 ? (
+              <Pressable onPress={() => setSearch('')} hitSlop={8} accessibilityLabel="Clear call search">
+                <X size={16} color={palette.textMuted} />
+              </Pressable>
+            ) : null}
           </View>
 
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
@@ -178,10 +210,14 @@ export default function CallsScreen() {
         <FlatList
           data={logs}
           keyExtractor={(item) => item.id}
+          initialNumToRender={14}
+          maxToRenderPerBatch={10}
+          windowSize={7}
+          removeClippedSubviews={Platform.OS === 'android'}
           refreshing={loading}
           onRefresh={() => void loadCallLogs(true)}
           onEndReached={() => {
-            if (hasMore) void loadMore();
+            if (hasMore && !loading) void loadMore();
           }}
           onEndReachedThreshold={0.4}
           contentContainerStyle={{
@@ -206,65 +242,15 @@ export default function CallsScreen() {
             )
           }
           renderItem={({ item }) => (
-            <Pressable
-              onPress={() => router.push(`/calls/${item.id}`)}
-              style={({ pressed }) => [
-                styles.callRow,
-                {
-                  backgroundColor: palette.glassCard,
-                  borderColor: palette.glassBorder,
-                  opacity: pressed ? 0.85 : 1,
-                },
-              ]}
-            >
-              <AvatarBadge
-                username={item.contact.username}
-                displayName={item.contact.displayName}
-                avatarUrl={item.contact.avatarUrl}
-                size={44}
-                isOnline={item.contact.isOnline}
-              />
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.peerName, { color: palette.textPrimary }]}>
-                  {item.contact.displayName?.trim() || `@${item.contact.username}`}
-                </Text>
-                <View style={styles.metaRow}>
-                  {renderCallIcon(item)}
-                  <Text
-                    style={{
-                      fontSize: 12.5,
-                      color:
-                        item.callStatus === 'missed' || item.callStatus === 'declined'
-                          ? palette.error
-                          : palette.textSecondary,
-                      fontWeight: '600',
-                    }}
-                  >
-                    {item.callStatus === 'completed'
-                      ? `${item.callType === 'video' ? 'Video' : 'Audio'} · ${formatCallLogDuration(item.durationSeconds)}`
-                      : `${item.callType === 'video' ? 'Video' : 'Audio'} · ${item.callStatus}`}
-                  </Text>
-                  <Text style={{ fontSize: 12, color: palette.textMuted }}>
-                    · {formatConversationTimestamp(item.startedAt)}
-                  </Text>
-                </View>
-              </View>
-
-              <Pressable
-                onPress={() => void handleStartCall(item, 'audio')}
-                style={[styles.quickBtn, { backgroundColor: palette.primarySoft }]}
-                hitSlop={6}
-              >
-                <Phone size={16} color={palette.primary} />
-              </Pressable>
-              <Pressable
-                onPress={() => void handleStartCall(item, 'video')}
-                style={[styles.quickBtn, { backgroundColor: palette.primarySoft }]}
-                hitSlop={6}
-              >
-                <Video size={16} color={palette.primary} />
-              </Pressable>
-            </Pressable>
+            <CallLogRow
+              item={item}
+              palette={palette}
+              callIcon={renderCallIcon(item)}
+              busyCall={startingCallId}
+              onPressRow={() => router.push(`/calls/${item.id}`)}
+              onPressAudio={() => void handleStartCall(item, 'audio')}
+              onPressVideo={() => void handleStartCall(item, 'video')}
+            />
           )}
         />
 
@@ -298,6 +284,86 @@ export default function CallsScreen() {
     </GlassBackground>
   );
 }
+
+const CallLogRow = memo<{
+  item: CallLogEntry;
+  palette: ReturnType<typeof useThemeStore.getState>['palette'];
+  callIcon: React.ReactNode;
+  busyCall: string | null;
+  onPressRow: () => void;
+  onPressAudio: () => void;
+  onPressVideo: () => void;
+}>(({ item, palette, callIcon, busyCall, onPressRow, onPressAudio, onPressVideo }) => (
+  <Pressable
+    onPress={onPressRow}
+    style={({ pressed }) => [
+      styles.callRow,
+      {
+        backgroundColor: palette.glassCard,
+        borderColor: palette.glassBorder,
+        opacity: pressed ? 0.85 : 1,
+      },
+    ]}
+  >
+    <AvatarBadge
+      username={item.contact.username}
+      displayName={item.contact.displayName}
+      avatarUrl={item.contact.avatarUrl}
+      size={44}
+      isOnline={item.contact.isOnline}
+    />
+    <View style={{ flex: 1 }}>
+      <Text numberOfLines={1} style={[styles.peerName, { color: palette.textPrimary }]}>
+        {item.contact.displayName?.trim() || `@${item.contact.username}`}
+      </Text>
+      <View style={styles.metaRow}>
+        {callIcon}
+        <Text
+          style={{
+            fontSize: 12.5,
+            color:
+              item.callStatus === 'missed' || item.callStatus === 'declined'
+                ? palette.error
+                : palette.textSecondary,
+            fontWeight: '600',
+          }}
+        >
+          {item.callStatus === 'completed'
+            ? `${item.callType === 'video' ? 'Video' : 'Audio'} · ${formatCallLogDuration(item.durationSeconds)}`
+            : `${item.callType === 'video' ? 'Video' : 'Audio'} · ${item.callStatus}`}
+        </Text>
+        <Text style={{ fontSize: 12, color: palette.textMuted }}>
+          · {formatConversationTimestamp(item.startedAt)}
+        </Text>
+      </View>
+    </View>
+
+    <Pressable
+      disabled={busyCall !== null}
+      onPress={onPressAudio}
+      style={[
+        styles.quickBtn,
+        { backgroundColor: palette.primarySoft, opacity: busyCall !== null ? 0.6 : 1 },
+      ]}
+      hitSlop={6}
+      accessibilityLabel="Voice Call Back"
+    >
+      <Phone size={16} color={palette.primary} />
+    </Pressable>
+    <Pressable
+      disabled={busyCall !== null}
+      onPress={onPressVideo}
+      style={[
+        styles.quickBtn,
+        { backgroundColor: palette.primarySoft, opacity: busyCall !== null ? 0.6 : 1 },
+      ]}
+      hitSlop={6}
+      accessibilityLabel="Video Call Back"
+    >
+      <Video size={16} color={palette.primary} />
+    </Pressable>
+  </Pressable>
+));
 
 const styles = StyleSheet.create({
   header: {

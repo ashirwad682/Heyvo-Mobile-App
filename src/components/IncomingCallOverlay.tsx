@@ -2,8 +2,8 @@
  * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
  * Proprietary Software — HEYVO Mobile Application.
  */
-import React, { useEffect } from 'react';
-import { BackHandler, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { ActivityIndicator, BackHandler, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Phone, PhoneOff, ShieldCheck, Video } from 'lucide-react-native';
@@ -22,6 +22,11 @@ export const IncomingCallOverlay: React.FC = () => {
   const incomingCall = useCallStore((s) => s.incomingCall);
   const acceptIncomingCall = useCallStore((s) => s.acceptIncomingCall);
   const rejectIncomingCall = useCallStore((s) => s.rejectIncomingCall);
+  const [busyAction, setBusyAction] = useState<'accept' | 'decline' | null>(null);
+
+  useEffect(() => {
+    setBusyAction(null);
+  }, [incomingCall?.callId]);
 
   useEffect(() => {
     if (!incomingCall) return;
@@ -31,16 +36,32 @@ export const IncomingCallOverlay: React.FC = () => {
 
   if (!incomingCall) return null;
 
+  const handleDecline = async () => {
+    if (busyAction) return;
+    setBusyAction('decline');
+    try {
+      await rejectIncomingCall(incomingCall.callId, 'rejected');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleAnswer = async () => {
-    const callId = incomingCall.callId;
-    const callType = incomingCall.callType;
-    await acceptIncomingCall(callId);
-    const state = useCallStore.getState();
-    if (state.activeCall) {
-      router.push(`/call/${callType}/${callId}`);
-    } else if (state.callError) {
-      const { Alert } = await import('react-native');
-      Alert.alert('Unable to Answer Call', state.callError);
+    if (busyAction) return;
+    setBusyAction('accept');
+    try {
+      const callId = incomingCall.callId;
+      const callType = incomingCall.callType;
+      await acceptIncomingCall(callId);
+      const state = useCallStore.getState();
+      if (state.activeCall) {
+        router.push(`/call/${callType}/${callId}`);
+      } else if (state.callError) {
+        const { Alert } = await import('react-native');
+        Alert.alert('Unable to Answer Call', state.callError);
+      }
+    } finally {
+      setBusyAction(null);
     }
   };
 
@@ -82,22 +103,30 @@ export const IncomingCallOverlay: React.FC = () => {
         <View style={styles.actionsRow}>
           <View style={styles.actionCol}>
             <Pressable
-              onPress={() => void rejectIncomingCall(incomingCall.callId, 'rejected')}
-              style={[styles.circleBtn, { backgroundColor: '#EF4444' }]}
+              disabled={busyAction !== null}
+              onPress={() => void handleDecline()}
+              style={[styles.circleBtn, { backgroundColor: '#EF4444', opacity: busyAction === 'accept' ? 0.5 : 1 }]}
               accessibilityLabel="Decline Call"
             >
-              <PhoneOff size={28} color="#FFFFFF" />
+              {busyAction === 'decline' ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <PhoneOff size={28} color="#FFFFFF" />
+              )}
             </Pressable>
             <Text style={styles.actionLabel}>Decline</Text>
           </View>
 
           <View style={styles.actionCol}>
             <Pressable
+              disabled={busyAction !== null}
               onPress={() => void handleAnswer()}
-              style={[styles.circleBtn, { backgroundColor: '#22C55E' }]}
+              style={[styles.circleBtn, { backgroundColor: '#22C55E', opacity: busyAction === 'decline' ? 0.5 : 1 }]}
               accessibilityLabel="Answer Call"
             >
-              {incomingCall.callType === 'video' ? (
+              {busyAction === 'accept' ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : incomingCall.callType === 'video' ? (
                 <Video size={28} color="#FFFFFF" />
               ) : (
                 <Phone size={28} color="#FFFFFF" />

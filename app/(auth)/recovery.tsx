@@ -17,7 +17,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import { useRouter } from 'expo-router';
-import { ArrowLeft, KeyRound } from 'lucide-react-native';
+import { ArrowLeft, Check, Eye, EyeOff, KeyRound } from 'lucide-react-native';
 import {
   GlassBackground,
   GlassCard,
@@ -47,6 +47,8 @@ export default function RecoveryScreen() {
   const [revokeOtherDevices, setRevokeOtherDevices] = useState(true);
   const [rotateKey, setRotateKey] = useState(true);
   const [nextRecoveryKey, setNextRecoveryKey] = useState<string | null>(null);
+  const [showPassword, setShowPassword] = useState(false);
+  const [copiedNewKey, setCopiedNewKey] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -62,6 +64,7 @@ export default function RecoveryScreen() {
   }, [step]);
 
   const handleVerifyKey = async () => {
+    if (loading) return;
     setError(null);
     if (!identifier.trim() || !recoveryKeyInput.trim()) {
       setError('Enter both your account identifier and recovery key.');
@@ -88,6 +91,7 @@ export default function RecoveryScreen() {
   };
 
   const handleResetPassword = async () => {
+    if (loading) return;
     setError(null);
     if (newPassword.length < 12) {
       setError('New password must be at least 12 characters.');
@@ -146,7 +150,19 @@ export default function RecoveryScreen() {
             ]}
           >
             <View style={[styles.container, { maxWidth: layout.maxFormWidth }]}>
-              <Pressable onPress={() => router.back()} style={styles.backRow}>
+              <Pressable
+                onPress={() => {
+                  if (step === 'reset') {
+                    setError(null);
+                    setStep('verify');
+                  } else if (router.canGoBack()) {
+                    router.back();
+                  } else {
+                    router.replace('/(auth)/login');
+                  }
+                }}
+                style={styles.backRow}
+              >
                 <ArrowLeft size={20} color={palette.textPrimary} />
                 <Text style={[styles.backText, { color: palette.textPrimary }]}>Back</Text>
               </Pressable>
@@ -190,14 +206,23 @@ export default function RecoveryScreen() {
                       label="New Password (minimum 12 characters)"
                       value={newPassword}
                       onChangeText={setNewPassword}
-                      secureTextEntry
+                      secureTextEntry={!showPassword}
                       autoCapitalize="none"
+                      rightElement={
+                        <Pressable onPress={() => setShowPassword((v) => !v)} hitSlop={8}>
+                          {showPassword ? (
+                            <EyeOff size={18} color={palette.textMuted} />
+                          ) : (
+                            <Eye size={18} color={palette.textMuted} />
+                          )}
+                        </Pressable>
+                      }
                     />
                     <GlassInput
                       label="Confirm New Password"
                       value={confirmPw}
                       onChangeText={setConfirmPw}
-                      secureTextEntry
+                      secureTextEntry={!showPassword}
                       autoCapitalize="none"
                     />
                     <View style={styles.switchRow}>
@@ -238,8 +263,13 @@ export default function RecoveryScreen() {
                           </Text>
                         </View>
                         <SecondaryButton
-                          title="Copy New Recovery Key"
-                          onPress={() => void Clipboard.setStringAsync(nextRecoveryKey)}
+                          title={copiedNewKey ? 'Copied to Clipboard!' : 'Copy New Recovery Key'}
+                          icon={copiedNewKey ? <Check size={16} color={palette.primary} /> : undefined}
+                          onPress={async () => {
+                            await Clipboard.setStringAsync(nextRecoveryKey);
+                            setCopiedNewKey(true);
+                            setTimeout(() => setCopiedNewKey(false), 2200);
+                          }}
                         />
                       </>
                     ) : null}
