@@ -13,13 +13,24 @@ HEYVO adheres strictly to [Semantic Versioning (SemVer 2.0.0)](https://semver.or
 
 | Platform | Latest Stable Version | Build Number / Version Code | Release Date | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **Android** | `1.2.2` | `7` | December 2, 2026 | Active Stable Production |
-| **iOS** | `1.2.2` | `7` | December 2, 2026 | Active Stable Production |
+| **Android** | `2.0.0` | `8` | December 2, 2026 | Active Stable Release |
+| **iOS** | `2.0.0` | `8` | December 2, 2026 | Active Release (Unsigned IPA / Signed with Apple Secrets) |
 | **Website** | `1.2.2` | `7` | December 2, 2026 | Active Stable Production |
 
 ---
 
 ## Release Notes
+
+### [2.0.0] — 2026-12-02
+
+**Classification**: Major Release (Complete Mobile UI Redesign, Skeleton Loading, Live Typing & In-Call Messaging)
+
+#### Major Upgrades
+- **Complete UI/UX & App Lock Vault Redesign**: Replaced the legacy App Lock screen and updated all mobile screens (`Welcome`, `Login`, `Register`, `Recovery`, `Chats`, `Calls`, `Contacts`, `Settings`, `Account`, `Help`, `Call Details`, and modals) with a unified Sapphire-Indigo glass design system, native-driver circular keypad, animated error shake, `ScanFace` / `Fingerprint` biometric unlock, and consistent `ScreenHeader` navigation.
+- **Cross-Screen Skeleton Loading & Error Recovery**: Added battery- & Reduce-Motion-aware `SkeletonPrimitives` across App Boot, Chats, Directory Lookup, Chat Threads, Encrypted Attachments, Call History, Call Details, Settings sections, and Modals with `SkeletonErrorState` retry cards.
+- **Live Typing & Next-Gen Calling + In-Call Messaging**: Added 3-dot animated `TypingDots` in chat threads and Chats rows with throttled `typing:start` and `5.5s` stale auto-expiration, WebRTC quality telemetry HUD (RTT, packet loss, jitter, kbps, video FPS, ICE UDP/TCP transport), Low-Data toggle, floating translucent `ActiveCallBanner`, and In-Call Chat / Minimize controls.
+
+---
 
 ### [1.2.2] — 2026-12-02
 

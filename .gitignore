@@ -39,3 +39,8 @@ yarn-error.*
 
 # Temporary
 *.log
+release-*/
+*.apk
+*.aab
+*.ipa
+*.sha256

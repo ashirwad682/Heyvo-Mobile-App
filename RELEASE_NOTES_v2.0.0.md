@@ -34,10 +34,10 @@
 
 ---
 
-## Platform Artifacts & Verification Checklist
+## Platform Artifacts & Installation Notes
 
 ### Android (`com.heyvo.app` · `v2.0.0` · `versionCode 8`)
-- Signed APK/AAB generated with production keystore (`ANDROID_KEYSTORE_BASE64` / `release.keystore`) and verified via `apksigner` and `HEYVO-Android-v2.0.0.apk.sha256`.
+- `HEYVO-Android-v2.0.0.apk` + `HEYVO-Android-v2.0.0.apk.sha256` (local release APK signed with `debug.keystore` unless built with `release.keystore` / `ANDROID_KEYSTORE_BASE64`).
 
 ### iOS (`com.heyvo.app` · `v2.0.0` · `Build 8`)
-- Signed `.ipa` exported via `scripts/ios-export-signed.sh` + `ios/ExportOptions.plist` using paid Apple Distribution `.p12` certificate and matching `com.heyvo.app` `.mobileprovision` profile (Push Notifications & PushKit VoIP enabled), verified via `codesign --verify --deep --strict` and `HEYVO-iOS-v2.0.0.ipa.sha256`.
+- `HEYVO-iOS-v2.0.0-unsigned.ipa` + `HEYVO-iOS-v2.0.0-unsigned.ipa.sha256` + `HEYVO-iOS-v2.0.0.zip`: **unsigned** `iphoneos` (`arm64`) Release build — install by re-signing with AltStore, Sideloadly, or your Apple Developer certificate (or configure `APPLE_BUILD_CERTIFICATE_BASE64` + `APPLE_PROVISIONING_PROFILE_BASE64` in CI / `scripts/ios-export-signed.sh` to export an Apple-signed `HEYVO-iOS-v2.0.0.ipa`).
