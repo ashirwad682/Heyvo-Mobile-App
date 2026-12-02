@@ -27,7 +27,7 @@ import {
   UserPlus,
   X,
 } from 'lucide-react-native';
-import { GlassCard, SettingsAmbientBackground } from '../src/components/GlassPrimitives';
+import { GlassCard, ScreenHeader, SettingsAmbientBackground } from '../src/components/GlassPrimitives';
 import { useThemeStore } from '../src/store/useThemeStore';
 import { RADII, SPACING } from '../src/theme/tokens';
 
@@ -148,21 +148,11 @@ export default function HelpCenterScreen() {
   return (
     <SettingsAmbientBackground>
       <SafeAreaView style={{ flex: 1 }}>
-        <View
-          style={[
-            styles.header,
-            { backgroundColor: palette.glassStrong, borderBottomColor: palette.borderSubtle },
-          ]}
-        >
-          <Pressable
-            onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)/settings'))}
-            style={styles.backBtn}
-            hitSlop={8}
-          >
-            <ArrowLeft size={22} color={palette.textPrimary} />
-            <Text style={[styles.headerTitle, { color: palette.textPrimary }]}>Help Center</Text>
-          </Pressable>
-        </View>
+        <ScreenHeader
+          title="Help Center"
+          subtitle="Security, calling & account guides"
+          onBack={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)/settings'))}
+        />
 
         <ScrollView contentContainerStyle={styles.scroll}>
           <View

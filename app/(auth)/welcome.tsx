@@ -51,18 +51,21 @@ export default function WelcomeScreen() {
                 desc="Messages and media encrypt on-device with unique X3DH + Double Ratchet keys."
                 palette={palette}
               />
+              <View style={[styles.divider, { backgroundColor: palette.borderSubtle }]} />
               <FeatureRow
                 icon={<PhoneCall size={18} color={palette.primary} />}
                 title="Native Audio & Video Calling"
                 desc="Encrypted WebRTC calling with CallKit, PushKit, and Android Telecom integration."
                 palette={palette}
               />
+              <View style={[styles.divider, { backgroundColor: palette.borderSubtle }]} />
               <FeatureRow
                 icon={<Timer size={18} color={palette.primary} />}
                 title="Disappearing Timers & Auditability"
                 desc="Shared expiration policies, 60-digit safety numbers, and multi-device controls."
                 palette={palette}
               />
+              <View style={[styles.divider, { backgroundColor: palette.borderSubtle }]} />
               <FeatureRow
                 icon={<KeyRound size={18} color={palette.primary} />}
                 title="No-OTP v1 · 256-Bit Recovery Key"
@@ -119,9 +122,10 @@ const styles = StyleSheet.create({
   scroll: { flexGrow: 1, justifyContent: 'center', paddingVertical: SPACING.xl },
   inner: { width: '100%', gap: SPACING.lg },
   hero: { alignItems: 'center', gap: 10 },
-  title: { fontSize: 32, fontWeight: '800', letterSpacing: 1.5, marginTop: 2 },
-  subtitle: { fontSize: 14, lineHeight: 20, textAlign: 'center' },
-  featuresCard: { padding: SPACING.lg, gap: SPACING.md },
+  title: { fontSize: 34, fontWeight: '800', letterSpacing: 1.8, marginTop: 4 },
+  subtitle: { fontSize: 14, lineHeight: 20, textAlign: 'center', paddingHorizontal: 8 },
+  featuresCard: { padding: SPACING.lg, gap: 12 },
+  divider: { height: 1, width: '100%' },
   featureRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
   featureIcon: {
     width: 36,

@@ -36,6 +36,7 @@ import {
   GlassCard,
   GlassInput,
   PrimaryButton,
+  ScreenHeader,
   SecondaryButton,
   SettingsAmbientBackground,
 } from '../src/components/GlassPrimitives';
@@ -250,21 +251,11 @@ export default function AccountScreen() {
   return (
     <SettingsAmbientBackground>
       <SafeAreaView style={{ flex: 1 }}>
-        <View
-          style={[
-            styles.header,
-            { backgroundColor: palette.glassStrong, borderBottomColor: palette.borderSubtle },
-          ]}
-        >
-          <Pressable
-            onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)/settings'))}
-            style={styles.backBtn}
-            hitSlop={8}
-          >
-            <ArrowLeft size={22} color={palette.textPrimary} />
-            <Text style={[styles.headerTitle, { color: palette.textPrimary }]}>My Account</Text>
-          </Pressable>
-        </View>
+        <ScreenHeader
+          title="My Account"
+          subtitle={getAtHandle(user) || 'Profile & Security'}
+          onBack={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)/settings'))}
+        />
 
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1 }}>
           <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">

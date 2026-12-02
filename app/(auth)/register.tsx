@@ -291,8 +291,19 @@ export default function RegisterScreen() {
           >
             <View style={[styles.container, { maxWidth: layout.maxFormWidth }]}>
               {step < 3 ? (
-                <Pressable onPress={() => (step === 2 ? setStep(1) : router.back())} style={styles.backRow}>
-                  <ArrowLeft size={20} color={palette.textPrimary} />
+                <Pressable
+                  onPress={() => (step === 2 ? setStep(1) : router.back())}
+                  style={({ pressed }) => [styles.backRow, { opacity: pressed ? 0.72 : 1 }]}
+                  hitSlop={8}
+                >
+                  <View
+                    style={[
+                      styles.backCircle,
+                      { backgroundColor: palette.glassCard, borderColor: palette.glassBorder },
+                    ]}
+                  >
+                    <ArrowLeft size={18} color={palette.textPrimary} />
+                  </View>
                   <Text style={[styles.backText, { color: palette.textPrimary }]}>
                     {step === 2 ? 'Phone Number' : 'Back'}
                   </Text>
@@ -567,8 +578,16 @@ export default function RegisterScreen() {
 const styles = StyleSheet.create({
   scroll: { flexGrow: 1, paddingVertical: SPACING.lg },
   container: { width: '100%', gap: SPACING.md },
-  backRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  backText: { fontSize: 15, fontWeight: '600' },
+  backRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  backCircle: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  backText: { fontSize: 15, fontWeight: '700' },
   stepBar: { flexDirection: 'row', gap: 8, marginBottom: 4 },
   stepDot: { flex: 1, height: 5, borderRadius: 3 },
   card: { padding: SPACING.lg, gap: SPACING.md },

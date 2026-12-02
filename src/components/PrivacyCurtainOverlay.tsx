@@ -3,8 +3,10 @@
  * Proprietary Software — HEYVO Mobile Application.
  */
 import React from 'react';
-import { StyleSheet, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { BlurView } from 'expo-blur';
+import { LinearGradient } from 'expo-linear-gradient';
+import { ShieldCheck } from 'lucide-react-native';
 import { HeyvoLogoMark } from './GlassPrimitives';
 import { useAppLockStore } from '../store/useAppLockStore';
 import { useThemeStore } from '../store/useThemeStore';
@@ -21,10 +23,24 @@ export function PrivacyCurtainOverlay() {
   if (!isPrivacyCurtainVisible) return null;
 
   return (
-    <View style={[styles.container, { backgroundColor: palette.bgPrimary }]} pointerEvents="box-none">
-      <BlurView intensity={90} tint={palette.mode === 'dark' ? 'dark' : 'light'} style={StyleSheet.absoluteFill}>
+    <View style={styles.container} pointerEvents="box-none">
+      <LinearGradient
+        colors={palette.mode === 'dark' ? palette.vaultBgGradient : palette.bgGradient}
+        style={StyleSheet.absoluteFill}
+      />
+      <BlurView
+        intensity={90}
+        tint={palette.mode === 'dark' ? 'dark' : 'light'}
+        style={StyleSheet.absoluteFill}
+      >
         <View style={styles.center}>
-          <HeyvoLogoMark size={72} />
+          <HeyvoLogoMark size={74} />
+          <View style={styles.captionRow}>
+            <ShieldCheck size={14} color={palette.primary} />
+            <Text style={[styles.captionText, { color: palette.textSecondary }]}>
+              End-to-End Encrypted Privacy Shield
+            </Text>
+          </View>
         </View>
       </BlurView>
     </View>
@@ -41,5 +57,15 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 14,
+  },
+  captionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  captionText: {
+    fontSize: 13,
+    fontWeight: '600',
   },
 });

@@ -64,15 +64,27 @@ export default function TabsLayout() {
         tabBarHideOnKeyboard: Platform.OS === 'android',
         tabBarStyle: {
           backgroundColor: palette.glassStrong,
-          borderTopColor: palette.borderSubtle,
+          borderTopColor: palette.glassBorder,
           borderTopWidth: 1,
-          minHeight: 58,
-          paddingBottom: Math.max(8, insets.bottom),
-          paddingTop: 6,
+          minHeight: 62 + Math.max(0, insets.bottom - 4),
+          paddingBottom: Math.max(10, insets.bottom),
+          paddingTop: 8,
+          shadowColor: '#0F172A',
+          shadowOpacity: palette.mode === 'dark' ? 0.25 : 0.06,
+          shadowRadius: 12,
+          shadowOffset: { width: 0, height: -4 },
+          elevation: 8,
+        },
+        tabBarBadgeStyle: {
+          backgroundColor: palette.primary,
+          color: '#FFFFFF',
+          fontSize: 10.5,
+          fontWeight: '800',
         },
         tabBarLabelStyle: {
-          fontSize: 11,
-          fontWeight: '600',
+          fontSize: 11.5,
+          fontWeight: '700',
+          marginTop: 2,
         },
       }}
     >

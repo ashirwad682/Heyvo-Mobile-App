@@ -18,6 +18,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   Check,
   CheckCircle2,
+  Delete,
   Fingerprint,
   KeyRound,
   Lock,
@@ -294,57 +295,36 @@ export function FirstTimeSecuritySetupModal() {
                   : 'Re-enter your PIN to confirm.'}
               </Text>
 
-              {/* Length selector */}
+              {/* Segmented Length Selector */}
               {pinStep === 'initial' ? (
-                <View style={styles.lengthSelectorRow}>
-                  <Pressable
-                    onPress={() => {
-                      setSelectedPinLength(4);
-                      setFirstPin('');
-                      setConfirmPin('');
-                      setErrorMessage(null);
-                    }}
-                    style={[
-                      styles.lengthOption,
-                      {
-                        backgroundColor: selectedPinLength === 4 ? palette.primarySoft : palette.bgCard,
-                        borderColor: selectedPinLength === 4 ? palette.primary : palette.borderSubtle,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.lengthOptionText,
-                        { color: selectedPinLength === 4 ? palette.primary : palette.textSecondary },
-                      ]}
-                    >
-                      4 Digits
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => {
-                      setSelectedPinLength(6);
-                      setFirstPin('');
-                      setConfirmPin('');
-                      setErrorMessage(null);
-                    }}
-                    style={[
-                      styles.lengthOption,
-                      {
-                        backgroundColor: selectedPinLength === 6 ? palette.primarySoft : palette.bgCard,
-                        borderColor: selectedPinLength === 6 ? palette.primary : palette.borderSubtle,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.lengthOptionText,
-                        { color: selectedPinLength === 6 ? palette.primary : palette.textSecondary },
-                      ]}
-                    >
-                      6 Digits
-                    </Text>
-                  </Pressable>
+                <View style={[styles.lengthSelectorRow, { backgroundColor: palette.bgSecondary }]}>
+                  {([4, 6] as const).map((len) => {
+                    const active = selectedPinLength === len;
+                    return (
+                      <Pressable
+                        key={len}
+                        onPress={() => {
+                          setSelectedPinLength(len);
+                          setFirstPin('');
+                          setConfirmPin('');
+                          setErrorMessage(null);
+                        }}
+                        style={[
+                          styles.lengthOption,
+                          active && { backgroundColor: palette.primary },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.lengthOptionText,
+                            { color: active ? '#FFFFFF' : palette.textSecondary },
+                          ]}
+                        >
+                          {len} Digits
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
                 </View>
               ) : null}
 
@@ -359,8 +339,9 @@ export function FirstTimeSecuritySetupModal() {
                       style={[
                         styles.pinDot,
                         {
-                          borderColor: palette.primary,
-                          backgroundColor: isFilled ? palette.primary : 'transparent',
+                          borderColor: isFilled ? palette.primary : palette.borderSubtle,
+                          backgroundColor: isFilled ? palette.primary : palette.bgElevated,
+                          transform: [{ scale: isFilled ? 1.12 : 1 }],
                         },
                       ]}
                     />
@@ -368,62 +349,69 @@ export function FirstTimeSecuritySetupModal() {
                 })}
               </View>
 
-              {/* Keypad */}
+              {/* Circular Vault Keypad */}
               <View style={styles.keypadGrid}>
-                {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
+                {[
+                  ['1', '2', '3'],
+                  ['4', '5', '6'],
+                  ['7', '8', '9'],
+                ].map((row, rIdx) => (
+                  <View key={rIdx} style={styles.keypadRow}>
+                    {row.map((digit) => (
+                      <Pressable
+                        key={digit}
+                        onPress={() => handleDigitPress(digit)}
+                        style={({ pressed }) => [
+                          styles.keypadKey,
+                          {
+                            backgroundColor: pressed ? palette.primarySoft : palette.bgElevated,
+                            borderColor: pressed ? palette.primary : palette.glassBorder,
+                            transform: [{ scale: pressed ? 0.93 : 1 }],
+                          },
+                        ]}
+                      >
+                        <Text style={[styles.keypadDigit, { color: palette.textPrimary }]}>{digit}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                ))}
+                <View style={styles.keypadRow}>
                   <Pressable
-                    key={digit}
-                    onPress={() => handleDigitPress(digit)}
+                    onPress={() => {
+                      if (pinStep === 'initial') setFirstPin('');
+                      else setConfirmPin('');
+                    }}
+                    style={({ pressed }) => [
+                      styles.keypadGhostKey,
+                      { opacity: pressed ? 0.65 : 1 },
+                    ]}
+                  >
+                    <RotateCcw size={18} color={palette.textSecondary} />
+                    <Text style={[styles.keypadActionText, { color: palette.textSecondary }]}>Clear</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => handleDigitPress('0')}
                     style={({ pressed }) => [
                       styles.keypadKey,
                       {
-                        backgroundColor: pressed ? palette.primarySoft : palette.bgCard,
-                        borderColor: palette.borderSubtle,
+                        backgroundColor: pressed ? palette.primarySoft : palette.bgElevated,
+                        borderColor: pressed ? palette.primary : palette.glassBorder,
+                        transform: [{ scale: pressed ? 0.93 : 1 }],
                       },
                     ]}
                   >
-                    <Text style={[styles.keypadDigit, { color: palette.textPrimary }]}>{digit}</Text>
+                    <Text style={[styles.keypadDigit, { color: palette.textPrimary }]}>0</Text>
                   </Pressable>
-                ))}
-                <Pressable
-                  onPress={() => {
-                    if (pinStep === 'initial') setFirstPin('');
-                    else setConfirmPin('');
-                  }}
-                  style={({ pressed }) => [
-                    styles.keypadKey,
-                    {
-                      backgroundColor: pressed ? palette.primarySoft : palette.bgCard,
-                      borderColor: palette.borderSubtle,
-                    },
-                  ]}
-                >
-                  <Text style={[styles.keypadActionText, { color: palette.textSecondary }]}>Clear</Text>
-                </Pressable>
-                <Pressable
-                  onPress={() => handleDigitPress('0')}
-                  style={({ pressed }) => [
-                    styles.keypadKey,
-                    {
-                      backgroundColor: pressed ? palette.primarySoft : palette.bgCard,
-                      borderColor: palette.borderSubtle,
-                    },
-                  ]}
-                >
-                  <Text style={[styles.keypadDigit, { color: palette.textPrimary }]}>0</Text>
-                </Pressable>
-                <Pressable
-                  onPress={handleBackspace}
-                  style={({ pressed }) => [
-                    styles.keypadKey,
-                    {
-                      backgroundColor: pressed ? palette.primarySoft : palette.bgCard,
-                      borderColor: palette.borderSubtle,
-                    },
-                  ]}
-                >
-                  <RotateCcw size={20} color={palette.textSecondary} />
-                </Pressable>
+                  <Pressable
+                    onPress={handleBackspace}
+                    style={({ pressed }) => [
+                      styles.keypadGhostKey,
+                      { opacity: pressed ? 0.65 : 1 },
+                    ]}
+                  >
+                    <Delete size={22} color={palette.textPrimary} />
+                  </Pressable>
+                </View>
               </View>
 
               {pinStep === 'confirm' ? (
@@ -591,27 +579,44 @@ const styles = StyleSheet.create({
     borderWidth: 2,
   },
   keypadGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'space-between',
     width: '100%',
+    maxWidth: 280,
     gap: 12,
     marginTop: SPACING.xs,
   },
+  keypadRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
   keypadKey: {
-    width: '30%',
-    aspectRatio: 1.4,
-    borderRadius: RADII.lg,
+    width: 66,
+    height: 66,
+    borderRadius: 33,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.05,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
+  },
+  keypadGhostKey: {
+    width: 66,
+    height: 66,
+    borderRadius: 33,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
   },
   keypadDigit: {
     fontSize: 24,
-    fontWeight: '700',
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   keypadActionText: {
-    fontSize: 14,
+    fontSize: 10.5,
     fontWeight: '700',
   },
   errorText: {
@@ -627,15 +632,16 @@ const styles = StyleSheet.create({
   },
   lengthSelectorRow: {
     flexDirection: 'row',
-    gap: SPACING.md,
+    borderRadius: RADII.lg,
+    padding: 4,
+    gap: 4,
     width: '100%',
     marginBottom: SPACING.xs,
   },
   lengthOption: {
     flex: 1,
-    paddingVertical: 10,
-    borderRadius: RADII.lg,
-    borderWidth: 1.5,
+    paddingVertical: 9,
+    borderRadius: RADII.md,
     alignItems: 'center',
     justifyContent: 'center',
   },

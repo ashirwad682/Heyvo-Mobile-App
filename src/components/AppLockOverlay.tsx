@@ -2,26 +2,34 @@
  * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
  * Proprietary Software — HEYVO Mobile Application.
  */
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Animated,
   BackHandler,
+  Easing,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { BlurView } from 'expo-blur';
+import * as Haptics from 'expo-haptics';
+import { LinearGradient } from 'expo-linear-gradient';
 import {
   AlertTriangle,
+  Delete,
   Fingerprint,
   KeyRound,
   Lock,
   RotateCcw,
-  Shield,
+  ScanFace,
   ShieldCheck,
 } from 'lucide-react-native';
 import {
@@ -37,11 +45,31 @@ import { hasAppLockPin } from '../services/appLockService';
 import { useAppLockStore } from '../store/useAppLockStore';
 import { useAuthStore } from '../store/useAuthStore';
 import { useThemeStore } from '../store/useThemeStore';
+import { useResponsiveLayout } from '../theme/responsive';
 import { RADII, SPACING } from '../theme/tokens';
 import { getAtHandle, getPrimaryDisplayName } from '../utils/profile';
 
+const KEYPAD_ROWS: Array<Array<{ digit: string; sub: string }>> = [
+  [
+    { digit: '1', sub: '' },
+    { digit: '2', sub: 'ABC' },
+    { digit: '3', sub: 'DEF' },
+  ],
+  [
+    { digit: '4', sub: 'GHI' },
+    { digit: '5', sub: 'JKL' },
+    { digit: '6', sub: 'MNO' },
+  ],
+  [
+    { digit: '7', sub: 'PQRS' },
+    { digit: '8', sub: 'TUV' },
+    { digit: '9', sub: 'WXYZ' },
+  ],
+];
+
 export function AppLockOverlay() {
   const palette = useThemeStore((s) => s.palette);
+  const layout = useResponsiveLayout();
   const user = useAuthStore((s) => s.user);
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
 
@@ -59,10 +87,12 @@ export function AppLockOverlay() {
   const [enteredPin, setEnteredPin] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
-  const [hasPinConfigured, setHasPinConfigured] = useState(false);
+  const [, setHasPinConfigured] = useState(false);
   const [showPinPad, setShowPinPad] = useState(false);
 
-  // Sync targetPinLength when store pinLength initializes or updates
+  const shakeAnim = useRef(new Animated.Value(0)).current;
+  const bioPulseAnim = useRef(new Animated.Value(0)).current;
+
   useEffect(() => {
     if (pinLength && (pinLength === 4 || pinLength === 6)) {
       setTargetPinLength(pinLength);
@@ -76,35 +106,63 @@ export function AppLockOverlay() {
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const [isRecovering, setIsRecovering] = useState(false);
 
-  // Reset PIN fields
   const [resetPinLength, setResetPinLength] = useState<4 | 6>(6);
   const [newResetPin, setNewResetPin] = useState('');
   const [confirmResetPin, setConfirmResetPin] = useState('');
   const [resetPinError, setResetPinError] = useState<string | null>(null);
   const [isSavingResetPin, setIsSavingResetPin] = useState(false);
 
-  // Prevent hardware back button from closing lock screen
   useEffect(() => {
     if (!isLocked || !isAuthenticated || !isSetupComplete) return;
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      return true; // Consume event, do not back out
-    });
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => true);
     return () => sub.remove();
   }, [isLocked, isAuthenticated, isSetupComplete]);
 
-  // Check if PIN is configured
   useEffect(() => {
     void hasAppLockPin().then(setHasPinConfigured);
   }, [isLocked]);
 
-  // If method is PIN or no biometric enrolled, default to showing PIN pad
   useEffect(() => {
     if (method === 'pin' || !capabilities?.isEnrolled) {
       setShowPinPad(true);
     }
   }, [method, capabilities]);
 
-  // Live countdown for lockout timer so the displayed seconds tick down in real-time
+  useEffect(() => {
+    if (!isLocked || showPinPad || !capabilities?.isEnrolled) return;
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(bioPulseAnim, {
+          toValue: 1,
+          duration: 1400,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+        Animated.timing(bioPulseAnim, {
+          toValue: 0,
+          duration: 1400,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [bioPulseAnim, capabilities?.isEnrolled, isLocked, showPinPad]);
+
+  const triggerShake = () => {
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => undefined);
+    shakeAnim.setValue(0);
+    Animated.sequence([
+      Animated.timing(shakeAnim, { toValue: 10, duration: 55, useNativeDriver: true }),
+      Animated.timing(shakeAnim, { toValue: -10, duration: 55, useNativeDriver: true }),
+      Animated.timing(shakeAnim, { toValue: 7, duration: 55, useNativeDriver: true }),
+      Animated.timing(shakeAnim, { toValue: -7, duration: 55, useNativeDriver: true }),
+      Animated.timing(shakeAnim, { toValue: 0, duration: 55, useNativeDriver: true }),
+    ]).start();
+  };
+
+  // Live countdown for lockout timer
   const [lockoutSecondsLeft, setLockoutSecondsLeft] = useState(0);
   const lockoutTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -117,7 +175,6 @@ export function AppLockOverlay() {
           if (prev <= 1) {
             if (lockoutTimerRef.current) clearInterval(lockoutTimerRef.current);
             lockoutTimerRef.current = null;
-            // Refresh the rate limit status from storage
             void useAppLockStore.getState().initializeLockState();
             return 0;
           }
@@ -139,29 +196,31 @@ export function AppLockOverlay() {
     };
   }, [rateLimit.isLockedOut, rateLimit.remainingSeconds]);
 
-  // Handle PIN input
   const handleDigitPress = async (digit: string) => {
     if (rateLimit.isLockedOut || isVerifying) return;
     if (enteredPin.length >= targetPinLength) return;
 
+    void Haptics.selectionAsync().catch(() => undefined);
     const nextPin = enteredPin + digit;
     setEnteredPin(nextPin);
     setPinError(null);
 
-    // Only submit when full PIN for configured length has been entered
     if (nextPin.length === targetPinLength) {
       setIsVerifying(true);
       try {
         const ok = await verifyPin(nextPin);
         if (ok) {
           setEnteredPin('');
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
         } else {
           setEnteredPin('');
           setPinError('Incorrect PIN. Please try again.');
+          triggerShake();
         }
       } catch (err) {
         setEnteredPin('');
         setPinError(err instanceof Error ? err.message : 'Incorrect PIN.');
+        triggerShake();
       } finally {
         setIsVerifying(false);
       }
@@ -169,11 +228,15 @@ export function AppLockOverlay() {
   };
 
   const handleBackspace = () => {
+    if (isVerifying || enteredPin.length === 0) return;
+    void Haptics.selectionAsync().catch(() => undefined);
     setEnteredPin((p) => p.slice(0, -1));
     setPinError(null);
   };
 
   const handleClear = () => {
+    if (isVerifying) return;
+    void Haptics.selectionAsync().catch(() => undefined);
     setEnteredPin('');
     setPinError(null);
   };
@@ -181,12 +244,10 @@ export function AppLockOverlay() {
   const handleTriggerBiometric = async () => {
     const success = await promptUnlock({ forceNativePrompt: true });
     if (!success) {
-      // If biometric was cancelled or failed, allow PIN pad
       setShowPinPad(true);
     }
   };
 
-  // Recover via Account Password
   const handleVerifyAccountPassword = async () => {
     if (!recoveryPassword) {
       setRecoveryError('Enter your account password.');
@@ -199,7 +260,6 @@ export function AppLockOverlay() {
       const userIdentifier = user.phoneNumber || user.username;
       let verified = false;
 
-      // 1. Try dedicated verify-password endpoint
       try {
         const resp = await api.post<{ verified: boolean }>('/auth/verify-password', {
           password: recoveryPassword,
@@ -209,12 +269,6 @@ export function AppLockOverlay() {
           verified = true;
         }
       } catch (apiErr) {
-        // If 404 (endpoint not deployed on production yet), fall back to a lightweight
-        // login attempt that only validates credentials. We use the login endpoint but
-        // catch all errors — a successful response proves the password is correct.
-        // IMPORTANT: We do NOT call useAuthStore.loginAccount() because that creates
-        // a new device, generates E2EE keys, and can cause "Invalid Credentials" on
-        // device conflicts. Instead we use a raw API call and discard any session tokens.
         if (apiErr instanceof ApiError && apiErr.status === 404 && userIdentifier) {
           try {
             await api.post(
@@ -222,15 +276,11 @@ export function AppLockOverlay() {
               { identifier: userIdentifier, password: recoveryPassword },
               false,
             );
-            // Login succeeded — password is correct. We don't persist the new session;
-            // the existing authenticated session remains active.
             verified = true;
           } catch (loginErr) {
             if (loginErr instanceof ApiError && (loginErr.status === 401 || loginErr.code === 'INVALID_CREDENTIALS')) {
               throw new Error('Incorrect account password. Please try again.');
             }
-            // For device-related errors (DEVICE_REVOKED etc.) the password itself was correct
-            // — the error is about the device, not the credentials.
             if (
               loginErr instanceof ApiError &&
               ['DEVICE_REVOKED', 'DEVICE_NOT_ACTIVE', 'DEVICE_NOT_FOUND', 'DEVICE_KEYS_REQUIRED'].includes(loginErr.code)
@@ -248,7 +298,6 @@ export function AppLockOverlay() {
       }
 
       if (verified) {
-        // Correct password! Advance to Set New PIN stage
         setRecoveryStage('set_new_pin');
         setRecoveryPassword('');
         setRecoveryError(null);
@@ -263,7 +312,6 @@ export function AppLockOverlay() {
     }
   };
 
-  // Apply new PIN after password recovery
   const handleApplyNewResetPin = async () => {
     if (newResetPin.length !== resetPinLength) {
       setResetPinError(`PIN must be exactly ${resetPinLength} digits.`);
@@ -296,240 +344,508 @@ export function AppLockOverlay() {
     return null;
   }
 
-  const biometricName =
-    capabilities?.biometricType === 'face'
-      ? 'Face ID'
-      : capabilities?.biometricType === 'fingerprint'
-        ? 'Fingerprint'
-        : 'Biometrics';
+  const isDark = palette.mode === 'dark';
+  const isFaceBio = capabilities?.biometricType === 'face';
+  const biometricName = isFaceBio
+    ? 'Face ID'
+    : capabilities?.biometricType === 'fingerprint'
+      ? 'Fingerprint'
+      : 'Biometrics';
+  const BiometricIcon = isFaceBio ? ScanFace : Fingerprint;
+
+  const keyDiameter = layout.isShortScreen || layout.isCompactPhone ? 62 : 74;
+  const keypadRowGap = layout.isShortScreen ? 10 : 14;
 
   return (
-    <View style={[styles.overlay, { backgroundColor: palette.bgPrimary }]}>
-      <BlurView intensity={70} tint={palette.mode === 'dark' ? 'dark' : 'light'} style={StyleSheet.absoluteFill}>
+    <View style={styles.overlay}>
+      <LinearGradient
+        colors={
+          isDark
+            ? ['#040712', '#0A132C', '#070B17']
+            : ['#EEF3FC', '#F8FAFF', '#E5ECF9']
+        }
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={StyleSheet.absoluteFill}
+      />
+      <View
+        pointerEvents="none"
+        style={[
+          styles.orbTop,
+          {
+            backgroundColor: isDark
+              ? 'rgba(59, 130, 246, 0.14)'
+              : 'rgba(79, 70, 229, 0.10)',
+          },
+        ]}
+      />
+      <View
+        pointerEvents="none"
+        style={[
+          styles.orbBottom,
+          {
+            backgroundColor: isDark
+              ? 'rgba(99, 102, 241, 0.12)'
+              : 'rgba(43, 127, 255, 0.11)',
+          },
+        ]}
+      />
+
+      <BlurView
+        intensity={Platform.OS === 'ios' ? 42 : 16}
+        tint={isDark ? 'dark' : 'light'}
+        style={StyleSheet.absoluteFill}
+      >
         <SafeAreaView style={styles.safeArea}>
-          <View style={styles.container}>
-            {/* Header branding */}
-            <View style={styles.brandRow}>
-              <HeyvoLogoMark size={36} />
-              <View style={styles.lockBadge}>
-                <Lock size={14} color={palette.primary} />
-                <Text style={[styles.lockBadgeText, { color: palette.primary }]}>MANDATORY APP LOCK</Text>
-              </View>
-            </View>
+          <ScrollView
+            bounces={false}
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={[
+              styles.scrollContainer,
+              { paddingHorizontal: layout.horizontalPadding },
+            ]}
+          >
+            <View style={styles.innerWrap}>
+              {/* Top Vault Status Header */}
+              <View style={styles.topHeader}>
+                <View style={styles.brandGroup}>
+                  <HeyvoLogoMark size={30} />
+                  <View>
+                    <Text style={[styles.brandName, { color: palette.textPrimary }]}>HEYVO</Text>
+                    <Text style={[styles.brandSub, { color: palette.textMuted }]}>Encrypted Vault</Text>
+                  </View>
+                </View>
 
-            {/* Profile preview */}
-            <View style={styles.profileSection}>
-              <AvatarBadge
-                username={user?.username ?? 'user'}
-                displayName={getPrimaryDisplayName(user)}
-                avatarUrl={user?.avatarUrl}
-                size={76}
-              />
-              <Text style={[styles.userName, { color: palette.textPrimary }]}>
-                {getPrimaryDisplayName(user)}
-              </Text>
-              <Text style={[styles.userHandle, { color: palette.textSecondary }]}>
-                {getAtHandle(user)}
-              </Text>
-            </View>
-
-            {/* Lock status message */}
-            {rateLimit.isLockedOut ? (
-              <GlassCard style={styles.lockoutBox}>
-                <AlertTriangle size={20} color={palette.error} />
-                <Text style={[styles.lockoutText, { color: palette.error }]}>
-                  App locked out due to repeated attempts. Wait {lockoutSecondsLeft}s.
-                </Text>
-              </GlassCard>
-            ) : null}
-
-            {/* Unlock content: Biometric Button OR PIN Pad */}
-            {!showPinPad && capabilities?.isEnrolled ? (
-              <View style={styles.biometricPromptSection}>
-                <Pressable
-                  onPress={handleTriggerBiometric}
-                  style={({ pressed }) => [
-                    styles.biometricCircle,
+                <View
+                  style={[
+                    styles.securityChip,
                     {
-                      backgroundColor: palette.bgCard,
-                      borderColor: palette.borderSubtle,
-                      transform: [{ scale: pressed ? 0.96 : 1 }],
+                      backgroundColor: isDark ? 'rgba(52, 211, 153, 0.12)' : 'rgba(5, 150, 105, 0.10)',
+                      borderColor: isDark ? 'rgba(52, 211, 153, 0.28)' : 'rgba(5, 150, 105, 0.24)',
                     },
                   ]}
                 >
-                  <Fingerprint size={56} color={palette.primary} />
-                </Pressable>
-                <Text style={[styles.biometricPromptText, { color: palette.textPrimary }]}>
-                  Tap to unlock with {biometricName}
-                </Text>
-
-                <View style={styles.biometricActionButtons}>
-                  <PrimaryButton
-                    title={`Unlock with ${biometricName}`}
-                    icon={<Fingerprint size={18} color="#FFFFFF" />}
-                    onPress={handleTriggerBiometric}
-                  />
-                  <SecondaryButton
-                    title="Enter App PIN instead"
-                    icon={<KeyRound size={18} color={palette.primary} />}
-                    onPress={() => setShowPinPad(true)}
-                  />
+                  <ShieldCheck size={13} color={palette.success} />
+                  <Text style={[styles.securityChipText, { color: palette.success }]}>Protected</Text>
                 </View>
               </View>
-            ) : (
-              <View style={styles.pinSection}>
-                <Text style={[styles.pinTitle, { color: palette.textPrimary }]}>
-                  Enter App Lock PIN
-                </Text>
 
-                {/* PIN bullet dots */}
-                <View style={styles.pinDotsRow}>
-                  {Array.from({ length: targetPinLength }).map((_, index) => {
-                    const isFilled = enteredPin.length > index;
-                    return (
-                      <View
-                        key={index}
-                        style={[
-                          styles.pinDot,
-                          {
-                            borderColor: palette.primary,
-                            backgroundColor: isFilled ? palette.primary : 'transparent',
-                          },
-                        ]}
-                      />
-                    );
-                  })}
-                </View>
-
-                {pinError ? (
-                  <Text style={[styles.pinErrorText, { color: palette.error }]}>{pinError}</Text>
-                ) : null}
-
-                {/* PIN Length Switch Option */}
-                <Pressable
-                  onPress={() => {
-                    const nextLen = targetPinLength === 6 ? 4 : 6;
-                    setTargetPinLength(nextLen);
-                    setEnteredPin('');
-                    setPinError(null);
-                  }}
-                  style={styles.pinLengthToggle}
-                >
-                  <Text style={[styles.pinLengthToggleText, { color: palette.primary }]}>
-                    {targetPinLength === 6 ? 'Using a 4-digit PIN? Switch to 4 digits' : 'Using a 6-digit PIN? Switch to 6 digits'}
+              {/* Compact Identity Card */}
+              <GlassCard style={styles.identityCard} accentBorder>
+                <AvatarBadge
+                  username={user?.username ?? 'user'}
+                  displayName={getPrimaryDisplayName(user)}
+                  avatarUrl={user?.avatarUrl}
+                  size={48}
+                  verified
+                />
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text numberOfLines={1} style={[styles.userName, { color: palette.textPrimary }]}>
+                    {getPrimaryDisplayName(user)}
                   </Text>
-                </Pressable>
+                  <Text numberOfLines={1} style={[styles.userHandle, { color: palette.textSecondary }]}>
+                    {getAtHandle(user)}
+                  </Text>
+                </View>
+                <View style={[styles.lockCircle, { backgroundColor: palette.primarySoft }]}>
+                  <Lock size={16} color={palette.primary} />
+                </View>
+              </GlassCard>
 
-                {/* Keypad */}
-                <View style={styles.keypadGrid}>
-                  {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
-                    <Pressable
-                      key={digit}
-                      onPress={() => handleDigitPress(digit)}
-                      disabled={rateLimit.isLockedOut}
-                      style={({ pressed }) => [
-                        styles.keypadKey,
+              {/* Lockout Alert Banner */}
+              {rateLimit.isLockedOut ? (
+                <View
+                  style={[
+                    styles.lockoutBanner,
+                    {
+                      backgroundColor: palette.errorSoft,
+                      borderColor: palette.error,
+                    },
+                  ]}
+                >
+                  <AlertTriangle size={18} color={palette.error} />
+                  <Text style={[styles.lockoutText, { color: palette.error }]}>
+                    Too many failed attempts. Unlock resets in {lockoutSecondsLeft}s.
+                  </Text>
+                </View>
+              ) : null}
+
+              {/* Biometric Unlock Stage OR Circular PIN Keypad */}
+              {!showPinPad && capabilities?.isEnrolled ? (
+                <GlassCard style={styles.biometricCard} accentBorder>
+                  <View style={styles.bioHaloWrap}>
+                    <Animated.View
+                      pointerEvents="none"
+                      style={[
+                        styles.bioHaloRing,
                         {
-                          backgroundColor: pressed ? palette.primarySoft : palette.bgCard,
+                          borderColor: palette.primary,
+                          opacity: bioPulseAnim.interpolate({
+                            inputRange: [0, 1],
+                            outputRange: [0.45, 0.10],
+                          }),
+                          transform: [
+                            {
+                              scale: bioPulseAnim.interpolate({
+                                inputRange: [0, 1],
+                                outputRange: [0.95, 1.24],
+                              }),
+                            },
+                          ],
+                        },
+                      ]}
+                    />
+                    <Pressable
+                      onPress={handleTriggerBiometric}
+                      style={({ pressed }) => [
+                        styles.bioMedallion,
+                        {
+                          backgroundColor: palette.primarySoft,
+                          borderColor: palette.glassAccentBorder,
+                          transform: [{ scale: pressed ? 0.94 : 1 }],
+                        },
+                      ]}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Unlock with ${biometricName}`}
+                    >
+                      <BiometricIcon size={46} color={palette.primary} />
+                    </Pressable>
+                  </View>
+
+                  <Text style={[styles.bioTitle, { color: palette.textPrimary }]}>
+                    Unlock with {biometricName}
+                  </Text>
+                  <Text style={[styles.bioSubtitle, { color: palette.textSecondary }]}>
+                    Verify your identity to decrypt conversations and active keys.
+                  </Text>
+
+                  <View style={{ width: '100%', gap: 10, marginTop: 6 }}>
+                    <PrimaryButton
+                      title={`Verify ${biometricName}`}
+                      icon={<BiometricIcon size={18} color="#FFFFFF" />}
+                      onPress={handleTriggerBiometric}
+                    />
+                    <SecondaryButton
+                      title="Use App Lock PIN"
+                      icon={<KeyRound size={17} color={palette.primary} />}
+                      onPress={() => setShowPinPad(true)}
+                    />
+                  </View>
+                </GlassCard>
+              ) : (
+                <View style={styles.pinStage}>
+                  <View style={styles.pinHeaderRow}>
+                    <View>
+                      <Text style={[styles.pinHeading, { color: palette.textPrimary }]}>
+                        Enter Passcode
+                      </Text>
+                      <Text style={[styles.pinSub, { color: palette.textSecondary }]}>
+                        {targetPinLength}-digit security PIN
+                      </Text>
+                    </View>
+
+                    {/* Segmented 6 / 4 Digit Pill Toggle */}
+                    <View
+                      style={[
+                        styles.lengthSegment,
+                        {
+                          backgroundColor: palette.bgElevated,
                           borderColor: palette.borderSubtle,
                         },
                       ]}
                     >
-                      <Text style={[styles.keypadDigit, { color: palette.textPrimary }]}>{digit}</Text>
-                    </Pressable>
-                  ))}
-                  <Pressable
-                    onPress={handleClear}
-                    style={({ pressed }) => [
-                      styles.keypadKey,
-                      {
-                        backgroundColor: pressed ? palette.primarySoft : palette.bgCard,
-                        borderColor: palette.borderSubtle,
-                      },
-                    ]}
-                  >
-                    <Text style={[styles.keypadActionText, { color: palette.textSecondary }]}>C</Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => handleDigitPress('0')}
-                    disabled={rateLimit.isLockedOut}
-                    style={({ pressed }) => [
-                      styles.keypadKey,
-                      {
-                        backgroundColor: pressed ? palette.primarySoft : palette.bgCard,
-                        borderColor: palette.borderSubtle,
-                      },
-                    ]}
-                  >
-                    <Text style={[styles.keypadDigit, { color: palette.textPrimary }]}>0</Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={handleBackspace}
-                    style={({ pressed }) => [
-                      styles.keypadKey,
-                      {
-                        backgroundColor: pressed ? palette.primarySoft : palette.bgCard,
-                        borderColor: palette.borderSubtle,
-                      },
-                    ]}
-                  >
-                    <RotateCcw size={20} color={palette.textSecondary} />
-                  </Pressable>
-                </View>
+                      {([6, 4] as const).map((len) => {
+                        const active = targetPinLength === len;
+                        return (
+                          <Pressable
+                            key={len}
+                            onPress={() => {
+                              if (targetPinLength === len) return;
+                              setTargetPinLength(len);
+                              setEnteredPin('');
+                              setPinError(null);
+                            }}
+                            style={[
+                              styles.lengthSegBtn,
+                              active && { backgroundColor: palette.primary },
+                            ]}
+                          >
+                            <Text
+                              style={{
+                                fontSize: 12,
+                                fontWeight: '700',
+                                color: active ? '#FFFFFF' : palette.textSecondary,
+                              }}
+                            >
+                              {len}D
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
 
-                {capabilities?.isEnrolled ? (
+                  {/* Animated Shake PIN Indicators */}
+                  <Animated.View
+                    style={[
+                      styles.dotsContainer,
+                      { transform: [{ translateX: shakeAnim }] },
+                    ]}
+                  >
+                    {Array.from({ length: targetPinLength }).map((_, idx) => {
+                      const filled = enteredPin.length > idx;
+                      const isCurrent = enteredPin.length === idx && !isVerifying;
+                      return (
+                        <View
+                          key={idx}
+                          style={[
+                            styles.dotSlot,
+                            {
+                              borderColor: pinError
+                                ? palette.error
+                                : filled || isCurrent
+                                  ? palette.primary
+                                  : palette.borderSubtle,
+                              backgroundColor: filled
+                                ? palette.primary
+                                : palette.bgElevated,
+                              transform: [{ scale: filled ? 1.14 : 1 }],
+                            },
+                          ]}
+                        />
+                      );
+                    })}
+                  </Animated.View>
+
+                  {/* Feedback / Verifying / Error Banner */}
+                  <View style={styles.feedbackSlot}>
+                    {isVerifying ? (
+                      <View style={styles.verifyingRow}>
+                        <ActivityIndicator size="small" color={palette.primary} />
+                        <Text style={{ fontSize: 12.5, fontWeight: '600', color: palette.primary }}>
+                          Unlocking vault…
+                        </Text>
+                      </View>
+                    ) : pinError ? (
+                      <Text style={[styles.pinErrorText, { color: palette.error }]}>{pinError}</Text>
+                    ) : null}
+                  </View>
+
+                  {/* Refined Circular Glass Keypad */}
+                  <View style={[styles.keypadStack, { gap: keypadRowGap }]}>
+                    {KEYPAD_ROWS.map((row, rIdx) => (
+                      <View key={rIdx} style={styles.keypadRow}>
+                        {row.map((item) => (
+                          <Pressable
+                            key={item.digit}
+                            onPress={() => void handleDigitPress(item.digit)}
+                            disabled={rateLimit.isLockedOut || isVerifying}
+                            style={({ pressed }) => [
+                              styles.circleKey,
+                              {
+                                width: keyDiameter,
+                                height: keyDiameter,
+                                borderRadius: keyDiameter / 2,
+                                backgroundColor: pressed
+                                  ? palette.primarySoft
+                                  : isDark
+                                    ? 'rgba(255, 255, 255, 0.08)'
+                                    : 'rgba(255, 255, 255, 0.92)',
+                                borderColor: pressed ? palette.primary : palette.glassBorder,
+                                transform: [{ scale: pressed ? 0.93 : 1 }],
+                              },
+                            ]}
+                            accessibilityRole="button"
+                            accessibilityLabel={item.digit}
+                          >
+                            <Text style={[styles.keyNumeral, { color: palette.textPrimary }]}>
+                              {item.digit}
+                            </Text>
+                            {item.sub ? (
+                              <Text style={[styles.keyAlpha, { color: palette.textMuted }]}>
+                                {item.sub}
+                              </Text>
+                            ) : null}
+                          </Pressable>
+                        ))}
+                      </View>
+                    ))}
+
+                    {/* Bottom Row: Biometric/Clear | 0 | Delete */}
+                    <View style={styles.keypadRow}>
+                      {enteredPin.length > 0 ? (
+                        <Pressable
+                          onPress={handleClear}
+                          disabled={isVerifying}
+                          style={({ pressed }) => [
+                            styles.ghostKey,
+                            {
+                              width: keyDiameter,
+                              height: keyDiameter,
+                              borderRadius: keyDiameter / 2,
+                              opacity: pressed ? 0.65 : 1,
+                            },
+                          ]}
+                          accessibilityRole="button"
+                          accessibilityLabel="Clear PIN"
+                        >
+                          <RotateCcw size={20} color={palette.textSecondary} />
+                          <Text style={[styles.ghostKeyLabel, { color: palette.textSecondary }]}>
+                            Clear
+                          </Text>
+                        </Pressable>
+                      ) : capabilities?.isEnrolled ? (
+                        <Pressable
+                          onPress={() => void handleTriggerBiometric()}
+                          disabled={isVerifying}
+                          style={({ pressed }) => [
+                            styles.circleKey,
+                            {
+                              width: keyDiameter,
+                              height: keyDiameter,
+                              borderRadius: keyDiameter / 2,
+                              backgroundColor: palette.primarySoft,
+                              borderColor: palette.glassAccentBorder,
+                              transform: [{ scale: pressed ? 0.93 : 1 }],
+                            },
+                          ]}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Unlock with ${biometricName}`}
+                        >
+                          <BiometricIcon size={25} color={palette.primary} />
+                        </Pressable>
+                      ) : (
+                        <View style={{ width: keyDiameter, height: keyDiameter }} />
+                      )}
+
+                      <Pressable
+                        onPress={() => void handleDigitPress('0')}
+                        disabled={rateLimit.isLockedOut || isVerifying}
+                        style={({ pressed }) => [
+                          styles.circleKey,
+                          {
+                            width: keyDiameter,
+                            height: keyDiameter,
+                            borderRadius: keyDiameter / 2,
+                            backgroundColor: pressed
+                              ? palette.primarySoft
+                              : isDark
+                                ? 'rgba(255, 255, 255, 0.08)'
+                                : 'rgba(255, 255, 255, 0.92)',
+                            borderColor: pressed ? palette.primary : palette.glassBorder,
+                            transform: [{ scale: pressed ? 0.93 : 1 }],
+                          },
+                        ]}
+                        accessibilityRole="button"
+                        accessibilityLabel="0"
+                      >
+                        <Text style={[styles.keyNumeral, { color: palette.textPrimary }]}>0</Text>
+                      </Pressable>
+
+                      <Pressable
+                        onPress={handleBackspace}
+                        disabled={isVerifying || enteredPin.length === 0}
+                        style={({ pressed }) => [
+                          styles.ghostKey,
+                          {
+                            width: keyDiameter,
+                            height: keyDiameter,
+                            borderRadius: keyDiameter / 2,
+                            opacity: enteredPin.length === 0 ? 0.35 : pressed ? 0.65 : 1,
+                          },
+                        ]}
+                        accessibilityRole="button"
+                        accessibilityLabel="Delete digit"
+                      >
+                        <Delete size={24} color={palette.textPrimary} />
+                      </Pressable>
+                    </View>
+                  </View>
+                </View>
+              )}
+
+              {/* Bottom Vault Recovery Bar */}
+              <View style={styles.footerBar}>
+                {showPinPad && capabilities?.isEnrolled ? (
                   <Pressable
                     onPress={() => {
                       setShowPinPad(false);
                       void handleTriggerBiometric();
                     }}
-                    style={styles.switchMethodPressable}
+                    style={[
+                      styles.footerPillBtn,
+                      { backgroundColor: palette.primarySoft, borderColor: palette.glassAccentBorder },
+                    ]}
                   >
-                    <Fingerprint size={16} color={palette.primary} />
-                    <Text style={[styles.switchMethodText, { color: palette.primary }]}>
-                      Switch to {biometricName}
+                    <BiometricIcon size={15} color={palette.primary} />
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: palette.primary }}>
+                      Use {biometricName}
                     </Text>
                   </Pressable>
                 ) : null}
 
-                {/* Forgot PIN fallback */}
                 <Pressable
                   onPress={() => setShowPasswordRecovery(true)}
-                  style={styles.forgotPinPressable}
+                  hitSlop={8}
+                  style={styles.forgotBtn}
                 >
-                  <Text style={[styles.forgotPinText, { color: palette.textSecondary }]}>
-                    Forgot App PIN? Verify with account password
+                  <KeyRound size={13} color={palette.textSecondary} />
+                  <Text style={[styles.forgotText, { color: palette.textSecondary }]}>
+                    Forgot PIN? Verify via Account Password
                   </Text>
                 </Pressable>
               </View>
-            )}
-          </View>
+            </View>
+          </ScrollView>
         </SafeAreaView>
       </BlurView>
 
-      {/* Forgot PIN Recovery & Reset Modal */}
-      <Modal visible={showPasswordRecovery} transparent animationType="slide">
-        <View style={styles.modalBackdrop}>
-          <GlassCard style={styles.modalCard}>
+      {/* Redesigned Forgot PIN Recovery Modal */}
+      <Modal
+        visible={showPasswordRecovery}
+        transparent
+        statusBarTranslucent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!isRecovering && !isSavingResetPin) setShowPasswordRecovery(false);
+        }}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={styles.modalBackdrop}
+        >
+          <GlassCard
+            style={[styles.modalCard, { backgroundColor: palette.bgElevated }]}
+            accentBorder
+          >
+            <View style={styles.modalStepBadge}>
+              <Text style={{ fontSize: 11, fontWeight: '800', color: palette.primary, letterSpacing: 0.6 }}>
+                {recoveryStage === 'verify_password' ? 'STEP 1 OF 2 · VERIFY IDENTITY' : 'STEP 2 OF 2 · NEW PASSCODE'}
+              </Text>
+            </View>
+
             {recoveryStage === 'verify_password' ? (
               <>
                 <View style={styles.modalHeader}>
-                  <ShieldCheck size={28} color={palette.primary} />
+                  <View style={[styles.modalIconBox, { backgroundColor: palette.primarySoft }]}>
+                    <ShieldCheck size={24} color={palette.primary} />
+                  </View>
                   <Text style={[styles.modalTitle, { color: palette.textPrimary }]}>
                     Verify Account Password
                   </Text>
                   <Text style={[styles.modalSubtitle, { color: palette.textSecondary }]}>
-                    Enter your HEYVO account password to authenticate and reset your App Lock PIN.
+                    Enter your HEYVO password to authenticate securely and set a new App Lock PIN.
                   </Text>
                 </View>
 
                 <GlassInput
+                  label="Account Password"
                   value={recoveryPassword}
                   onChangeText={setRecoveryPassword}
-                  placeholder="Account password"
+                  placeholder="Enter your password"
                   secureTextEntry
                   autoCapitalize="none"
-                  style={{ marginVertical: SPACING.md }}
+                  containerStyle={{ marginTop: SPACING.sm, marginBottom: SPACING.md }}
                 />
 
                 {recoveryError ? (
@@ -547,96 +863,81 @@ export function AppLockOverlay() {
                       setRecoveryError(null);
                     }}
                     disabled={isRecovering}
+                    style={{ flex: 1 }}
                   />
                   <PrimaryButton
-                    title={isRecovering ? 'Verifying…' : 'Continue'}
+                    title="Continue"
+                    loading={isRecovering}
                     onPress={handleVerifyAccountPassword}
                     disabled={isRecovering || !recoveryPassword}
+                    style={{ flex: 1 }}
                   />
                 </View>
               </>
             ) : (
               <>
                 <View style={styles.modalHeader}>
-                  <KeyRound size={28} color={palette.primary} />
+                  <View style={[styles.modalIconBox, { backgroundColor: palette.primarySoft }]}>
+                    <KeyRound size={24} color={palette.primary} />
+                  </View>
                   <Text style={[styles.modalTitle, { color: palette.textPrimary }]}>
-                    Reset App Lock PIN
+                    Set New App PIN
                   </Text>
                   <Text style={[styles.modalSubtitle, { color: palette.textSecondary }]}>
-                    Password verified! Choose a new 4 or 6-digit PIN to secure your app.
+                    Identity verified. Choose a 4 or 6-digit PIN to protect this device.
                   </Text>
                 </View>
 
-                {/* Length selector */}
-                <View style={styles.lengthSelectorRow}>
-                  <Pressable
-                    onPress={() => {
-                      setResetPinLength(4);
-                      setNewResetPin('');
-                      setConfirmResetPin('');
-                      setResetPinError(null);
-                    }}
-                    style={[
-                      styles.lengthOption,
-                      {
-                        backgroundColor: resetPinLength === 4 ? palette.primarySoft : palette.bgCard,
-                        borderColor: resetPinLength === 4 ? palette.primary : palette.borderSubtle,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.lengthOptionText,
-                        { color: resetPinLength === 4 ? palette.primary : palette.textSecondary },
-                      ]}
-                    >
-                      4 Digits
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => {
-                      setResetPinLength(6);
-                      setNewResetPin('');
-                      setConfirmResetPin('');
-                      setResetPinError(null);
-                    }}
-                    style={[
-                      styles.lengthOption,
-                      {
-                        backgroundColor: resetPinLength === 6 ? palette.primarySoft : palette.bgCard,
-                        borderColor: resetPinLength === 6 ? palette.primary : palette.borderSubtle,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.lengthOptionText,
-                        { color: resetPinLength === 6 ? palette.primary : palette.textSecondary },
-                      ]}
-                    >
-                      6 Digits
-                    </Text>
-                  </Pressable>
+                <View style={[styles.lengthSelectorRow, { backgroundColor: palette.bgSecondary }]}>
+                  {([4, 6] as const).map((len) => {
+                    const active = resetPinLength === len;
+                    return (
+                      <Pressable
+                        key={len}
+                        onPress={() => {
+                          setResetPinLength(len);
+                          setNewResetPin('');
+                          setConfirmResetPin('');
+                          setResetPinError(null);
+                        }}
+                        style={[
+                          styles.lengthOption,
+                          active && { backgroundColor: palette.primary },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.lengthOptionText,
+                            { color: active ? '#FFFFFF' : palette.textSecondary },
+                          ]}
+                        >
+                          {len} Digits
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
                 </View>
 
                 <GlassInput
+                  label={`New ${resetPinLength}-Digit PIN`}
                   value={newResetPin}
                   onChangeText={(val) => setNewResetPin(val.replace(/\D/g, '').slice(0, resetPinLength))}
-                  placeholder={`New ${resetPinLength}-digit PIN`}
+                  placeholder={`Enter ${resetPinLength} digits`}
                   secureTextEntry
                   keyboardType="number-pad"
                   maxLength={resetPinLength}
-                  style={{ marginTop: SPACING.sm }}
+                  containerStyle={{ marginTop: SPACING.sm }}
                 />
 
                 <GlassInput
+                  label="Confirm New PIN"
                   value={confirmResetPin}
                   onChangeText={(val) => setConfirmResetPin(val.replace(/\D/g, '').slice(0, resetPinLength))}
-                  placeholder={`Confirm ${resetPinLength}-digit PIN`}
+                  placeholder={`Re-enter ${resetPinLength} digits`}
                   secureTextEntry
                   keyboardType="number-pad"
                   maxLength={resetPinLength}
-                  style={{ marginTop: SPACING.sm, marginBottom: SPACING.md }}
+                  containerStyle={{ marginTop: SPACING.sm, marginBottom: SPACING.md }}
                 />
 
                 {resetPinError ? (
@@ -654,21 +955,24 @@ export function AppLockOverlay() {
                       unlock();
                     }}
                     disabled={isSavingResetPin}
+                    style={{ flex: 1 }}
                   />
                   <PrimaryButton
-                    title={isSavingResetPin ? 'Saving…' : 'Save & Unlock'}
+                    title="Save & Unlock"
+                    loading={isSavingResetPin}
                     onPress={handleApplyNewResetPin}
                     disabled={
                       isSavingResetPin ||
                       newResetPin.length !== resetPinLength ||
                       confirmResetPin.length !== resetPinLength
                     }
+                    style={{ flex: 1 }}
                   />
                 </View>
               </>
             )}
           </GlassCard>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );
@@ -683,215 +987,336 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
   },
-  container: {
-    flex: 1,
-    paddingHorizontal: SPACING.xl,
-    paddingVertical: SPACING.lg,
+  orbTop: {
+    position: 'absolute',
+    top: -110,
+    right: -70,
+    width: 300,
+    height: 300,
+    borderRadius: 150,
+  },
+  orbBottom: {
+    position: 'absolute',
+    bottom: -120,
+    left: -80,
+    width: 320,
+    height: 320,
+    borderRadius: 160,
+  },
+  scrollContainer: {
+    flexGrow: 1,
     justifyContent: 'space-between',
+    paddingVertical: SPACING.md,
     alignItems: 'center',
   },
-  brandRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SPACING.sm,
-    marginTop: SPACING.md,
-  },
-  lockBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: RADII.pill,
-    backgroundColor: 'rgba(56, 189, 248, 0.12)',
-  },
-  lockBadgeText: {
-    fontSize: 10.5,
-    fontWeight: '800',
-    letterSpacing: 0.8,
-  },
-  profileSection: {
-    alignItems: 'center',
-    gap: 6,
-    marginVertical: SPACING.md,
-  },
-  userName: {
-    fontSize: 20,
-    fontWeight: '800',
-    marginTop: 4,
-  },
-  userHandle: {
-    fontSize: 13,
-    fontWeight: '500',
-  },
-  lockoutBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SPACING.sm,
-    padding: SPACING.md,
-    borderRadius: RADII.lg,
-  },
-  lockoutText: {
-    fontSize: 13,
-    fontWeight: '600',
+  innerWrap: {
     flex: 1,
-  },
-  biometricPromptSection: {
-    alignItems: 'center',
-    gap: SPACING.lg,
     width: '100%',
-    maxWidth: 360,
-  },
-  biometricCircle: {
-    width: 110,
-    height: 110,
-    borderRadius: 55,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOpacity: 0.1,
-    shadowRadius: 10,
-    elevation: 4,
-  },
-  biometricPromptText: {
-    fontSize: 15,
-    fontWeight: '600',
-    textAlign: 'center',
-  },
-  biometricActionButtons: {
-    width: '100%',
-    gap: SPACING.sm,
-    marginTop: SPACING.sm,
-  },
-  pinSection: {
-    alignItems: 'center',
-    width: '100%',
-    maxWidth: 340,
+    maxWidth: 400,
+    justifyContent: 'space-between',
     gap: SPACING.md,
   },
-  pinTitle: {
-    fontSize: 16,
+  topHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingTop: 4,
+  },
+  brandGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  brandName: {
+    fontSize: 14,
+    fontWeight: '800',
+    letterSpacing: 1.2,
+  },
+  brandSub: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  securityChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: RADII.pill,
+    borderWidth: 1,
+  },
+  securityChipText: {
+    fontSize: 11.5,
     fontWeight: '700',
   },
-  pinDotsRow: {
+  identityCard: {
     flexDirection: 'row',
-    gap: 14,
-    marginVertical: SPACING.sm,
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderRadius: 20,
   },
-  pinDot: {
-    width: 16,
-    height: 16,
-    borderRadius: 8,
+  userName: {
+    fontSize: 16.5,
+    fontWeight: '800',
+    letterSpacing: -0.2,
+  },
+  userHandle: {
+    fontSize: 12.5,
+    fontWeight: '500',
+    marginTop: 1,
+  },
+  lockCircle: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  lockoutBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: RADII.lg,
+    borderWidth: 1,
+  },
+  lockoutText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  biometricCard: {
+    alignItems: 'center',
+    padding: SPACING.xl,
+    gap: 12,
+    marginVertical: SPACING.md,
+  },
+  bioHaloWrap: {
+    width: 124,
+    height: 124,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  bioHaloRing: {
+    position: 'absolute',
+    width: 118,
+    height: 118,
+    borderRadius: 59,
     borderWidth: 2,
+  },
+  bioMedallion: {
+    width: 92,
+    height: 92,
+    borderRadius: 46,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  bioTitle: {
+    fontSize: 20,
+    fontWeight: '800',
+    textAlign: 'center',
+  },
+  bioSubtitle: {
+    fontSize: 13.5,
+    lineHeight: 19,
+    textAlign: 'center',
+    paddingHorizontal: 8,
+  },
+  pinStage: {
+    alignItems: 'center',
+    width: '100%',
+    gap: 12,
+  },
+  pinHeaderRow: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 6,
+  },
+  pinHeading: {
+    fontSize: 20,
+    fontWeight: '800',
+    letterSpacing: -0.3,
+  },
+  pinSub: {
+    fontSize: 12.5,
+    fontWeight: '500',
+    marginTop: 1,
+  },
+  lengthSegment: {
+    flexDirection: 'row',
+    borderRadius: RADII.pill,
+    borderWidth: 1,
+    padding: 3,
+    gap: 3,
+  },
+  lengthSegBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: RADII.pill,
+  },
+  dotsContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 16,
+    paddingVertical: 8,
+  },
+  dotSlot: {
+    width: 15,
+    height: 15,
+    borderRadius: 7.5,
+    borderWidth: 2,
+  },
+  feedbackSlot: {
+    minHeight: 20,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  verifyingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   pinErrorText: {
     fontSize: 13,
-    fontWeight: '600',
+    fontWeight: '700',
     textAlign: 'center',
   },
-  keypadGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'space-between',
+  keypadStack: {
     width: '100%',
-    gap: 12,
-    marginTop: SPACING.sm,
+    maxWidth: 310,
+    alignItems: 'center',
   },
-  keypadKey: {
-    width: '30%',
-    aspectRatio: 1.4,
-    borderRadius: RADII.lg,
+  keypadRow: {
+    width: '100%',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  circleKey: {
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.06,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 2,
   },
-  keypadDigit: {
-    fontSize: 24,
+  keyNumeral: {
+    fontSize: 26,
+    fontWeight: '500',
+    fontVariant: ['tabular-nums'],
+    lineHeight: 30,
+  },
+  keyAlpha: {
+    fontSize: 9,
+    fontWeight: '700',
+    letterSpacing: 1.1,
+    marginTop: 1,
+  },
+  ghostKey: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+  },
+  ghostKeyLabel: {
+    fontSize: 10.5,
     fontWeight: '700',
   },
-  keypadActionText: {
-    fontSize: 16,
-    fontWeight: '700',
+  footerBar: {
+    alignItems: 'center',
+    gap: 10,
+    paddingTop: 4,
+    paddingBottom: 6,
   },
-  switchMethodPressable: {
+  footerPillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: RADII.pill,
+    borderWidth: 1,
+  },
+  forgotBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    marginTop: SPACING.xs,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
   },
-  switchMethodText: {
-    fontSize: 13,
+  forgotText: {
+    fontSize: 12.5,
     fontWeight: '600',
-  },
-  forgotPinPressable: {
-    marginTop: SPACING.xs,
-    paddingVertical: 4,
-  },
-  forgotPinText: {
-    fontSize: 12,
-    textAlign: 'center',
-    textDecorationLine: 'underline',
   },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.65)',
+    backgroundColor: 'rgba(2, 6, 23, 0.72)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: SPACING.lg,
   },
   modalCard: {
     width: '100%',
-    maxWidth: 380,
+    maxWidth: 390,
     padding: SPACING.xl,
-    borderRadius: RADII.xl,
+  },
+  modalStepBadge: {
+    alignSelf: 'center',
+    marginBottom: SPACING.sm,
   },
   modalHeader: {
     alignItems: 'center',
-    gap: SPACING.xs,
+    gap: 6,
     marginBottom: SPACING.sm,
   },
+  modalIconBox: {
+    width: 48,
+    height: 48,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 4,
+  },
   modalTitle: {
-    fontSize: 18,
+    fontSize: 19,
     fontWeight: '800',
+    textAlign: 'center',
   },
   modalSubtitle: {
     fontSize: 13,
     textAlign: 'center',
-    lineHeight: 18,
+    lineHeight: 19,
   },
   modalActions: {
     flexDirection: 'row',
     gap: SPACING.sm,
-    justifyContent: 'flex-end',
     marginTop: SPACING.sm,
-  },
-  pinLengthToggle: {
-    marginTop: 2,
-    paddingVertical: 4,
-    paddingHorizontal: 8,
-  },
-  pinLengthToggleText: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    textAlign: 'center',
   },
   lengthSelectorRow: {
     flexDirection: 'row',
-    gap: SPACING.md,
-    marginTop: SPACING.sm,
+    borderRadius: RADII.lg,
+    padding: 4,
+    gap: 4,
+    marginTop: SPACING.xs,
     marginBottom: SPACING.xs,
   },
   lengthOption: {
     flex: 1,
-    paddingVertical: 10,
-    borderRadius: RADII.lg,
-    borderWidth: 1.5,
+    paddingVertical: 9,
+    borderRadius: RADII.md,
     alignItems: 'center',
     justifyContent: 'center',
   },
   lengthOptionText: {
-    fontSize: 14,
+    fontSize: 13.5,
     fontWeight: '700',
   },
 });

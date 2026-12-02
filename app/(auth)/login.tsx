@@ -128,8 +128,22 @@ export default function LoginScreen() {
             ]}
           >
             <View style={[styles.container, { maxWidth: layout.maxFormWidth }]}>
-              <Pressable onPress={() => router.back()} style={styles.backRow}>
-                <ArrowLeft size={20} color={palette.textPrimary} />
+              <Pressable
+                onPress={() => router.back()}
+                style={({ pressed }) => [
+                  styles.backRow,
+                  { opacity: pressed ? 0.72 : 1 },
+                ]}
+                hitSlop={8}
+              >
+                <View
+                  style={[
+                    styles.backCircle,
+                    { backgroundColor: palette.glassCard, borderColor: palette.glassBorder },
+                  ]}
+                >
+                  <ArrowLeft size={18} color={palette.textPrimary} />
+                </View>
                 <Text style={[styles.backText, { color: palette.textPrimary }]}>Back</Text>
               </Pressable>
 
@@ -308,8 +322,16 @@ export default function LoginScreen() {
 const styles = StyleSheet.create({
   scroll: { flexGrow: 1, paddingVertical: SPACING.lg },
   container: { width: '100%', gap: SPACING.lg },
-  backRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  backText: { fontSize: 15, fontWeight: '600' },
+  backRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  backCircle: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  backText: { fontSize: 15, fontWeight: '700' },
   header: { alignItems: 'center', gap: 8 },
   title: { fontSize: 24, fontWeight: '800' },
   subtitle: { fontSize: 13.5, textAlign: 'center', lineHeight: 19 },

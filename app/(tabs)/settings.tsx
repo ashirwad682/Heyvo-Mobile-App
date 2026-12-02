@@ -144,7 +144,7 @@ export default function SettingsHubScreen() {
               </GlassCard>
             </Pressable>
 
-            <GlassCard style={styles.menuCard}>
+            <GlassCard style={styles.menuCard} accentBorder>
               {SECTIONS.map((sec, idx) => {
                 const Icon = sec.icon;
                 const isLast = idx === SECTIONS.length - 1;
@@ -160,7 +160,16 @@ export default function SettingsHubScreen() {
                       { opacity: pressed ? 0.72 : 1 },
                     ]}
                   >
-                    <View style={[styles.menuIconWrap, { backgroundColor: palette.primarySoft }]}>
+                    <View
+                      style={[
+                        styles.menuIconWrap,
+                        {
+                          backgroundColor: palette.primarySoft,
+                          borderWidth: 1,
+                          borderColor: palette.glassAccentBorder,
+                        },
+                      ]}
+                    >
                       <Icon size={18} color={palette.primary} />
                     </View>
                     <View style={{ flex: 1 }}>

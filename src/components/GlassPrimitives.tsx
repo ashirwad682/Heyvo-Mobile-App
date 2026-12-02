@@ -2,7 +2,7 @@
  * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
  * Proprietary Software — HEYVO Mobile Application.
  */
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -22,7 +22,7 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
 import Svg, { Circle, G, Line, Path, Rect } from 'react-native-svg';
-import { AlertCircle, Check, CheckCheck, Clock, Lock, ShieldCheck } from 'lucide-react-native';
+import { AlertCircle, ArrowLeft, Check, CheckCheck, Clock, Lock, ShieldCheck } from 'lucide-react-native';
 import { useThemeStore } from '../store/useThemeStore';
 import { RADII, SPACING } from '../theme/tokens';
 import { getAvatarInitials } from '../utils/profile';
@@ -32,17 +32,36 @@ export const GlassBackground: React.FC<{
   style?: StyleProp<ViewStyle>;
 }> = ({ children, style }) => {
   const palette = useThemeStore((s) => s.palette);
+  const isDark = palette.mode === 'dark';
   return (
     <LinearGradient
-      colors={
-        palette.mode === 'dark'
-          ? ['#070B14', '#0B1222', '#0E172A']
-          : ['#F8FAFC', '#F1F5F9', '#EDF3FA']
-      }
+      colors={palette.bgGradient}
       start={{ x: 0, y: 0 }}
       end={{ x: 1, y: 1 }}
       style={[{ flex: 1 }, style]}
     >
+      <View
+        pointerEvents="none"
+        style={[
+          styles.ambientGlowTop,
+          {
+            backgroundColor: isDark
+              ? 'rgba(59, 130, 246, 0.08)'
+              : 'rgba(79, 70, 229, 0.06)',
+          },
+        ]}
+      />
+      <View
+        pointerEvents="none"
+        style={[
+          styles.ambientGlowBottom,
+          {
+            backgroundColor: isDark
+              ? 'rgba(99, 102, 241, 0.07)'
+              : 'rgba(43, 127, 255, 0.07)',
+          },
+        ]}
+      />
       {children}
     </LinearGradient>
   );
@@ -61,8 +80,8 @@ export const SettingsAmbientBackground: React.FC<{
     <LinearGradient
       colors={
         isDark
-          ? ['#050B16', '#0A1628', '#0D1F3C', '#07101E']
-          : ['#EBF3FF', '#F4F8FF', '#EFF6FF', '#E6EEFD']
+          ? ['#050814', '#0A1326', '#0E1B3A', '#060A16']
+          : ['#F2F5FC', '#F8FAFF', '#EEF3FC', '#E7EEFC']
       }
       start={{ x: 0, y: 0 }}
       end={{ x: 1, y: 1 }}
@@ -74,8 +93,8 @@ export const SettingsAmbientBackground: React.FC<{
           styles.ambientGlowTop,
           {
             backgroundColor: isDark
-              ? 'rgba(56, 189, 248, 0.10)'
-              : 'rgba(59, 130, 246, 0.12)',
+              ? 'rgba(99, 102, 241, 0.11)'
+              : 'rgba(79, 70, 229, 0.08)',
           },
         ]}
       />
@@ -85,8 +104,8 @@ export const SettingsAmbientBackground: React.FC<{
           styles.ambientGlowBottom,
           {
             backgroundColor: isDark
-              ? 'rgba(37, 99, 235, 0.08)'
-              : 'rgba(147, 197, 253, 0.16)',
+              ? 'rgba(37, 99, 235, 0.09)'
+              : 'rgba(59, 130, 246, 0.10)',
           },
         ]}
       />
@@ -108,17 +127,67 @@ export const GlassCard: React.FC<{
           backgroundColor: palette.glassCard,
           borderColor: accentBorder ? palette.glassAccentBorder : palette.glassBorder,
           borderWidth: 1,
-          borderRadius: RADII.xl,
-          shadowColor: '#0F172A',
-          shadowOpacity: palette.mode === 'dark' ? 0.35 : 0.08,
-          shadowRadius: 16,
-          shadowOffset: { width: 0, height: 6 },
-          elevation: palette.mode === 'dark' ? 6 : 3,
+          borderRadius: 22,
+          shadowColor: palette.mode === 'dark' ? '#000000' : '#0F172A',
+          shadowOpacity: palette.mode === 'dark' ? 0.36 : 0.06,
+          shadowRadius: 18,
+          shadowOffset: { width: 0, height: 8 },
+          elevation: palette.mode === 'dark' ? 6 : 2,
         },
         style,
       ]}
     >
       {children}
+    </View>
+  );
+};
+
+export const ScreenHeader: React.FC<{
+  title: string;
+  subtitle?: string;
+  onBack?: () => void;
+  rightElement?: React.ReactNode;
+}> = ({ title, subtitle, onBack, rightElement }) => {
+  const palette = useThemeStore((s) => s.palette);
+  return (
+    <View
+      style={[
+        styles.screenHeader,
+        {
+          backgroundColor: palette.glassStrong,
+          borderBottomColor: palette.borderSubtle,
+        },
+      ]}
+    >
+      {onBack ? (
+        <Pressable
+          onPress={onBack}
+          hitSlop={8}
+          style={({ pressed }) => [
+            styles.screenHeaderBackBtn,
+            {
+              backgroundColor: palette.bgSecondary,
+              borderColor: palette.borderSubtle,
+              opacity: pressed ? 0.72 : 1,
+            },
+          ]}
+          accessibilityRole="button"
+          accessibilityLabel="Go back"
+        >
+          <ArrowLeft size={19} color={palette.textPrimary} />
+        </Pressable>
+      ) : null}
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text numberOfLines={1} style={[styles.screenHeaderTitle, { color: palette.textPrimary }]}>
+          {title}
+        </Text>
+        {subtitle ? (
+          <Text numberOfLines={1} style={{ fontSize: 12, color: palette.textSecondary, marginTop: 1 }}>
+            {subtitle}
+          </Text>
+        ) : null}
+      </View>
+      {rightElement}
     </View>
   );
 };
@@ -133,19 +202,26 @@ export const HeyvoLogoMark: React.FC<{ size?: number }> = ({ size = 48 }) => {
       style={{
         width: size,
         height: size,
-        borderRadius: Math.round(size * 0.28),
+        borderRadius: Math.round(size * 0.30),
         alignItems: 'center',
         justifyContent: 'center',
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.28)',
+        shadowColor: '#2563EB',
+        shadowOpacity: 0.28,
+        shadowRadius: 12,
+        shadowOffset: { width: 0, height: 6 },
+        elevation: 5,
       }}
     >
-      <Svg width={size * 0.62} height={size * 0.62} viewBox="0 0 40 40" fill="none">
+      <Svg width={size * 0.60} height={size * 0.60} viewBox="0 0 40 40" fill="none">
         <Path
           d="M8 6h24a5 5 0 0 1 5 5v15a5 5 0 0 1-5 5H17l-7 6v-6H8a5 5 0 0 1-5-5V11a5 5 0 0 1 5-5Z"
           fill="#FFFFFF"
         />
-        <Rect x="13.5" y="15" width="3" height="9" rx="1.5" fill={palette.primaryDark} />
+        <Rect x="13.5" y="15" width="3" height="9" rx="1.5" fill={palette.accentIndigo} />
         <Rect x="18.5" y="12.5" width="3" height="14" rx="1.5" fill={palette.primaryDark} />
-        <Rect x="23.5" y="15" width="3" height="9" rx="1.5" fill={palette.primaryDark} />
+        <Rect x="23.5" y="15" width="3" height="9" rx="1.5" fill={palette.accentIndigo} />
       </Svg>
     </LinearGradient>
   );
@@ -169,7 +245,10 @@ export const PrimaryButton: React.FC<{
       }}
       disabled={isDisabled}
       style={({ pressed }) => [
-        { opacity: isDisabled ? 0.55 : pressed ? 0.88 : 1 },
+        {
+          opacity: isDisabled ? 0.55 : pressed ? 0.92 : 1,
+          transform: [{ scale: pressed && !isDisabled ? 0.98 : 1 }],
+        },
         style,
       ]}
       accessibilityRole="button"
@@ -179,7 +258,16 @@ export const PrimaryButton: React.FC<{
         colors={palette.outBubbleGradient}
         start={{ x: 0, y: 0 }}
         end={{ x: 1, y: 1 }}
-        style={styles.buttonBase}
+        style={[
+          styles.buttonBase,
+          {
+            shadowColor: '#2563EB',
+            shadowOpacity: isDisabled ? 0 : 0.24,
+            shadowRadius: 10,
+            shadowOffset: { width: 0, height: 5 },
+            elevation: isDisabled ? 0 : 4,
+          },
+        ]}
       >
         {loading ? (
           <ActivityIndicator color="#FFFFFF" size="small" />
@@ -214,7 +302,8 @@ export const SecondaryButton: React.FC<{
           backgroundColor: palette.primarySoft,
           borderWidth: 1,
           borderColor: palette.glassAccentBorder,
-          opacity: isDisabled ? 0.5 : pressed ? 0.85 : 1,
+          opacity: isDisabled ? 0.5 : pressed ? 0.86 : 1,
+          transform: [{ scale: pressed && !isDisabled ? 0.985 : 1 }],
         },
         style,
       ]}
@@ -241,17 +330,19 @@ export const DangerButton: React.FC<{
   style?: StyleProp<ViewStyle>;
 }> = ({ title, onPress, disabled, loading, style }) => {
   const palette = useThemeStore((s) => s.palette);
+  const isDisabled = Boolean(disabled || loading);
   return (
     <Pressable
       onPress={onPress}
-      disabled={disabled || loading}
+      disabled={isDisabled}
       style={({ pressed }) => [
         styles.buttonBase,
         {
           backgroundColor: palette.errorSoft,
           borderWidth: 1,
           borderColor: palette.error,
-          opacity: disabled || loading ? 0.55 : pressed ? 0.85 : 1,
+          opacity: isDisabled ? 0.55 : pressed ? 0.86 : 1,
+          transform: [{ scale: pressed && !isDisabled ? 0.985 : 1 }],
         },
         style,
       ]}
@@ -274,8 +365,9 @@ export const GlassInput: React.FC<
     rightElement?: React.ReactNode;
     containerStyle?: StyleProp<ViewStyle>;
   }
-> = ({ label, errorText, rightElement, containerStyle, style, ...props }) => {
+> = ({ label, errorText, rightElement, containerStyle, style, onFocus, onBlur, ...props }) => {
   const palette = useThemeStore((s) => s.palette);
+  const [focused, setFocused] = useState(false);
   return (
     <View style={[{ gap: 6 }, containerStyle]}>
       {label ? (
@@ -286,13 +378,26 @@ export const GlassInput: React.FC<
           styles.inputWrap,
           {
             backgroundColor: palette.bgElevated,
-            borderColor: errorText ? palette.error : palette.borderSubtle,
+            borderColor: errorText
+              ? palette.error
+              : focused
+                ? palette.primary
+                : palette.borderSubtle,
+            borderWidth: focused || errorText ? 1.5 : 1,
           },
         ]}
       >
         <TextInput
           placeholderTextColor={palette.textMuted}
           style={[styles.inputField, { color: palette.textPrimary }, style]}
+          onFocus={(e) => {
+            setFocused(true);
+            onFocus?.(e);
+          }}
+          onBlur={(e) => {
+            setFocused(false);
+            onBlur?.(e);
+          }}
           {...props}
         />
         {rightElement}
@@ -626,12 +731,33 @@ const styles = StyleSheet.create({
     borderRadius: 180,
   },
   buttonBase: {
-    minHeight: 48,
-    borderRadius: RADII.lg,
+    minHeight: 50,
+    borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: SPACING.xl,
     paddingVertical: SPACING.md,
+  },
+  screenHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+  },
+  screenHeaderBackBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  screenHeaderTitle: {
+    fontSize: 19,
+    fontWeight: '800',
+    letterSpacing: -0.2,
   },
   buttonRow: {
     flexDirection: 'row',

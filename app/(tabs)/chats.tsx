@@ -275,7 +275,16 @@ export default function ChatsTabScreen() {
           ) : null}
           <Pressable
             onPress={() => router.push('/(tabs)/contacts')}
-            style={[styles.newChatBtn, { backgroundColor: palette.primarySoft }]}
+            style={({ pressed }) => [
+              styles.newChatBtn,
+              {
+                backgroundColor: palette.primarySoft,
+                borderWidth: 1,
+                borderColor: palette.glassAccentBorder,
+                opacity: pressed ? 0.75 : 1,
+              },
+            ]}
+            accessibilityLabel="New encrypted chat"
           >
             <MessageSquarePlus size={19} color={palette.primary} />
           </Pressable>
@@ -598,9 +607,9 @@ const styles = StyleSheet.create({
   brandRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   headerTitle: { fontSize: 22, fontWeight: '800', letterSpacing: 0.8 },
   newChatBtn: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
   },

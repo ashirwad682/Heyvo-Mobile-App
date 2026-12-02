@@ -23,6 +23,7 @@ import {
   GlassBackground,
   GlassCard,
   PrimaryButton,
+  ScreenHeader,
   SecondaryButton,
 } from '../../src/components/GlassPrimitives';
 import { CallDetailSkeleton, SkeletonErrorState } from '../../src/components/SkeletonPrimitives';
@@ -142,20 +143,31 @@ export default function CallLogDetailScreen() {
   return (
     <GlassBackground>
       <SafeAreaView style={{ flex: 1 }}>
-        <View style={styles.header}>
-          <Pressable
-            onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)/calls'))}
-            style={styles.backBtn}
-          >
-            <ArrowLeft size={22} color={palette.textPrimary} />
-            <Text style={[styles.headerTitle, { color: palette.textPrimary }]}>Call Details</Text>
-          </Pressable>
-          {entry ? (
-            <Pressable disabled={deleting} onPress={handleDelete} hitSlop={8} style={{ opacity: deleting ? 0.5 : 1 }}>
-              <Trash2 size={20} color={palette.error} />
-            </Pressable>
-          ) : null}
-        </View>
+        <ScreenHeader
+          title="Call Details"
+          onBack={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)/calls'))}
+          rightElement={
+            entry ? (
+              <Pressable
+                disabled={deleting}
+                onPress={handleDelete}
+                hitSlop={8}
+                style={{
+                  width: 38,
+                  height: 38,
+                  borderRadius: 19,
+                  backgroundColor: palette.errorSoft,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  opacity: deleting ? 0.5 : 1,
+                }}
+                accessibilityLabel="Delete call log"
+              >
+                <Trash2 size={18} color={palette.error} />
+              </Pressable>
+            ) : null
+          }
+        />
 
         {loading && !entry ? (
           <CallDetailSkeleton />

@@ -52,6 +52,7 @@ import {
   GlassCard,
   GlassInput,
   PrimaryButton,
+  ScreenHeader,
   SecondaryButton,
   SettingsAmbientBackground,
 } from '../../src/components/GlassPrimitives';
@@ -126,23 +127,10 @@ export default function SettingsSectionScreen() {
   return (
     <SettingsAmbientBackground>
       <SafeAreaView style={{ flex: 1 }}>
-        <View
-          style={[
-            styles.header,
-            { backgroundColor: palette.glassStrong, borderBottomColor: palette.borderSubtle },
-          ]}
-        >
-          <Pressable
-            onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)/settings'))}
-            style={styles.backBtn}
-            hitSlop={8}
-          >
-            <ArrowLeft size={22} color={palette.textPrimary} />
-            <Text style={[styles.headerTitle, { color: palette.textPrimary }]}>
-              {SECTION_TITLES[section] ?? 'Settings'}
-            </Text>
-          </Pressable>
-        </View>
+        <ScreenHeader
+          title={SECTION_TITLES[section] ?? 'Settings'}
+          onBack={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)/settings'))}
+        />
 
         {layout.isTablet ? (
           <ScrollView
