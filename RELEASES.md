@@ -13,13 +13,24 @@ HEYVO adheres strictly to [Semantic Versioning (SemVer 2.0.0)](https://semver.or
 
 | Platform | Latest Stable Version | Build Number / Version Code | Release Date | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **Android** | `1.2.1` | `6` | December 2, 2026 | Active Stable Production |
-| **iOS** | `1.2.1` | `6` | December 2, 2026 | Active Stable Production |
-| **Website** | `1.2.1` | `6` | December 2, 2026 | Active Stable Production |
+| **Android** | `1.2.2` | `7` | December 2, 2026 | Active Stable Production |
+| **iOS** | `1.2.2` | `7` | December 2, 2026 | Active Stable Production |
+| **Website** | `1.2.2` | `7` | December 2, 2026 | Active Stable Production |
 
 ---
 
 ## Release Notes
+
+### [1.2.2] — 2026-12-02
+
+**Classification**: Patch Release (iOS & Android Full Feature Parity & Native PushKit/Camera Sync)
+
+#### Platform Parity & Native Fixes
+- Wired native iOS PushKit VoIP token sync (`UserDefaults` / `heyvo_apns_voip_token` -> `/api/push/register`) inside `pushNotifications.ts` (`syncPendingIosVoipToken`, `readStoredIosVoipToken`) and `realtimeSync.ts` so iOS CallKit VoIP wakeups register reliably after login, session restore, and foreground sync.
+- Updated iOS video call permission checks in `webrtcCallService.ts` to request live camera authorization via `expo-camera` first before starting WebRTC local capture.
+- Enabled explicit native iOS edge-swipe back navigation (`gestureEnabled: true`) in root stack navigation (`app/_layout.tsx`) matching Android Back behavior across all screens, and updated `NSLocalNetworkUsageDescription` in `ios/HEYVO/Info.plist`.
+
+---
 
 ### [1.2.1] — 2026-12-02
 

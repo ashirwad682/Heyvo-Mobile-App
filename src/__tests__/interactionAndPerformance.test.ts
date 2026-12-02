@@ -11,6 +11,8 @@ import {
   loadRuntimeServerUrlOverride,
   setRuntimeServerUrlOverride,
 } from '../services/config';
+import { Platform, Settings } from 'react-native';
+import { syncPendingIosVoipToken } from '../services/pushNotifications';
 
 describe('Interaction Reliability, Debouncing & Re-entrancy Guards (v1.2.0)', () => {
   beforeEach(() => {
@@ -203,6 +205,26 @@ describe('Interaction Reliability, Debouncing & Re-entrancy Guards (v1.2.0)', ()
       expect(getApiOrigin()).toBe('https://heyvo.onrender.com');
     } finally {
       (globalThis as { __DEV__?: boolean }).__DEV__ = prevDev;
+    }
+  });
+
+  it('syncs native iOS PushKit VoIP token from UserDefaults without duplicate uploads', async () => {
+    const prevOS = Platform.OS;
+    Object.defineProperty(Platform, 'OS', { value: 'ios', configurable: true });
+    (Settings as any).get = vi.fn().mockReturnValue('a1b2c3d4e5f60718293a4b5c6d7e8f90');
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValue({ ok: true });
+    try {
+      await syncPendingIosVoipToken();
+      await syncPendingIosVoipToken();
+      expect(postSpy).toHaveBeenCalledTimes(1);
+      expect(postSpy).toHaveBeenCalledWith('/push/register', {
+        platform: 'ios',
+        tokenType: 'apns_voip',
+        token: 'a1b2c3d4e5f60718293a4b5c6d7e8f90',
+        isSandbox: true,
+      });
+    } finally {
+      Object.defineProperty(Platform, 'OS', { value: prevOS, configurable: true });
     }
   });
 });

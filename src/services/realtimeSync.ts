@@ -15,7 +15,10 @@ import {
   updateSocketAuthToken,
 } from './socket';
 import { setupNativeCallKeep } from './nativeCallBridge';
-import type { NotificationTapPayload } from './pushNotifications';
+import {
+  syncPendingIosVoipToken,
+  type NotificationTapPayload,
+} from './pushNotifications';
 import { prefetchIceServers } from './webrtcCallService';
 import { useAuthStore } from '../store/useAuthStore';
 import { checkAndReplenishPreKeys } from '../crypto/e2eeManager';
@@ -85,6 +88,7 @@ function performRealtimeSync(force = false): void {
 
   if (!useAuthStore.getState().isAuthenticated) return;
   void useAuthStore.getState().ensureSocketConnected();
+  void syncPendingIosVoipToken();
   void useChatStore.getState().loadConversations();
   void useChatStore.getState().flushOfflineQueue();
 

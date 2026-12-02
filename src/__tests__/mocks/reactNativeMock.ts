@@ -8,3 +8,7 @@ export const Appearance = {
 export const AppState = {
   addEventListener: () => ({ remove: () => undefined }),
 };
+export const Settings = {
+  get: (_key: string): unknown => null,
+  set: (_values: Record<string, unknown>) => undefined,
+};

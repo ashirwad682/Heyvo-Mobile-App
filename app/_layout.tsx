@@ -99,7 +99,13 @@ export default function RootLayout() {
       <SafeAreaProvider>
         <StatusBar style={palette.statusBarStyle} />
         <ActiveCallBanner />
-        <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: palette.bgPrimary } }}>
+        <Stack
+          screenOptions={{
+            headerShown: false,
+            gestureEnabled: true,
+            contentStyle: { backgroundColor: palette.bgPrimary },
+          }}
+        >
           <Stack.Screen name="index" />
           <Stack.Screen name="(auth)" />
           <Stack.Screen name="(tabs)" />

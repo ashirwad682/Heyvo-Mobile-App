@@ -89,13 +89,27 @@ export async function requestCallMediaPermissions(callType: CallType): Promise<v
         }
       }
       if (callType === 'video') {
-        // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const imagePicker = require('expo-image-picker');
-        if (imagePicker?.requestCameraPermissionsAsync) {
-          const camPerm = await imagePicker.requestCameraPermissionsAsync();
-          if (!camPerm?.granted) {
-            throw new Error('Camera permission is required for video calls. Enable it in iOS Settings.');
+        let camGranted: boolean | null = null;
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          const expoCamera = require('expo-camera');
+          if (expoCamera?.Camera?.requestCameraPermissionsAsync) {
+            const camPerm = await expoCamera.Camera.requestCameraPermissionsAsync();
+            camGranted = Boolean(camPerm?.granted);
           }
+        } catch {
+          camGranted = null;
+        }
+        if (camGranted === null) {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          const imagePicker = require('expo-image-picker');
+          if (imagePicker?.requestCameraPermissionsAsync) {
+            const camPerm = await imagePicker.requestCameraPermissionsAsync();
+            camGranted = Boolean(camPerm?.granted);
+          }
+        }
+        if (camGranted === false) {
+          throw new Error('Camera permission is required for video calls. Enable it in iOS Settings.');
         }
       }
     } catch (err) {

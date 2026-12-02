@@ -4,7 +4,7 @@
  */
 import * as Device from 'expo-device';
 import * as Notifications from 'expo-notifications';
-import { Platform } from 'react-native';
+import { Platform, Settings } from 'react-native';
 import type { PushNotificationPreferences } from '@aevra/shared';
 import { api } from './api';
 
@@ -153,20 +153,50 @@ export async function registerDevicePushTokens(): Promise<{
     }
   }
 
+  if (Platform.OS === 'ios') {
+    const voipToken = readStoredIosVoipToken();
+    if (voipToken) {
+      await registerVoipPushKitToken(voipToken);
+      registeredTypes.push('apns_voip');
+    }
+  }
+
   return { granted: true, registeredTypes };
+}
+
+let lastUploadedVoipToken: string | null = null;
+
+export function readStoredIosVoipToken(): string | null {
+  if (Platform.OS !== 'ios') return null;
+  try {
+    const raw = Settings?.get?.('heyvo_apns_voip_token');
+    return typeof raw === 'string' && raw.trim().length >= 16 ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function syncPendingIosVoipToken(): Promise<void> {
+  const token = readStoredIosVoipToken();
+  if (!token || token === lastUploadedVoipToken) return;
+  await registerVoipPushKitToken(token);
+  lastUploadedVoipToken = token;
 }
 
 export async function registerVoipPushKitToken(hexToken: string): Promise<void> {
   if (Platform.OS !== 'ios' || !hexToken || hexToken.length < 16) return;
   const isSandbox = process.env.EXPO_PUBLIC_APNS_ENV !== 'production';
-  await api
-    .post('/push/register', {
+  try {
+    await api.post('/push/register', {
       platform: 'ios',
       tokenType: 'apns_voip',
       token: hexToken,
       isSandbox,
-    })
-    .catch(() => undefined);
+    });
+    lastUploadedVoipToken = hexToken;
+  } catch {
+    // Retry on next foreground sync or session bootstrap
+  }
 }
 
 export async function unregisterPushTokensOnLogout(): Promise<void> {

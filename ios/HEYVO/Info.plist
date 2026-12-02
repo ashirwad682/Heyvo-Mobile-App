@@ -19,7 +19,7 @@
     <key>CFBundlePackageType</key>
     <string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.2.1</string>
+    <string>1.2.2</string>
     <key>CFBundleSignature</key>
     <string>????</string>
     <key>CFBundleURLTypes</key>
@@ -39,7 +39,7 @@
       </dict>
     </array>
     <key>CFBundleVersion</key>
-    <string>6</string>
+    <string>7</string>
     <key>ITSAppUsesNonExemptEncryption</key>
     <false/>
     <key>LSMinimumSystemVersion</key>
@@ -64,7 +64,7 @@
     <key>NSFaceIDUsageDescription</key>
     <string>Allow HEYVO to protect access to your encrypted device keys.</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Expo Dev Launcher uses the local network to discover and connect to development servers running on your computer.</string>
+    <string>HEYVO uses local network peer-to-peer discovery for low-latency encrypted voice and video calls.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Allow HEYVO to record audio messages and encrypted calls.</string>
     <key>NSPhotoLibraryAddUsageDescription</key>
