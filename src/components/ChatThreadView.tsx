@@ -38,6 +38,7 @@ import {
   Ban,
   Camera,
   Check,
+  Clock,
   Copy,
   FileUp,
   Image as ImageIcon,
@@ -83,9 +84,12 @@ import { useResponsiveLayout } from '../theme/responsive';
 import {
   canEditMessage,
   formatDayDivider,
+  formatHumanTalkDuration,
   formatRemainingCountdown,
   formatTimeShort,
   getRemainingEditMs,
+  resolveCallDurationSeconds,
+  summarizeConversationTalkTime,
 } from '../utils/time';
 import { RADII, SPACING } from '../theme/tokens';
 import { useNetworkStore } from '../store/useNetworkStore';
@@ -263,18 +267,33 @@ export const ChatThreadView: React.FC<{
         if (!cancelled && savedDraft) setDraft(savedDraft);
       })
       .catch(() => undefined);
-    void api
-      .get<{ callLogs: CallLogEntry[] }>(`/call-logs?conversationId=${conversationId}&limit=30`)
-      .then((res) => {
-        if (!cancelled && Array.isArray(res.callLogs)) {
-          setConvCallLogs(res.callLogs);
+
+    const loadConversationCalls = async () => {
+      try {
+        const collected: CallLogEntry[] = [];
+        let offset = 0;
+        for (let page = 0; page < 5; page += 1) {
+          const res = await api.get<{ callLogs: CallLogEntry[]; hasMore?: boolean }>(
+            `/call-logs?conversationId=${conversationId}&limit=100&offset=${offset}`,
+          );
+          if (cancelled || !Array.isArray(res.callLogs)) return;
+          collected.push(...res.callLogs);
+          if (!res.hasMore || res.callLogs.length === 0) break;
+          offset += res.callLogs.length;
         }
-      })
-      .catch(() => undefined);
+        if (!cancelled) {
+          setConvCallLogs(collected);
+        }
+      } catch {
+        // Non-fatal: chat history continues cleanly
+      }
+    };
+    void loadConversationCalls();
 
     const appSub = AppState.addEventListener('change', (state) => {
       if (state === 'active' && !cancelled) {
         void openConversationMessages(conversationId);
+        void loadConversationCalls();
       }
     });
 
@@ -333,6 +352,11 @@ export const ChatThreadView: React.FC<{
     }
     return Array.from(map.values());
   }, [convCallLogs, globalCallLogs, conversationId]);
+
+  const talkSummary = useMemo(
+    () => summarizeConversationTalkTime(mergedConvCallLogs),
+    [mergedConvCallLogs],
+  );
 
   const isPowerThrottled = useThermalStore((s) => s.shouldThrottleVisuals());
   const hasDisappearing = Boolean(
@@ -892,6 +916,40 @@ export const ChatThreadView: React.FC<{
           </View>
         ) : null}
 
+        {/* Total Talk Time Bar */}
+        {mergedConvCallLogs.length > 0 ? (
+          <Pressable
+            onPress={() => router.push('/(tabs)/calls')}
+            accessibilityRole="button"
+            accessibilityLabel={`Total talk time ${talkSummary.formattedTotal}`}
+            style={[
+              styles.talkSummaryBar,
+              {
+                backgroundColor: palette.glassCard,
+                borderColor: palette.glassBorder,
+              },
+            ]}
+          >
+            <Clock size={13} color={palette.primary} />
+            <Text
+              numberOfLines={1}
+              style={{ fontSize: 12, fontWeight: '700', color: palette.textPrimary, flex: 1 }}
+            >
+              Talked together · {talkSummary.formattedTotal}
+            </Text>
+            <Text
+              numberOfLines={1}
+              style={{ fontSize: 11, fontWeight: '600', color: palette.textSecondary }}
+            >
+              {talkSummary.answeredCalls > 0
+                ? talkSummary.formattedBreakdown
+                  ? `${talkSummary.answeredCalls} ${talkSummary.answeredCalls === 1 ? 'call' : 'calls'} · ${talkSummary.formattedBreakdown}`
+                  : `${talkSummary.answeredCalls} ${talkSummary.answeredCalls === 1 ? 'call' : 'calls'}`
+                : `${talkSummary.totalCalls} unanswered`}
+            </Text>
+          </Pressable>
+        ) : null}
+
         {/* Disappearing & Search Bars */}
         {conversation.disappearingSettings.disappearingEnabled ? (
           <Pressable
@@ -1029,10 +1087,14 @@ export const ChatThreadView: React.FC<{
                   : c.direction === 'incoming'
                     ? PhoneIncoming
                     : PhoneOutgoing;
-              const statusLabel =
-                c.callStatus === 'completed'
-                  ? `${c.callType === 'video' ? 'Video' : 'Voice'} call · ${formatCallLogDuration(c.durationSeconds)}`
-                  : `${c.callStatus.charAt(0).toUpperCase()}${c.callStatus.slice(1)} ${c.callType} call`;
+              const durationSec = resolveCallDurationSeconds(c);
+              const hasTalkDuration = durationSec > 0 || c.callStatus === 'completed';
+              const statusLabel = hasTalkDuration
+                ? `${c.callType === 'video' ? 'Video' : 'Voice'} call · ${formatCallLogDuration(durationSec)}`
+                : `${c.callStatus.charAt(0).toUpperCase()}${c.callStatus.slice(1)} ${c.callType} call`;
+              const detailSubtitle = hasTalkDuration
+                ? `${formatTimeShort(c.startedAt)} · Talked ${formatHumanTalkDuration(durationSec)} · Tap to call back`
+                : `${formatTimeShort(c.startedAt)} · 0s talked · Tap to call back`;
               return (
                 <View style={styles.callCardWrap}>
                   <Pressable
@@ -1051,7 +1113,7 @@ export const ChatThreadView: React.FC<{
                         {statusLabel}
                       </Text>
                       <Text style={{ fontSize: 11, color: palette.textMuted }}>
-                        {formatTimeShort(c.startedAt)} · Tap to call back
+                        {detailSubtitle}
                       </Text>
                     </View>
                     {c.callType === 'video' ? (
@@ -1732,6 +1794,17 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 6,
     paddingVertical: 6,
+  },
+  talkSummaryBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    marginHorizontal: 14,
+    marginTop: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: RADII.pill,
+    borderWidth: 1,
   },
   searchBar: {
     flexDirection: 'row',
