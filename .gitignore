@@ -14,12 +14,32 @@ android/local.properties
 ios/build/
 ios/Pods/
 ios/DerivedData/
+ios/.xcode.env.local
+ios/HEYVO/HEYVO.ci.entitlements
 *.xcuserdata/
 
-# Environment
+# Environment & Secret Configuration
 .env
-.env.local
-.env.production
+.env.*
+!.env.example
+
+# Signing Credentials, Keystores, Certificates & Provisioning Profiles
+*.keystore
+!android/app/debug.keystore
+*.jks
+*.p12
+*.pfx
+*.mobileprovision
+*.provisionprofile
+*.cer
+*.der
+*.pem
+*.key
+
+# Firebase / Cloud Service Credentials
+google-services.json
+GoogleService-Info.plist
+*firebase-adminsdk*.json
 
 # OS files
 .DS_Store
@@ -37,10 +57,11 @@ yarn-error.*
 # TypeScript
 *.tsbuildinfo
 
-# Temporary
+# Temporary & Packaged Binary Artifacts
 *.log
 release-*/
 *.apk
 *.aab
 *.ipa
+*.zip
 *.sha256
