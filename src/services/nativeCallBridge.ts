@@ -54,6 +54,25 @@ export async function applyMobileAudioMode(speakerOn: boolean): Promise<void> {
   }
 }
 
+export async function resetMobileAudioMode(): Promise<void> {
+  lastAudioSpeakerRoute = false;
+  const expoAudio = getExpoAudio();
+  if (!expoAudio) return;
+  try {
+    const fn = expoAudio.setAudioModeAsync ?? expoAudio.AudioModule?.setAudioModeAsync;
+    if (typeof fn === 'function') {
+      await fn({
+        allowsRecording: false,
+        playsInSilentMode: true,
+        shouldRouteThroughEarpiece: false,
+        interruptionMode: 'mixWithOthers',
+      });
+    }
+  } catch {
+    // Best-effort OS audio session release
+  }
+}
+
 export async function verifyIncomingCallIsActive(callId: string): Promise<CallStateCheckResponse | null> {
   try {
     const res = await api.get<CallStateCheckResponse>(`/calls/${callId}`);

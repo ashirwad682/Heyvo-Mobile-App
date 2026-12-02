@@ -52,6 +52,7 @@ import {
   PhoneIncoming,
   PhoneMissed,
   PhoneOutgoing,
+  Plus,
   Reply,
   RotateCcw,
   Search,
@@ -169,6 +170,7 @@ export const ChatThreadView: React.FC<{
   const [startingCall, setStartingCall] = useState(false);
   const [blockBusy, setBlockBusy] = useState(false);
   const [convCallLogs, setConvCallLogs] = useState<CallLogEntry[]>([]);
+  const composerInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
 
   const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const recorderState = useAudioRecorderState(audioRecorder, 250);
@@ -792,12 +794,29 @@ export const ChatThreadView: React.FC<{
         ? `Last seen ${formatTimeShort(conversation.peer.lastSeenAt)}`
         : 'Encrypted session';
 
+  const isDark = palette.mode === 'dark';
+  const conversationBgColors: readonly [string, string, string] = isDark
+    ? ['#070E1F', '#0B152C', '#0E1D3B']
+    : ['#F7FAFF', '#F2F7FE', '#EBF3FD'];
+  const frostedSurface = isDark ? 'rgba(15, 27, 52, 0.56)' : 'rgba(255, 255, 255, 0.62)';
+  const frostedButtonSurface = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 255, 255, 0.44)';
+  const frostedBorder = isDark ? 'rgba(148, 163, 184, 0.22)' : 'rgba(184, 204, 232, 0.58)';
+  const doodleStroke = isDark ? '#93C5FD' : '#6A89BE';
+  const doodleOpacity = isDark ? 0.17 : 0.25;
+
   return (
-    <GlassBackground>
-      {/* Memoized subtle chat doodle pattern layer matching website */}
+    <View style={{ flex: 1 }}>
+      <LinearGradient
+        colors={conversationBgColors}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={StyleSheet.absoluteFill}
+      />
+      {/* Animated full-canvas chat doodle wallpaper matching reference image */}
       <ChatDoodleBackground
-        color={palette.doodleTint}
-        disabled={isPowerThrottled}
+        color={doodleStroke}
+        opacity={doodleOpacity}
+        animated={!isPowerThrottled}
       />
 
       <SafeAreaView style={{ flex: 1 }} edges={embedded ? [] : ['top', 'bottom']}>
@@ -811,20 +830,27 @@ export const ChatThreadView: React.FC<{
           style={[
             styles.headerShell,
             {
-              backgroundColor: palette.glassStrong,
-              borderColor: palette.glassBorder,
+              backgroundColor: isDark ? 'rgba(11, 20, 42, 0.46)' : 'rgba(255, 255, 255, 0.46)',
+              borderColor: frostedBorder,
             },
           ]}
         >
           <BlurView
-            intensity={Platform.OS === 'ios' ? 42 : 22}
-            tint={palette.mode === 'dark' ? 'dark' : 'light'}
+            intensity={Platform.OS === 'ios' ? 48 : 20}
+            tint={isDark ? 'dark' : 'light'}
             style={StyleSheet.absoluteFill}
           />
           <View style={styles.headerInner}>
             {!embedded ? (
-              <Pressable onPress={() => router.back()} hitSlop={10} style={{ paddingRight: 2 }}>
-                <ArrowLeft size={21} color={palette.textPrimary} />
+              <Pressable
+                onPress={() => router.back()}
+                hitSlop={10}
+                style={[
+                  styles.translucentCircleBtn,
+                  { backgroundColor: frostedButtonSurface, borderColor: frostedBorder },
+                ]}
+              >
+                <ArrowLeft size={19} color={palette.textPrimary} />
               </Pressable>
             ) : null}
 
@@ -878,22 +904,29 @@ export const ChatThreadView: React.FC<{
               style={[
                 styles.callCapsule,
                 {
-                  backgroundColor: palette.primarySoft,
-                  borderColor: palette.glassAccentBorder,
+                  backgroundColor: frostedButtonSurface,
+                  borderColor: frostedBorder,
                 },
               ]}
             >
               <Pressable onPress={() => void handleCallPeer('audio')} style={styles.capsuleBtn} hitSlop={4}>
                 <Phone size={17} color={palette.primary} />
               </Pressable>
-              <View style={[styles.capsuleDivider, { backgroundColor: palette.glassAccentBorder }]} />
+              <View style={[styles.capsuleDivider, { backgroundColor: frostedBorder }]} />
               <Pressable onPress={() => void handleCallPeer('video')} style={styles.capsuleBtn} hitSlop={4}>
                 <Video size={18} color={palette.primary} />
               </Pressable>
             </View>
 
-            <Pressable onPress={() => setMenuOpen(true)} style={styles.headerAction} hitSlop={6}>
-              <MoreVertical size={19} color={palette.textPrimary} />
+            <Pressable
+              onPress={() => setMenuOpen(true)}
+              style={[
+                styles.headerAction,
+                { backgroundColor: frostedButtonSurface, borderColor: frostedBorder },
+              ]}
+              hitSlop={6}
+            >
+              <MoreVertical size={18} color={palette.textPrimary} />
             </Pressable>
           </View>
         </View>
@@ -925,8 +958,8 @@ export const ChatThreadView: React.FC<{
             style={[
               styles.talkSummaryBar,
               {
-                backgroundColor: palette.glassCard,
-                borderColor: palette.glassBorder,
+                backgroundColor: frostedSurface,
+                borderColor: frostedBorder,
               },
             ]}
           >
@@ -1010,7 +1043,7 @@ export const ChatThreadView: React.FC<{
               <Pressable
                 disabled={Boolean(loadingMsgs)}
                 onPress={() => void loadOlderMessages(conversationId)}
-                style={[styles.loadMoreBtn, { backgroundColor: palette.glassCard }]}
+                style={[styles.loadMoreBtn, { backgroundColor: frostedSurface, borderColor: frostedBorder, borderWidth: 1 }]}
               >
                 {loadingMsgs ? (
                   <ActivityIndicator size="small" color={palette.primary} />
@@ -1026,8 +1059,8 @@ export const ChatThreadView: React.FC<{
                 style={[
                   styles.e2eeIntroCard,
                   {
-                    backgroundColor: palette.glassCard,
-                    borderColor: palette.glassBorder,
+                    backgroundColor: frostedSurface,
+                    borderColor: frostedBorder,
                   },
                 ]}
               >
@@ -1058,7 +1091,16 @@ export const ChatThreadView: React.FC<{
             if (item.kind === 'day') {
               return (
                 <View style={styles.dayPillWrap}>
-                  <View style={[styles.dayPill, { backgroundColor: palette.glassStrong }]}>
+                  <View
+                    style={[
+                      styles.dayPill,
+                      {
+                        backgroundColor: frostedSurface,
+                        borderColor: frostedBorder,
+                        borderWidth: 1,
+                      },
+                    ]}
+                  >
                     <Text style={{ fontSize: 11.5, fontWeight: '700', color: palette.textSecondary }}>
                       {item.label}
                     </Text>
@@ -1102,8 +1144,8 @@ export const ChatThreadView: React.FC<{
                     style={[
                       styles.callCard,
                       {
-                        backgroundColor: palette.glassStrong,
-                        borderColor: palette.borderSubtle,
+                        backgroundColor: frostedSurface,
+                        borderColor: frostedBorder,
                       },
                     ]}
                   >
@@ -1147,7 +1189,7 @@ export const ChatThreadView: React.FC<{
               >
                 {isMine && !isDeleted ? (
                   <LinearGradient
-                    colors={palette.outBubbleGradient}
+                    colors={isDark ? ['#2563EB', '#4F46E5'] : ['#3B82F6', '#4E82F9']}
                     start={{ x: 0, y: 0 }}
                     end={{ x: 1, y: 1 }}
                     style={[
@@ -1191,8 +1233,8 @@ export const ChatThreadView: React.FC<{
                       styles.bubblePeer,
                       {
                         maxWidth: layout.maxMessageBubbleWidth,
-                        backgroundColor: palette.glassBubbleIn,
-                        borderColor: palette.glassBubbleInBorder,
+                        backgroundColor: isDark ? 'rgba(20, 32, 58, 0.78)' : 'rgba(255, 255, 255, 0.78)',
+                        borderColor: frostedBorder,
                         borderWidth: 1,
                       },
                     ]}
@@ -1224,8 +1266,8 @@ export const ChatThreadView: React.FC<{
               style={[
                 styles.typingBubblePill,
                 {
-                  backgroundColor: palette.glassStrong,
-                  borderColor: palette.glassBorder,
+                  backgroundColor: frostedSurface,
+                  borderColor: frostedBorder,
                 },
               ]}
             >
@@ -1237,13 +1279,8 @@ export const ChatThreadView: React.FC<{
           </View>
         ) : null}
 
-        {/* Composer */}
-        <View
-          style={[
-            styles.composerOuter,
-            { backgroundColor: palette.glassStrong, borderTopColor: palette.borderSubtle },
-          ]}
-        >
+        {/* Floating Translucent Composer */}
+        <View style={styles.composerOuter}>
           {replyTarget ? (
             <View style={[styles.contextBanner, { backgroundColor: palette.primarySoft }]}>
               <Reply size={14} color={palette.primary} />
@@ -1317,28 +1354,41 @@ export const ChatThreadView: React.FC<{
                 <Pressable
                   onPress={() => setAttachSheetOpen(true)}
                   disabled={uploadingMedia}
-                  style={[styles.attachBtn, { backgroundColor: palette.bgSecondary }]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Add attachment or voice note"
+                  style={[
+                    styles.attachBtn,
+                    {
+                      backgroundColor: isDark
+                        ? 'rgba(20, 34, 64, 0.56)'
+                        : 'rgba(255, 255, 255, 0.64)',
+                      borderColor: frostedBorder,
+                    },
+                  ]}
                 >
                   {uploadingMedia ? (
                     <ActivityIndicator size="small" color={palette.primary} />
                   ) : (
-                    <Paperclip size={19} color={palette.textSecondary} />
+                    <Plus size={20} strokeWidth={2.2} color={palette.textPrimary} />
                   )}
                 </Pressable>
               ) : null}
 
               <TextInput
+                ref={composerInputRef}
                 value={draft}
                 onChangeText={handleDraftChange}
-                placeholder={editTarget ? 'Update encrypted message…' : 'Message encryptedly…'}
-                placeholderTextColor={palette.textMuted}
+                placeholder={editTarget ? 'Update message…' : 'Message'}
+                placeholderTextColor={isDark ? 'rgba(148, 163, 184, 0.72)' : '#64748B'}
                 multiline
                 style={[
                   styles.composerInput,
                   {
-                    backgroundColor: palette.bgSecondary,
+                    backgroundColor: isDark
+                      ? 'rgba(20, 34, 64, 0.56)'
+                      : 'rgba(255, 255, 255, 0.68)',
                     color: palette.textPrimary,
-                    borderColor: palette.borderSubtle,
+                    borderColor: frostedBorder,
                   },
                 ]}
               />
@@ -1346,17 +1396,36 @@ export const ChatThreadView: React.FC<{
               {draft.trim() || stagedAttachments.length > 0 || editTarget ? (
                 <Pressable
                   onPress={() => void handleSendOrSaveEdit()}
-                  style={[styles.sendBtn, { backgroundColor: palette.primary }]}
+                  accessibilityRole="button"
+                  accessibilityLabel={editTarget ? 'Save edited message' : 'Send message'}
+                  style={[
+                    styles.sendBtn,
+                    {
+                      backgroundColor: isDark
+                        ? 'rgba(59, 130, 246, 0.88)'
+                        : 'rgba(59, 130, 246, 0.86)',
+                    },
+                  ]}
                 >
-                  {editTarget ? <Check size={19} color="#FFFFFF" /> : <Send size={18} color="#FFFFFF" />}
+                  {editTarget ? <Check size={18} color="#FFFFFF" /> : <Send size={17} color="#FFFFFF" />}
                 </Pressable>
               ) : (
                 <Pressable
-                  onPress={() => void startVoiceRecording()}
+                  onPress={() => composerInputRef.current?.focus()}
+                  onLongPress={() => void startVoiceRecording()}
                   disabled={uploadingMedia}
-                  style={[styles.sendBtn, { backgroundColor: palette.primarySoft }]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Send or long press for voice note"
+                  style={[
+                    styles.sendBtn,
+                    {
+                      backgroundColor: isDark
+                        ? 'rgba(59, 130, 246, 0.34)'
+                        : 'rgba(136, 179, 250, 0.52)',
+                    },
+                  ]}
                 >
-                  <Mic size={18} color={palette.primary} />
+                  <Send size={17} color="#FFFFFF" />
                 </Pressable>
               )}
             </View>
@@ -1594,7 +1663,7 @@ export const ChatThreadView: React.FC<{
         onToggleBlock={handleBlockToggle}
         onClearChat={handleDeleteChat}
       />
-    </GlassBackground>
+    </View>
   );
 };
 
@@ -1787,7 +1856,22 @@ const styles = StyleSheet.create({
   },
   peerHeaderTap: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 },
   peerTitle: { fontSize: 15.5, fontWeight: '800' },
-  headerAction: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
+  translucentCircleBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerAction: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   disappearingBar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1905,9 +1989,10 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   composerOuter: {
-    borderTopWidth: 1,
+    backgroundColor: 'transparent',
     paddingHorizontal: SPACING.md,
-    paddingVertical: 8,
+    paddingTop: 6,
+    paddingBottom: 10,
     gap: 8,
   },
   contextBanner: {
@@ -1929,26 +2014,35 @@ const styles = StyleSheet.create({
   },
   inputRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
   attachBtn: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.05,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
   },
   composerInput: {
     flex: 1,
-    minHeight: 46,
+    minHeight: 44,
     maxHeight: 120,
-    borderRadius: 23,
+    borderRadius: 999,
     borderWidth: 1,
-    paddingHorizontal: 14,
+    paddingHorizontal: 16,
     paddingVertical: 10,
     fontSize: 15,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
   },
   sendBtn: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
   },

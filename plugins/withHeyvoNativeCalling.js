@@ -10,6 +10,7 @@ const {
   withDangerousMod,
   withEntitlementsPlist,
   withInfoPlist,
+  withMainApplication,
 } = require('expo/config-plugins');
 
 const ANDROID_REQUIRED_PERMISSIONS = [
@@ -25,6 +26,7 @@ const ANDROID_REQUIRED_PERMISSIONS = [
   'android.permission.FOREGROUND_SERVICE_PHONE_CALL',
   'android.permission.FOREGROUND_SERVICE_MICROPHONE',
   'android.permission.FOREGROUND_SERVICE_CAMERA',
+  'android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION',
   'android.permission.MANAGE_OWN_CALLS',
   'android.permission.READ_PHONE_NUMBERS',
   'android.permission.USE_FULL_SCREEN_INTENT',
@@ -48,6 +50,8 @@ module.exports = function withHeyvoNativeCalling(config, options = {}) {
     modes.add('remote-notification');
     cfg.modResults.UIBackgroundModes = Array.from(modes);
     cfg.modResults.ITSAppUsesNonExemptEncryption = false;
+    cfg.modResults.RTCAppGroupIdentifier = 'group.com.heyvo.app';
+    cfg.modResults.RTCScreenSharingExtension = 'com.heyvo.app.BroadcastExtension';
     return cfg;
   });
 
@@ -55,8 +59,31 @@ module.exports = function withHeyvoNativeCalling(config, options = {}) {
     if (!cfg.modResults['aps-environment']) {
       cfg.modResults['aps-environment'] = options.apnsEnvironment || 'development';
     }
+    const groups = new Set(cfg.modResults['com.apple.security.application-groups'] || []);
+    groups.add('group.com.heyvo.app');
+    cfg.modResults['com.apple.security.application-groups'] = Array.from(groups);
     return cfg;
   });
+
+  if (typeof withMainApplication === 'function') {
+    config = withMainApplication(config, (cfg) => {
+      let src = cfg.modResults.contents || '';
+      if (!src.includes('WebRTCModuleOptions')) {
+        if (cfg.modResults.language === 'kt') {
+          src = src.replace(
+            'import expo.modules.ApplicationLifecycleDispatcher',
+            'import com.oney.WebRTCModule.WebRTCModuleOptions\nimport expo.modules.ApplicationLifecycleDispatcher',
+          );
+          src = src.replace(
+            'super.onCreate()',
+            'super.onCreate()\n    WebRTCModuleOptions.getInstance().enableMediaProjectionService = true',
+          );
+        }
+      }
+      cfg.modResults.contents = src;
+      return cfg;
+    });
+  }
 
   config = withAppDelegate(config, (cfg) => {
     if (cfg.modResults.language !== 'swift') return cfg;
@@ -203,6 +230,7 @@ module.exports = function withHeyvoNativeCalling(config, options = {}) {
       if (mainActivity && mainActivity.$) {
         mainActivity.$['android:showWhenLocked'] = 'true';
         mainActivity.$['android:turnScreenOn'] = 'true';
+        mainActivity.$['android:supportsPictureInPicture'] = 'true';
       }
     }
 

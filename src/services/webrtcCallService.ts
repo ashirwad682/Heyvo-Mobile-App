@@ -33,6 +33,7 @@ interface WebRtcModuleShape {
   RTCIceCandidate: new (init: Record<string, unknown>) => any;
   mediaDevices: {
     getUserMedia(constraints: unknown): Promise<any>;
+    getDisplayMedia?(constraints: unknown): Promise<any>;
   };
 }
 
@@ -128,6 +129,9 @@ export async function requestCallMediaPermissions(callType: CallType): Promise<v
 export class HeyvoWebRtcController {
   private pc: any = null;
   private localStream: any = null;
+  private screenStream: any = null;
+  private cameraSender: any = null;
+  private screenSender: any = null;
   private remoteStream: any = null;
   private remoteTrackIds = new Set<string>();
   private pendingCandidates: Record<string, unknown>[] = [];
@@ -137,6 +141,8 @@ export class HeyvoWebRtcController {
   private ignoreOffer = false;
   private isSettingRemoteAnswerPending = false;
   private pendingIceRestart = false;
+  private isScreenSharing = false;
+  private cameraTrackWasEnabled = true;
   private disconnectedRestartTimer: ReturnType<typeof setTimeout> | null = null;
   private prevRtpSample: PreviousRtpSample | null = null;
   private currentAdaptiveTier: CallQualityTier | null = null;
@@ -147,7 +153,21 @@ export class HeyvoWebRtcController {
     onLocalSdp?: (sdp: { type: 'offer' | 'answer'; sdp: string }, fingerprint: string | null) => void;
     onMediaConnected?: () => void;
     onIceRestartRequested?: () => void;
+    onScreenShareEndedBySystem?: () => void;
+    onRemoteTrackStateChange?: (stream: any) => void;
   } = {};
+
+  getRemoteStream(): any {
+    return this.remoteStream;
+  }
+
+  getScreenStream(): any {
+    return this.screenStream;
+  }
+
+  getIsScreenSharing(): boolean {
+    return this.isScreenSharing;
+  }
 
   isReady(): boolean {
     return Boolean(this.pc);
@@ -229,8 +249,12 @@ export class HeyvoWebRtcController {
         params.encodings = [{}];
       }
       if (kind === 'audio') {
+        const effectiveTier: CallQualityTier = this.lowBandwidthMode
+          ? 'poor'
+          : (this.currentAdaptiveTier ?? 'good');
         params.encodings[0].priority = 'high';
         params.encodings[0].networkPriority = 'high';
+        params.encodings[0].maxBitrate = effectiveTier === 'poor' ? 24_000 : 64_000;
       } else {
         const effectiveTier: CallQualityTier = this.lowBandwidthMode
           ? 'poor'
@@ -251,9 +275,12 @@ export class HeyvoWebRtcController {
     this.currentAdaptiveTier = tier;
     if (this.lowBandwidthMode) return;
     const senders: any[] = typeof this.pc.getSenders === 'function' ? this.pc.getSenders() : [];
-    const videoSenders = senders.filter((s) => s?.track?.kind === 'video');
-    for (const sender of videoSenders) {
-      await this.configureSenderParameters(sender, 'video');
+    for (const sender of senders) {
+      if (sender?.track?.kind === 'audio') {
+        await this.configureSenderParameters(sender, 'audio');
+      } else if (sender?.track?.kind === 'video' && !this.isScreenSharing) {
+        await this.configureSenderParameters(sender, 'video');
+      }
     }
   }
 
@@ -262,9 +289,12 @@ export class HeyvoWebRtcController {
     this.lowBandwidthMode = enabled;
     if (!this.pc) return;
     const senders: any[] = typeof this.pc.getSenders === 'function' ? this.pc.getSenders() : [];
-    const videoSenders = senders.filter((s) => s?.track?.kind === 'video');
-    for (const sender of videoSenders) {
-      await this.configureSenderParameters(sender, 'video');
+    for (const sender of senders) {
+      if (sender?.track?.kind === 'audio') {
+        await this.configureSenderParameters(sender, 'audio');
+      } else if (sender?.track?.kind === 'video' && !this.isScreenSharing) {
+        await this.configureSenderParameters(sender, 'video');
+      }
     }
   }
 
@@ -276,12 +306,16 @@ export class HeyvoWebRtcController {
     onConnectionStateChange: (state: string) => void;
     onMediaConnected?: () => void;
     onLocalSdp?: (sdp: { type: 'offer' | 'answer'; sdp: string }, fingerprint: string | null) => void;
+    onScreenShareEndedBySystem?: () => void;
+    onRemoteTrackStateChange?: (stream: any) => void;
   }): Promise<any> {
     const { RTCPeerConnection } = loadWebRtc();
     this.polite = isPolitePeer(opts.selfUserId, opts.peerUserId);
     this.callbacks = {
       onLocalSdp: opts.onLocalSdp,
       onMediaConnected: opts.onMediaConnected,
+      onScreenShareEndedBySystem: opts.onScreenShareEndedBySystem,
+      onRemoteTrackStateChange: opts.onRemoteTrackStateChange,
     };
 
     const iceServers = await getCachedIceServers();
@@ -292,6 +326,8 @@ export class HeyvoWebRtcController {
       rtcpMuxPolicy: 'require',
     });
     this.pc = pc;
+    this.cameraSender = null;
+    this.screenSender = null;
     this.remoteTrackIds.clear();
     this.remoteStream = null;
     this.mediaConnectedFired = false;
@@ -300,6 +336,9 @@ export class HeyvoWebRtcController {
       const tracks = this.localStream.getTracks();
       for (const track of tracks) {
         const sender = pc.addTrack(track, this.localStream);
+        if (track.kind === 'video') {
+          this.cameraSender = sender;
+        }
         if (track.kind === 'audio' || track.kind === 'video') {
           void this.configureSenderParameters(sender, track.kind);
         }
@@ -327,6 +366,20 @@ export class HeyvoWebRtcController {
       if (track) {
         this.remoteTrackIds.add(track.id);
         track.enabled = true;
+        const notifyTrackRefresh = () => {
+          if (this.remoteStream) {
+            this.callbacks.onRemoteTrackStateChange?.(this.remoteStream);
+          }
+        };
+        if (typeof track.addEventListener === 'function') {
+          track.addEventListener('mute', notifyTrackRefresh);
+          track.addEventListener('unmute', notifyTrackRefresh);
+          track.addEventListener('ended', notifyTrackRefresh);
+        } else {
+          track.onmute = notifyTrackRefresh;
+          track.onunmute = notifyTrackRefresh;
+          track.onended = notifyTrackRefresh;
+        }
       }
 
       if (incomingStream) {
@@ -461,12 +514,18 @@ export class HeyvoWebRtcController {
     }
     const { RTCSessionDescription } = loadWebRtc();
 
-    // Rollback any uncommitted local offer if colliding with authoritative remote offer
-    if (this.pc.signalingState === 'have-local-offer') {
+    // Perfect Negotiation glare handling using deterministic polite/impolite peer role
+    const offerCollision =
+      sdp.type === 'offer' && (this.makingOffer || this.pc.signalingState !== 'stable');
+    this.ignoreOffer = !this.polite && offerCollision;
+    if (this.ignoreOffer) {
+      return { fingerprint: null, ignored: true };
+    }
+    if (offerCollision && this.pc.signalingState === 'have-local-offer') {
       try {
         await this.pc.setLocalDescription({ type: 'rollback' });
       } catch {
-        // Rollback fallback
+        // Fallback when native WebRTC handles implicit rollback via setRemoteDescription
       }
     }
 
@@ -541,6 +600,7 @@ export class HeyvoWebRtcController {
   }
 
   setCameraEnabled(enabled: boolean): void {
+    this.cameraTrackWasEnabled = enabled;
     if (!this.localStream) return;
     for (const track of this.localStream.getVideoTracks()) {
       track.enabled = enabled;
@@ -555,6 +615,122 @@ export class HeyvoWebRtcController {
       }
     }
     this.facingMode = this.facingMode === 'user' ? 'environment' : 'user';
+  }
+
+  async startScreenShare(onBeforePicker?: () => void): Promise<any> {
+    if (this.isScreenSharing && this.screenStream) {
+      return this.screenStream;
+    }
+    const { mediaDevices } = loadWebRtc();
+    if (typeof mediaDevices?.getDisplayMedia !== 'function') {
+      throw new Error('Screen sharing is not supported on this device.');
+    }
+
+    if (Platform.OS === 'ios') {
+      onBeforePicker?.();
+    }
+
+    const stream = await mediaDevices.getDisplayMedia({ video: true });
+    const screenTrack = stream?.getVideoTracks?.()?.[0];
+    if (!screenTrack) {
+      try {
+        stream?.getTracks?.().forEach((t: any) => t.stop?.());
+        stream?.release?.();
+      } catch {
+        // Ignore
+      }
+      throw new Error('Screen sharing permission was declined or unavailable.');
+    }
+
+    this.screenStream = stream;
+    this.isScreenSharing = true;
+
+    const handleSystemStopped = () => {
+      if (this.isScreenSharing) {
+        void this.stopScreenShare(true);
+      }
+    };
+    if (typeof screenTrack.addEventListener === 'function') {
+      screenTrack.addEventListener('ended', handleSystemStopped);
+    } else {
+      screenTrack.onended = handleSystemStopped;
+    }
+
+    if (this.pc) {
+      const senders: any[] = typeof this.pc.getSenders === 'function' ? this.pc.getSenders() : [];
+      const existingVideoSender =
+        this.cameraSender ??
+        senders.find((s) => s?.track?.kind === 'video');
+
+      if (existingVideoSender && typeof existingVideoSender.replaceTrack === 'function') {
+        await existingVideoSender.replaceTrack(screenTrack);
+        this.screenSender = existingVideoSender;
+      } else {
+        this.screenSender = this.pc.addTrack(screenTrack, stream);
+        await this.createOffer();
+      }
+
+      try {
+        const params = this.screenSender?.getParameters?.();
+        if (params && Array.isArray(params.encodings)) {
+          if (params.encodings.length === 0) params.encodings = [{}];
+          params.encodings[0].maxBitrate = 1_500_000;
+          params.encodings[0].maxFramerate = 24;
+          params.encodings[0].scaleResolutionDownBy = 1;
+          await this.screenSender.setParameters(params);
+        }
+      } catch {
+        // Non-fatal if driver forbids explicit bitrate tuning
+      }
+    }
+
+    return stream;
+  }
+
+  async stopScreenShare(triggeredBySystem = false): Promise<void> {
+    const activeScreen = this.screenStream;
+    this.screenStream = null;
+    this.isScreenSharing = false;
+
+    if (activeScreen) {
+      try {
+        activeScreen.getTracks?.().forEach((t: any) => {
+          try {
+            t.enabled = false;
+            t.stop?.();
+          } catch {
+            // Ignore
+          }
+        });
+        activeScreen.release?.();
+      } catch {
+        // Ignore
+      }
+    }
+
+    if (this.pc && this.screenSender) {
+      const cameraTrack = this.localStream?.getVideoTracks?.()?.[0] ?? null;
+      try {
+        if (cameraTrack && typeof this.screenSender.replaceTrack === 'function') {
+          cameraTrack.enabled = this.cameraTrackWasEnabled;
+          await this.screenSender.replaceTrack(cameraTrack);
+          await this.configureSenderParameters(this.screenSender, 'video');
+        } else {
+          await this.screenSender.replaceTrack?.(null);
+          if (typeof this.pc.removeTrack === 'function') {
+            this.pc.removeTrack(this.screenSender);
+            await this.createOffer();
+          }
+          this.screenSender = null;
+        }
+      } catch {
+        // Non-fatal during teardown
+      }
+    }
+
+    if (triggeredBySystem) {
+      this.callbacks.onScreenShareEndedBySystem?.();
+    }
   }
 
   async getStatsSummary(): Promise<CallQualityMetrics | null> {
@@ -576,6 +752,14 @@ export class HeyvoWebRtcController {
       this.disconnectedRestartTimer = null;
     }
     try {
+      this.screenStream?.getTracks?.().forEach((t: any) => {
+        try {
+          t.enabled = false;
+          t.stop?.();
+        } catch {
+          // Ignore
+        }
+      });
       this.localStream?.getTracks?.().forEach((t: any) => {
         try {
           t.enabled = false;
@@ -592,7 +776,12 @@ export class HeyvoWebRtcController {
           // Ignore
         }
       });
-      // Crucial: Release native hardware camera capturer and audio session
+      // Crucial: Release native hardware camera, screen capture, and audio session
+      try {
+        (this.screenStream as any)?.release?.();
+      } catch {
+        // Ignore
+      }
       try {
         (this.localStream as any)?.release?.();
       } catch {
@@ -602,6 +791,12 @@ export class HeyvoWebRtcController {
         (this.remoteStream as any)?.release?.();
       } catch {
         // Ignore
+      }
+      if (this.pc) {
+        this.pc.onicecandidate = null;
+        this.pc.ontrack = null;
+        this.pc.onconnectionstatechange = null;
+        this.pc.oniceconnectionstatechange = null;
       }
       this.pc?.getSenders?.().forEach((sender: any) => {
         try {
@@ -619,6 +814,9 @@ export class HeyvoWebRtcController {
     }
     this.pc = null;
     this.localStream = null;
+    this.screenStream = null;
+    this.cameraSender = null;
+    this.screenSender = null;
     this.remoteStream = null;
     this.remoteTrackIds.clear();
     this.pendingCandidates = [];
@@ -629,6 +827,8 @@ export class HeyvoWebRtcController {
     this.ignoreOffer = false;
     this.isSettingRemoteAnswerPending = false;
     this.pendingIceRestart = false;
+    this.isScreenSharing = false;
+    this.cameraTrackWasEnabled = true;
     this.mediaConnectedFired = false;
   }
 }

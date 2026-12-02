@@ -55,6 +55,7 @@ const REALTIME_SOCKET_EVENTS = [
   'user:profile-updated',
   'session:revoked',
   'call:incoming',
+  'call:ringing',
   'call:accepted',
   'call:accepted_elsewhere',
   'call:connected',
@@ -66,6 +67,7 @@ const REALTIME_SOCKET_EVENTS = [
   'call:busy',
   'call:peer_muted',
   'call:mute_synced',
+  'call:peer_screen_share',
   'webrtc:offer',
   'webrtc:answer',
   'webrtc:ice-candidate',
@@ -220,6 +222,9 @@ function attachSocketListeners(sock: Socket): void {
   sock.on('call:incoming', (data) => {
     useCallStore.getState().handleIncomingCallEvent(data);
   });
+  sock.on('call:ringing', (data) => {
+    useCallStore.getState().handleCallRingingEvent(data);
+  });
   sock.on('call:accepted', (data) => {
     void useCallStore.getState().handleCallAcceptedEvent(data);
   });
@@ -253,6 +258,9 @@ function attachSocketListeners(sock: Socket): void {
   });
   sock.on('call:mute_synced', (data) => {
     useCallStore.getState().handleMuteSyncedEvent(data);
+  });
+  sock.on('call:peer_screen_share', (data) => {
+    useCallStore.getState().handlePeerScreenShareEvent(data);
   });
   sock.on('webrtc:offer', (data) => {
     void useCallStore.getState().handleRemoteOffer(data);

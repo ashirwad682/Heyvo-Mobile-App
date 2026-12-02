@@ -19,7 +19,7 @@
     <key>CFBundlePackageType</key>
     <string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.0.0</string>
+    <string>2.1.0</string>
     <key>CFBundleSignature</key>
     <string>????</string>
     <key>CFBundleURLTypes</key>
@@ -39,7 +39,7 @@
       </dict>
     </array>
     <key>CFBundleVersion</key>
-    <string>8</string>
+    <string>9</string>
     <key>ITSAppUsesNonExemptEncryption</key>
     <false/>
     <key>LSMinimumSystemVersion</key>
@@ -67,6 +67,10 @@
     <string>HEYVO uses local network peer-to-peer discovery for low-latency encrypted voice and video calls.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Allow HEYVO to record audio messages and encrypted calls.</string>
+    <key>RTCAppGroupIdentifier</key>
+    <string>group.com.heyvo.app</string>
+    <key>RTCScreenSharingExtension</key>
+    <string>com.heyvo.app.BroadcastExtension</string>
     <key>NSPhotoLibraryAddUsageDescription</key>
     <string>HEYVO saves decrypted photos or videos you choose to export to your photo library.</string>
     <key>NSPhotoLibraryUsageDescription</key>

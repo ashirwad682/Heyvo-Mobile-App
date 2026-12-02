@@ -59,4 +59,28 @@ plist = plist
   );
 fs.writeFileSync(plistPath, plist);
 
+const extPlistPath = path.join(rootDir, 'ios/HEYVOBroadcastExtension/Info.plist');
+if (fs.existsSync(extPlistPath)) {
+  let extPlist = fs.readFileSync(extPlistPath, 'utf8');
+  extPlist = extPlist
+    .replace(
+      /(<key>CFBundleShortVersionString<\/key>\s*<string>)[^<]+(<\/string>)/,
+      `$1${nextVersion}$2`,
+    )
+    .replace(
+      /(<key>CFBundleVersion<\/key>\s*<string>)[^<]+(<\/string>)/,
+      `$1${nextBuild}$2`,
+    );
+  fs.writeFileSync(extPlistPath, extPlist);
+}
+
+const pbxprojPath = path.join(rootDir, 'ios/HEYVO.xcodeproj/project.pbxproj');
+if (fs.existsSync(pbxprojPath)) {
+  let pbx = fs.readFileSync(pbxprojPath, 'utf8');
+  pbx = pbx
+    .replace(/MARKETING_VERSION = [^;]+;/g, `MARKETING_VERSION = ${nextVersion};`)
+    .replace(/CURRENT_PROJECT_VERSION = \d+;/g, `CURRENT_PROJECT_VERSION = ${nextBuild};`);
+  fs.writeFileSync(pbxprojPath, pbx);
+}
+
 console.log(`Updated HEYVO Mobile to v${nextVersion} (build ${nextBuild}) across all configs.`);

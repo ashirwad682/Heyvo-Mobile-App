@@ -9,6 +9,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { ShieldCheck } from 'lucide-react-native';
 import { HeyvoLogoMark } from './GlassPrimitives';
 import { useAppLockStore } from '../store/useAppLockStore';
+import { useCallStore } from '../store/useCallStore';
 import { useThemeStore } from '../store/useThemeStore';
 
 /**
@@ -18,9 +19,10 @@ import { useThemeStore } from '../store/useThemeStore';
  */
 export function PrivacyCurtainOverlay() {
   const isPrivacyCurtainVisible = useAppLockStore((s) => s.isPrivacyCurtainVisible);
+  const inSystemPip = useCallStore((s) => s.inSystemPip);
   const palette = useThemeStore((s) => s.palette);
 
-  if (!isPrivacyCurtainVisible) return null;
+  if (!isPrivacyCurtainVisible || inSystemPip) return null;
 
   return (
     <View style={styles.container} pointerEvents="box-none">
