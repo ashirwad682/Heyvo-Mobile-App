@@ -2,8 +2,8 @@
  * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
  * Proprietary Software — HEYVO Mobile Application.
  */
-import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Check, CheckCheck, Info, Lock, Pencil, Timer, X } from 'lucide-react-native';
 import type { MessageInfoResponse } from '@aevra/shared';
@@ -13,6 +13,7 @@ import { useResponsiveLayout } from '../theme/responsive';
 import { RADII, SPACING } from '../theme/tokens';
 import { formatFullDateTime } from '../utils/time';
 import { GlassCard, SecondaryButton } from './GlassPrimitives';
+import { ModalContentSkeleton, SkeletonErrorState } from './SkeletonPrimitives';
 
 export const MessageInfoModal: React.FC<{
   visible: boolean;
@@ -26,7 +27,7 @@ export const MessageInfoModal: React.FC<{
   const [info, setInfo] = useState<MessageInfoResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const loadInfo = useCallback(() => {
     if (!visible || !messageId) return;
     setLoading(true);
     setError(null);
@@ -36,6 +37,10 @@ export const MessageInfoModal: React.FC<{
       .catch((err) => setError(err instanceof Error ? err.message : 'Unable to fetch message info.'))
       .finally(() => setLoading(false));
   }, [visible, messageId]);
+
+  useEffect(() => {
+    loadInfo();
+  }, [loadInfo]);
 
   return (
     <Modal visible={visible} animationType="slide" transparent statusBarTranslucent onRequestClose={onClose}>
@@ -65,9 +70,13 @@ export const MessageInfoModal: React.FC<{
 
           <ScrollView contentContainerStyle={styles.content}>
             {loading ? (
-              <ActivityIndicator size="large" color={palette.primary} style={{ marginVertical: 28 }} />
+              <ModalContentSkeleton variant="info" />
             ) : error ? (
-              <Text style={{ color: palette.error, fontSize: 14 }}>{error}</Text>
+              <SkeletonErrorState
+                title="Message Info Unavailable"
+                message={error}
+                onRetry={loadInfo}
+              />
             ) : info ? (
               <>
                 <View

@@ -60,11 +60,13 @@ interface ChatStoreState {
   systemEventsByConversation: Record<string, DisappearingSystemEvent[]>;
   hasMoreByConversation: Record<string, boolean>;
   loadingMessagesByConversation: Record<string, boolean>;
+  messagesErrorByConversation: Record<string, string | null>;
   typingByConversation: Record<string, boolean>;
   presenceByUser: Record<string, { isOnline: boolean; lastSeenAt: string | null }>;
   offlineQueueCount: number;
   filterTab: 'all' | 'unread';
   loadingConversations: boolean;
+  conversationsError: string | null;
   identityAlerts: IdentityChangeAlert[];
 
   setFilterTab: (tab: 'all' | 'unread') => void;
@@ -249,11 +251,13 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
   systemEventsByConversation: {},
   hasMoreByConversation: {},
   loadingMessagesByConversation: {},
+  messagesErrorByConversation: {},
   typingByConversation: {},
   presenceByUser: {},
   offlineQueueCount: 0,
   filterTab: 'all',
   loadingConversations: false,
+  conversationsError: null,
   identityAlerts: [],
 
   setFilterTab: (tab) => set({ filterTab: tab }),
@@ -298,7 +302,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
     if (get().conversations.length === 0) {
       await get().hydrateOfflineCache();
     }
-    set({ loadingConversations: true });
+    set({ loadingConversations: true, conversationsError: null });
     try {
       const res = await api.get<{ conversations: ConversationSummary[] }>('/conversations');
       const myUserId = useAuthStore.getState().user?.id;
@@ -328,10 +332,15 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
         conversationPreviews: { ...s.conversationPreviews, ...previews },
         presenceByUser: presenceUpdates,
         loadingConversations: false,
+        conversationsError: null,
         identityAlerts: alerts.length > 0 ? [...s.identityAlerts, ...alerts] : s.identityAlerts,
       }));
-    } catch {
-      set({ loadingConversations: false });
+    } catch (err) {
+      set({
+        loadingConversations: false,
+        conversationsError:
+          err instanceof Error ? err.message : 'Unable to load conversations. Check your connection.',
+      });
     }
   },
 
@@ -466,6 +475,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
 
     set((s) => ({
       loadingMessagesByConversation: { ...s.loadingMessagesByConversation, [conversationId]: true },
+      messagesErrorByConversation: { ...s.messagesErrorByConversation, [conversationId]: null },
     }));
 
     try {
@@ -640,6 +650,10 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
           ...s.loadingMessagesByConversation,
           [conversationId]: false,
         },
+        messagesErrorByConversation: {
+          ...s.messagesErrorByConversation,
+          [conversationId]: null,
+        },
         conversations: s.conversations.map((c) =>
           c.id === conversationId
             ? {
@@ -657,7 +671,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
           : s.conversationPreviews,
         identityAlerts: newAlerts.length > 0 ? [...s.identityAlerts, ...newAlerts] : s.identityAlerts,
       }));
-    } catch {
+    } catch (err) {
       const current = get().messagesByConversation[conversationId] ?? [];
       if (current.length === 0 && initialMerged.length > 0) {
         set((s) => ({
@@ -671,6 +685,11 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
         loadingMessagesByConversation: {
           ...s.loadingMessagesByConversation,
           [conversationId]: false,
+        },
+        messagesErrorByConversation: {
+          ...s.messagesErrorByConversation,
+          [conversationId]:
+            err instanceof Error ? err.message : 'Unable to load conversation messages.',
         },
       }));
     }
@@ -691,6 +710,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
 
     set((s) => ({
       loadingMessagesByConversation: { ...s.loadingMessagesByConversation, [conversationId]: true },
+      messagesErrorByConversation: { ...s.messagesErrorByConversation, [conversationId]: null },
     }));
 
     try {
@@ -1395,9 +1415,11 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       systemEventsByConversation: {},
       hasMoreByConversation: {},
       loadingMessagesByConversation: {},
+      messagesErrorByConversation: {},
       typingByConversation: {},
       presenceByUser: {},
       offlineQueueCount: 0,
+      conversationsError: null,
       identityAlerts: [],
     });
   },

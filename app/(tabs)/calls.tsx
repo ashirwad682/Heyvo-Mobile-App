@@ -41,6 +41,7 @@ import {
   GlassCard,
   SecondaryButton,
 } from '../../src/components/GlassPrimitives';
+import { CallLogListSkeleton, SkeletonErrorState } from '../../src/components/SkeletonPrimitives';
 import { useCallLogStore } from '../../src/store/useCallLogStore';
 import { useCallStore } from '../../src/store/useCallStore';
 import { useThemeStore } from '../../src/store/useThemeStore';
@@ -60,6 +61,7 @@ export default function CallsScreen() {
     filter,
     search,
     loading,
+    error,
     hasMore,
     setFilter,
     setSearch,
@@ -227,8 +229,14 @@ export default function CallsScreen() {
             gap: 8,
           }}
           ListEmptyComponent={
-            loading ? (
-              <ActivityIndicator size="large" color={palette.primary} style={{ marginTop: 48 }} />
+            loading && logs.length === 0 ? (
+              <CallLogListSkeleton count={6} />
+            ) : error && logs.length === 0 ? (
+              <SkeletonErrorState
+                title="Couldn't Load Call Logs"
+                message={error}
+                onRetry={() => void loadCallLogs(true)}
+              />
             ) : (
               <GlassCard style={styles.emptyCard}>
                 <Phone size={28} color={palette.textMuted} />

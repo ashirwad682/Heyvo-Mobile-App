@@ -2,8 +2,8 @@
  * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
  * Proprietary Software — HEYVO Mobile Application.
  */
-import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, BackHandler, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Alert, BackHandler, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
@@ -25,6 +25,7 @@ import {
   PrimaryButton,
   SecondaryButton,
 } from '../../src/components/GlassPrimitives';
+import { CallDetailSkeleton, SkeletonErrorState } from '../../src/components/SkeletonPrimitives';
 import { api } from '../../src/services/api';
 import { useCallLogStore } from '../../src/store/useCallLogStore';
 import { useCallStore } from '../../src/store/useCallStore';
@@ -45,6 +46,7 @@ export default function CallLogDetailScreen() {
     () => logs.find((l) => l.id === callLogId) ?? null,
   );
   const [loading, setLoading] = useState(!entry);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [callingType, setCallingType] = useState<'audio' | 'video' | null>(null);
 
@@ -60,14 +62,23 @@ export default function CallLogDetailScreen() {
     return () => sub.remove();
   }, [router]);
 
-  useEffect(() => {
+  const loadEntry = useCallback(async () => {
     if (!callLogId) return;
-    api
-      .get<{ callLog: CallLogEntry }>(`/call-logs/${callLogId}`)
-      .then((res) => setEntry(res.callLog))
-      .catch(() => undefined)
-      .finally(() => setLoading(false));
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const res = await api.get<{ callLog: CallLogEntry }>(`/call-logs/${callLogId}`);
+      setEntry(res.callLog);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Unable to load call details.');
+    } finally {
+      setLoading(false);
+    }
   }, [callLogId]);
+
+  useEffect(() => {
+    void loadEntry();
+  }, [loadEntry]);
 
   const handleDelete = () => {
     if (!entry || deleting) return;
@@ -146,11 +157,17 @@ export default function CallLogDetailScreen() {
           ) : null}
         </View>
 
-        {loading ? (
-          <ActivityIndicator size="large" color={palette.primary} style={{ marginTop: 48 }} />
+        {loading && !entry ? (
+          <CallDetailSkeleton />
         ) : !entry ? (
-          <View style={styles.center}>
-            <Text style={{ color: palette.textSecondary }}>Call log not found.</Text>
+          <View style={{ padding: SPACING.lg }}>
+            <SkeletonErrorState
+              title="Call Log Unavailable"
+              message={loadError ?? 'This call log entry could not be found.'}
+              onRetry={() => void loadEntry()}
+              onSecondaryAction={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)/calls'))}
+              secondaryLabel="Back to Calls"
+            />
           </View>
         ) : (
           <ScrollView contentContainerStyle={styles.content}>

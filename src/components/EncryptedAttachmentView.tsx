@@ -4,7 +4,6 @@
  */
 import React, { memo, useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Alert,
   Image,
   Linking,
@@ -29,6 +28,7 @@ import { api } from '../services/api';
 import { useThemeStore } from '../store/useThemeStore';
 import { formatFileSize } from '../utils/time';
 import { RADII, SPACING } from '../theme/tokens';
+import { SkeletonBone, useSkeletonPulse } from './SkeletonPrimitives';
 
 function sanitizeFileName(raw: string, fallbackExt = '.bin'): string {
   const clean = raw.replace(/[^a-zA-Z0-9._-]/g, '_');
@@ -239,19 +239,7 @@ export const EncryptedAttachmentView = memo<{
   };
 
   if (loading && !localUri) {
-    return (
-      <View style={styles.loadingBox}>
-        <ActivityIndicator color={isMine ? '#FFFFFF' : palette.primary} size="small" />
-        <Text
-          style={{
-            fontSize: 12,
-            color: isMine ? 'rgba(255,255,255,0.85)' : palette.textSecondary,
-          }}
-        >
-          Decrypting attachment…
-        </Text>
-      </View>
-    );
+    return <AttachmentDecryptSkeleton isImage={isImage} isVideo={isVideo} isMine={isMine} />;
   }
 
   if (error) {
@@ -344,6 +332,41 @@ export const EncryptedAttachmentView = memo<{
     </Pressable>
   );
 });
+
+const AttachmentDecryptSkeleton: React.FC<{
+  isImage: boolean;
+  isVideo: boolean;
+  isMine: boolean;
+}> = ({ isImage, isVideo, isMine }) => {
+  const pulse = useSkeletonPulse();
+  const tint = isMine ? 'rgba(255,255,255,0.28)' : undefined;
+  if (isImage || isVideo) {
+    return (
+      <View
+        accessible
+        accessibilityRole="progressbar"
+        accessibilityLabel="Decrypting media attachment"
+        style={isVideo ? styles.videoBox : styles.imageThumb}
+      >
+        <SkeletonBone width="100%" height={isVideo ? 170 : 180} borderRadius={RADII.md} pulse={pulse} tint={tint} />
+      </View>
+    );
+  }
+  return (
+    <View
+      accessible
+      accessibilityRole="progressbar"
+      accessibilityLabel="Decrypting attachment"
+      style={styles.audioBox}
+    >
+      <SkeletonBone width={34} height={34} borderRadius={17} pulse={pulse} tint={tint} />
+      <View style={{ flex: 1, gap: 6 }}>
+        <SkeletonBone width="72%" height={11} borderRadius={5} pulse={pulse} tint={tint} />
+        <SkeletonBone width="48%" height={9} borderRadius={4} pulse={pulse} tint={tint} />
+      </View>
+    </View>
+  );
+};
 
 const styles = StyleSheet.create({
   loadingBox: {

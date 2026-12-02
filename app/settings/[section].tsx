@@ -55,6 +55,11 @@ import {
   SecondaryButton,
   SettingsAmbientBackground,
 } from '../../src/components/GlassPrimitives';
+import {
+  MetricGridSkeleton,
+  SettingsListSkeleton,
+  SkeletonErrorState,
+} from '../../src/components/SkeletonPrimitives';
 import { clearAllKeystoreData } from '../../src/crypto/keystore';
 import { clearAllMediaUriCache } from '../../src/crypto/mediaCrypto';
 import { api, ApiError } from '../../src/services/api';
@@ -792,12 +797,13 @@ const PrivacySection: React.FC = () => {
           Blocked Contacts ({blockedUsers.length})
         </Text>
         {loading ? (
-          <ActivityIndicator color={palette.primary} />
+          <SettingsListSkeleton count={3} />
         ) : loadError ? (
-          <View style={{ gap: 10 }}>
-            <Text style={{ color: palette.error, fontSize: 13 }}>{loadError}</Text>
-            <SecondaryButton title="Retry" onPress={() => void loadPrivacy()} />
-          </View>
+          <SkeletonErrorState
+            title="Unable to Load Blocked Contacts"
+            message={loadError}
+            onRetry={() => void loadPrivacy()}
+          />
         ) : blockedUsers.length === 0 ? (
           <Text style={{ color: palette.textMuted, fontSize: 13 }}>No blocked contacts.</Text>
         ) : (
@@ -969,12 +975,13 @@ const DevicesSection: React.FC = () => {
       <GlassCard style={styles.card}>
         <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>Linked Devices</Text>
         {loading ? (
-          <ActivityIndicator color={palette.primary} />
+          <SettingsListSkeleton count={2} />
         ) : loadError ? (
-          <View style={{ gap: 10 }}>
-            <Text style={{ color: palette.error, fontSize: 13 }}>{loadError}</Text>
-            <SecondaryButton title="Retry" onPress={() => void load()} />
-          </View>
+          <SkeletonErrorState
+            title="Unable to Load Devices"
+            message={loadError}
+            onRetry={() => void load()}
+          />
         ) : (
           devices.map((d) => (
             <View
@@ -1380,7 +1387,7 @@ const MonitoringSection: React.FC = () => {
         ) : null}
 
         {loading && !statusData ? (
-          <ActivityIndicator color={palette.primary} />
+          <MetricGridSkeleton count={3} />
         ) : statusData ? (
           <View style={styles.metricsGrid}>
             <MetricTile

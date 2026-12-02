@@ -2,9 +2,8 @@
  * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
  * Proprietary Software — HEYVO Mobile Application.
  */
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
-  ActivityIndicator,
   Modal,
   Pressable,
   ScrollView,
@@ -21,6 +20,7 @@ import { useThemeStore } from '../store/useThemeStore';
 import { useResponsiveLayout } from '../theme/responsive';
 import { RADII, SPACING } from '../theme/tokens';
 import { GlassCard, PrimaryButton, SecondaryButton } from './GlassPrimitives';
+import { ModalContentSkeleton, SkeletonErrorState } from './SkeletonPrimitives';
 
 export const SafetyVerificationModal: React.FC<{
   visible: boolean;
@@ -38,7 +38,7 @@ export const SafetyVerificationModal: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<Awaited<ReturnType<typeof getContactSafetyInfo>> | null>(null);
 
-  useEffect(() => {
+  const loadSafetyInfo = useCallback(() => {
     if (!visible || !myUserId || !peerUserId) return;
     setLoading(true);
     setError(null);
@@ -47,6 +47,10 @@ export const SafetyVerificationModal: React.FC<{
       .catch((err) => setError(err instanceof Error ? err.message : 'Unable to load safety number.'))
       .finally(() => setLoading(false));
   }, [visible, myUserId, peerUserId]);
+
+  useEffect(() => {
+    loadSafetyInfo();
+  }, [loadSafetyInfo]);
 
   const handleMarkVerified = async () => {
     if (!myUserId) return;
@@ -109,9 +113,13 @@ export const SafetyVerificationModal: React.FC<{
 
           <ScrollView contentContainerStyle={styles.content}>
             {loading ? (
-              <ActivityIndicator size="large" color={palette.primary} style={{ marginVertical: 32 }} />
+              <ModalContentSkeleton variant="safety" />
             ) : error ? (
-              <Text style={{ color: palette.error, fontSize: 14 }}>{error}</Text>
+              <SkeletonErrorState
+                title="Safety Number Unavailable"
+                message={error}
+                onRetry={loadSafetyInfo}
+              />
             ) : info ? (
               <>
                 <View style={styles.qrCenter}>

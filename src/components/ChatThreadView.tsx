@@ -103,6 +103,11 @@ import {
 } from './GlassPrimitives';
 import { useThermalStore } from '../store/useThermalStore';
 import { MessageInfoModal } from './MessageInfoModal';
+import {
+  ChatMessagesSkeleton,
+  ChatThreadSkeleton,
+  SkeletonErrorState,
+} from './SkeletonPrimitives';
 import { SafetyVerificationModal } from './SafetyVerificationModal';
 
 interface StagedAttachment {
@@ -126,6 +131,7 @@ export const ChatThreadView: React.FC<{
   const presenceByUser = useChatStore((s) => s.presenceByUser);
   const hasMoreByConv = useChatStore((s) => s.hasMoreByConversation);
   const loadingMsgs = useChatStore((s) => s.loadingMessagesByConversation[conversationId]);
+  const messagesError = useChatStore((s) => s.messagesErrorByConversation[conversationId]);
 
   const openConversationMessages = useChatStore((s) => s.openConversationMessages);
   const fetchConversationById = useChatStore((s) => s.fetchConversationById);
@@ -726,16 +732,17 @@ export const ChatThreadView: React.FC<{
 
   if (!conversation) {
     return (
-      <GlassBackground style={styles.emptyCenter}>
+      <GlassBackground style={loadingConvFallback || !convLoadFailed ? undefined : styles.emptyCenter}>
         {loadingConvFallback || !convLoadFailed ? (
-          <ActivityIndicator size="large" color={palette.primary} />
+          <SafeAreaView style={{ flex: 1 }} edges={embedded ? [] : ['top', 'bottom']}>
+            <ChatThreadSkeleton />
+          </SafeAreaView>
         ) : (
-          <View style={{ alignItems: 'center', padding: 24, gap: 12 }}>
-            <Text style={{ fontSize: 16, fontWeight: '700', color: palette.textPrimary }}>
-              Unable to load conversation
-            </Text>
-            <Pressable
-              onPress={() => {
+          <View style={{ width: '100%', maxWidth: 420, padding: 20 }}>
+            <SkeletonErrorState
+              title="Unable to Load Conversation"
+              message="Please check your connection and try again."
+              onRetry={() => {
                 setConvLoadFailed(false);
                 setLoadingConvFallback(true);
                 void fetchConversationById(conversationId).then((fetched) => {
@@ -743,20 +750,9 @@ export const ChatThreadView: React.FC<{
                   if (!fetched) setConvLoadFailed(true);
                 });
               }}
-              style={{
-                paddingHorizontal: 18,
-                paddingVertical: 10,
-                borderRadius: 12,
-                backgroundColor: palette.primary,
-              }}
-            >
-              <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>Retry</Text>
-            </Pressable>
-            {!embedded ? (
-              <Pressable onPress={() => router.back()} style={{ padding: 8 }}>
-                <Text style={{ color: palette.textSecondary, fontWeight: '600' }}>Go Back</Text>
-              </Pressable>
-            ) : null}
+              onSecondaryAction={!embedded ? () => router.back() : undefined}
+              secondaryLabel="Go Back"
+            />
           </View>
         )}
       </GlassBackground>
@@ -988,6 +984,17 @@ export const ChatThreadView: React.FC<{
                 </Text>
               </Pressable>
             )
+          }
+          ListEmptyComponent={
+            loadingMsgs ? (
+              <ChatMessagesSkeleton />
+            ) : messagesError ? (
+              <SkeletonErrorState
+                title="Couldn't Load Messages"
+                message={messagesError}
+                onRetry={() => void openConversationMessages(conversationId)}
+              />
+            ) : undefined
           }
           renderItem={({ item }) => {
             if (item.kind === 'day') {

@@ -31,6 +31,7 @@ interface CallLogState {
   total: number;
   hasMore: boolean;
   loading: boolean;
+  error: string | null;
   setFilter: (filter: CallLogFilter) => void;
   setSearch: (search: string) => void;
   loadCallLogs: (reset?: boolean) => Promise<void>;
@@ -61,6 +62,7 @@ export const useCallLogStore = create<CallLogState>((set, get) => ({
   total: 0,
   hasMore: false,
   loading: false,
+  error: null,
 
   setFilter: (filter) => {
     if (searchDebounceTimer) {
@@ -90,7 +92,7 @@ export const useCallLogStore = create<CallLogState>((set, get) => ({
   loadCallLogs: async (reset = true) => {
     const seq = ++latestLoadSeq;
     const { filter, search, logs } = get();
-    set({ loading: true });
+    set({ loading: true, error: null });
     try {
       const offset = reset ? 0 : logs.length;
       const params = new URLSearchParams({
@@ -130,9 +132,12 @@ export const useCallLogStore = create<CallLogState>((set, get) => ({
           loading: false,
         };
       });
-    } catch {
+    } catch (err) {
       if (seq === latestLoadSeq) {
-        set({ loading: false });
+        set({
+          loading: false,
+          error: err instanceof Error ? err.message : 'Unable to load call history. Please try again.',
+        });
       }
     }
   },

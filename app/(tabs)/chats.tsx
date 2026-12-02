@@ -38,6 +38,11 @@ import {
   PrimaryButton,
   TypingDots,
 } from '../../src/components/GlassPrimitives';
+import {
+  ConversationListSkeleton,
+  SettingsListSkeleton,
+  SkeletonErrorState,
+} from '../../src/components/SkeletonPrimitives';
 import { api } from '../../src/services/api';
 import { useAuthStore } from '../../src/store/useAuthStore';
 import { useChatStore } from '../../src/store/useChatStore';
@@ -62,6 +67,7 @@ export default function ChatsTabScreen() {
   const filterTab = useChatStore((s) => s.filterTab);
   const setFilterTab = useChatStore((s) => s.setFilterTab);
   const loadingConversations = useChatStore((s) => s.loadingConversations);
+  const conversationsError = useChatStore((s) => s.conversationsError);
   const loadConversations = useChatStore((s) => s.loadConversations);
   const openOrCreateConversation = useChatStore((s) => s.openOrCreateConversation);
   const deleteConversation = useChatStore((s) => s.deleteConversation);
@@ -321,12 +327,7 @@ export default function ChatsTabScreen() {
         {search.trim().length >= 3 && (lookupLoading || lookupContactResult || (filtered.length === 0 && lookupError)) ? (
           <GlassCard style={styles.lookupBanner} accentBorder={Boolean(lookupContactResult)}>
             {lookupLoading ? (
-              <View style={styles.lookupLoadingRow}>
-                <ActivityIndicator size="small" color={palette.primary} />
-                <Text style={{ fontSize: 13, color: palette.textSecondary }}>
-                  Searching HEYVO directory…
-                </Text>
-              </View>
+              <SettingsListSkeleton count={1} />
             ) : lookupContactResult ? (
               <View style={styles.lookupFoundRow}>
                 <AvatarBadge
@@ -416,21 +417,31 @@ export default function ChatsTabScreen() {
           gap: 8,
         }}
         ListEmptyComponent={
-          <GlassCard style={styles.emptyCard} accentBorder>
-            <Lock size={28} color={palette.primary} />
-            <Text style={[styles.emptyTitle, { color: palette.textPrimary }]}>
-              {filterTab === 'unread' ? 'No Unread Conversations' : 'Start Your First Encrypted Chat'}
-            </Text>
-            <Text style={{ fontSize: 13, color: palette.textSecondary, textAlign: 'center' }}>
-              Look up any contact by @username or mobile number to exchange end-to-end encrypted
-              messages.
-            </Text>
-            <PrimaryButton
-              title="Find a Contact"
-              onPress={() => router.push('/(tabs)/contacts')}
-              style={{ marginTop: 4 }}
+          loadingConversations && conversations.length === 0 ? (
+            <ConversationListSkeleton count={6} />
+          ) : conversationsError && conversations.length === 0 ? (
+            <SkeletonErrorState
+              title="Couldn't Load Chats"
+              message={conversationsError}
+              onRetry={() => void loadConversations()}
             />
-          </GlassCard>
+          ) : (
+            <GlassCard style={styles.emptyCard} accentBorder>
+              <Lock size={28} color={palette.primary} />
+              <Text style={[styles.emptyTitle, { color: palette.textPrimary }]}>
+                {filterTab === 'unread' ? 'No Unread Conversations' : 'Start Your First Encrypted Chat'}
+              </Text>
+              <Text style={{ fontSize: 13, color: palette.textSecondary, textAlign: 'center' }}>
+                Look up any contact by @username or mobile number to exchange end-to-end encrypted
+                messages.
+              </Text>
+              <PrimaryButton
+                title="Find a Contact"
+                onPress={() => router.push('/(tabs)/contacts')}
+                style={{ marginTop: 4 }}
+              />
+            </GlassCard>
+          )
         }
         renderItem={({ item }) => {
           const online = presenceByUser[item.peer.id]?.isOnline ?? Boolean(item.peer.isOnline);

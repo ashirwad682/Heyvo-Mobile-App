@@ -25,6 +25,7 @@ import {
   PrimaryButton,
   SecondaryButton,
 } from '../../src/components/GlassPrimitives';
+import { ContactLookupSkeleton } from '../../src/components/SkeletonPrimitives';
 import { api, ApiError } from '../../src/services/api';
 import { useCallStore } from '../../src/store/useCallStore';
 import { useChatStore } from '../../src/store/useChatStore';
@@ -283,8 +284,11 @@ export default function ContactsScreen() {
               )}
 
               {error ? (
-                <View style={[styles.errBox, { backgroundColor: palette.errorSoft }]}>
-                  <Text style={{ color: palette.error, fontSize: 13, fontWeight: '600' }}>{error}</Text>
+                <View style={[styles.errBox, { backgroundColor: palette.errorSoft, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }]}>
+                  <Text style={{ flex: 1, color: palette.error, fontSize: 13, fontWeight: '600' }}>{error}</Text>
+                  <Pressable onPress={() => void handleLookup()} hitSlop={8}>
+                    <Text style={{ color: palette.primary, fontSize: 12.5, fontWeight: '700' }}>Retry</Text>
+                  </Pressable>
                 </View>
               ) : null}
 
@@ -296,7 +300,9 @@ export default function ContactsScreen() {
               />
             </GlassCard>
 
-            {foundContact ? (
+            {searching ? (
+              <ContactLookupSkeleton />
+            ) : foundContact ? (
               <GlassCard style={styles.resultCard} accentBorder>
                 <View style={styles.resultTop}>
                   <AvatarBadge
