@@ -1,6 +1,7 @@
 package com.heyvo.app
 import expo.modules.splashscreen.SplashScreenManager
 
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 
@@ -61,5 +62,24 @@ class MainActivity : ReactActivity() {
       // Use the default back button implementation on Android S
       // because it's doing more than [Activity.moveTaskToBack] in fact.
       super.invokeDefaultOnBackPressed()
+  }
+
+  override fun onUserLeaveHint() {
+    super.onUserLeaveHint()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+      Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
+      HeyvoPictureInPictureModule.autoEnterOnLeave &&
+      !isInPictureInPictureMode
+    ) {
+      HeyvoPictureInPictureModule.enterPipModeOnActivity(this)
+    }
+  }
+
+  override fun onPictureInPictureModeChanged(
+    isInPictureInPictureMode: Boolean,
+    newConfig: Configuration
+  ) {
+    super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+    HeyvoPictureInPictureModule.emitPipModeChanged(isInPictureInPictureMode)
   }
 }

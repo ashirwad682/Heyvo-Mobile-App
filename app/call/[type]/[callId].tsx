@@ -3,7 +3,19 @@
  * Proprietary Software — HEYVO Mobile Application.
  */
 import React, { useEffect, useRef, useState } from 'react';
-import { Animated, BackHandler, Easing, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  Animated,
+  BackHandler,
+  Easing,
+  findNodeHandle,
+  Modal,
+  NativeModules,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -12,10 +24,13 @@ import {
   Check,
   Gauge,
   Headphones,
+  Maximize2,
   MessageSquare,
   Mic,
   MicOff,
   Minimize2,
+  MonitorOff,
+  MonitorUp,
   Phone,
   PhoneOff,
   RefreshCw,
@@ -49,6 +64,16 @@ function getRtcViewComponent(): React.ComponentType<{
   }
 }
 
+function getScreenCapturePickerComponent(): React.ComponentType<any> | null {
+  if (Platform.OS !== 'ios') return null;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    return require('react-native-webrtc').ScreenCapturePickerView ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export default function ActiveCallScreen() {
   const { callId, type } = useLocalSearchParams<{ callId: string; type: 'audio' | 'video' }>();
   const router = useRouter();
@@ -56,11 +81,13 @@ export default function ActiveCallScreen() {
   const insets = useSafeAreaInsets();
   const layout = useResponsiveLayout();
   const activeCall = useCallStore((s) => s.activeCall);
+  const inSystemPip = useCallStore((s) => s.inSystemPip);
   const callError = useCallStore((s) => s.callError);
   const toggleMute = useCallStore((s) => s.toggleMute);
   const toggleCamera = useCallStore((s) => s.toggleCamera);
   const toggleSpeaker = useCallStore((s) => s.toggleSpeaker);
   const toggleLowBandwidthMode = useCallStore((s) => s.toggleLowBandwidthMode);
+  const toggleScreenShare = useCallStore((s) => s.toggleScreenShare);
   const selectAudioRoute = useCallStore((s) => s.selectAudioRoute);
   const refreshAudioRoutes = useCallStore((s) => s.refreshAudioRoutes);
   const switchCamera = useCallStore((s) => s.switchCamera);
@@ -70,11 +97,22 @@ export default function ActiveCallScreen() {
   const [elapsedSec, setElapsedSec] = useState(0);
   const [showAudioPicker, setShowAudioPicker] = useState(false);
   const [showQualityHud, setShowQualityHud] = useState(false);
+  const [containVideoFit, setContainVideoFit] = useState(false);
   const [pipLeftSide, setPipLeftSide] = useState(false);
   const [endingCall, setEndingCall] = useState(false);
   const [reconnectingIce, setReconnectingIce] = useState(false);
   const haloAnim = useRef(new Animated.Value(0)).current;
+  const screenPickerRef = useRef<any>(null);
   const RtcView = getRtcViewComponent();
+  const ScreenCapturePicker = getScreenCapturePickerComponent();
+
+  const triggerIosBroadcastPicker = () => {
+    if (Platform.OS !== 'ios' || !screenPickerRef.current) return;
+    const nodeHandle = findNodeHandle(screenPickerRef.current);
+    if (nodeHandle) {
+      NativeModules?.ScreenCapturePickerViewManager?.show?.(nodeHandle);
+    }
+  };
 
   useEffect(() => {
     const loop = Animated.loop(
@@ -159,27 +197,44 @@ export default function ActiveCallScreen() {
   }, [activeCall, router]);
 
   const isVideo = (activeCall?.callType ?? type) === 'video';
+  const _rev = activeCall?.remoteVideoRevision ?? 0;
+  const remoteVideoTracks =
+    activeCall?.remoteStream && typeof activeCall.remoteStream.getVideoTracks === 'function'
+      ? activeCall.remoteStream.getVideoTracks()
+      : [];
+  const hasRemoteVideoTrack =
+    remoteVideoTracks.length === 0
+      ? Boolean(isVideo && activeCall?.remoteStream)
+      : remoteVideoTracks.some(
+          (t: any) => t.readyState === 'live' && t.enabled !== false && t.muted !== true,
+        );
   const hasRemoteVideo = Boolean(
-    isVideo &&
+    (_rev >= 0) &&
+      (isVideo || activeCall?.peerScreenSharing) &&
       RtcView &&
       activeCall?.remoteStream &&
       typeof activeCall.remoteStream.toURL === 'function' &&
-      (typeof activeCall.remoteStream.getVideoTracks !== 'function' ||
-        activeCall.remoteStream.getVideoTracks().some(
-          (t: any) => t.readyState === 'live' && t.enabled !== false,
-        )),
+      hasRemoteVideoTrack,
   );
+
+  const localPreviewStream =
+    activeCall?.screenSharing && activeCall?.screenStream
+      ? activeCall.screenStream
+      : activeCall?.localStream;
   const hasLocalVideo = Boolean(
-    isVideo &&
-      RtcView &&
-      activeCall?.cameraEnabled &&
-      activeCall?.localStream &&
-      typeof activeCall.localStream.toURL === 'function' &&
-      (typeof activeCall.localStream.getVideoTracks !== 'function' ||
-        activeCall.localStream.getVideoTracks().some(
-          (t: any) => t.readyState === 'live' && t.enabled !== false,
-        )),
+    RtcView &&
+      localPreviewStream &&
+      typeof localPreviewStream.toURL === 'function' &&
+      (activeCall?.screenSharing ||
+        (isVideo &&
+          activeCall?.cameraEnabled &&
+          (typeof localPreviewStream.getVideoTracks !== 'function' ||
+            localPreviewStream.getVideoTracks().some(
+              (t: any) => t.readyState === 'live' && t.enabled !== false,
+            )))),
   );
+  const effectiveObjectFit: 'contain' | 'cover' =
+    activeCall?.peerScreenSharing || containVideoFit ? 'contain' : 'cover';
 
   const activeRoute = activeCall?.activeAudioRoute;
   const audioLabel = activeRoute
@@ -211,63 +266,74 @@ export default function ActiveCallScreen() {
 
   return (
     <LinearGradient colors={palette.callBgGradient} style={styles.root}>
+      {ScreenCapturePicker ? (
+        <ScreenCapturePicker
+          ref={screenPickerRef}
+          pointerEvents="none"
+          style={styles.hiddenScreenPicker}
+        />
+      ) : null}
+
       {hasRemoteVideo && RtcView ? (
         <RtcView
+          key={`${activeCall!.callId}-${activeCall?.remoteVideoRevision ?? 0}-${effectiveObjectFit}`}
           streamURL={activeCall!.remoteStream.toURL()}
-          objectFit="cover"
+          objectFit={effectiveObjectFit}
           zOrder={0}
           style={StyleSheet.absoluteFill}
         />
       ) : null}
 
       <SafeAreaView style={styles.overlay}>
-        <View style={styles.topBar}>
-          <View style={styles.encBadge}>
-            <ShieldCheck size={14} color="#60A5FA" />
-            <Text style={styles.encText}>
-              DTLS-SRTP{' '}
-              {activeCall?.remoteFingerprint
-                ? `· ${activeCall.remoteFingerprint.slice(0, 10)}…`
-                : 'Encrypted'}
-            </Text>
-          </View>
-
-          <View style={styles.topRightActions}>
-            <Pressable
-              onPress={() => setShowQualityHud((v) => !v)}
-              hitSlop={6}
-              style={styles.qualityPill}
-              accessibilityLabel="Toggle call network quality details"
-            >
-              <Wifi
-                size={12}
-                color={
-                  activeCall?.quality.quality === 'poor'
-                    ? '#F87171'
-                    : activeCall?.quality.quality === 'excellent'
-                      ? '#34D399'
-                      : '#60A5FA'
-                }
-              />
-              <Text style={styles.qualityText}>
-                {activeCall?.quality.rttMs !== null && activeCall?.quality.rttMs !== undefined
-                  ? `${activeCall.quality.rttMs} ms · ${activeCall.quality.quality}`
-                  : activeCall?.quality.quality ?? 'HD'}
+        {!inSystemPip ? (
+          <View style={styles.topBar}>
+            <View style={styles.encBadge}>
+              <ShieldCheck size={14} color="#60A5FA" />
+              <Text style={styles.encText}>
+                DTLS-SRTP{' '}
+                {activeCall?.remoteFingerprint
+                  ? `· ${activeCall.remoteFingerprint.slice(0, 10)}…`
+                  : 'Encrypted'}
               </Text>
-            </Pressable>
+            </View>
 
-            <Pressable
-              onPress={minimizeCall}
-              hitSlop={8}
-              style={styles.minimizeBtn}
-              accessibilityLabel="Minimize call to continue chatting"
-            >
-              <Minimize2 size={15} color="#E2E8F0" />
-            </Pressable>
+            <View style={styles.topRightActions}>
+              <Pressable
+                onPress={() => setShowQualityHud((v) => !v)}
+                hitSlop={6}
+                style={styles.qualityPill}
+                accessibilityLabel="Toggle call network quality details"
+              >
+                <Wifi
+                  size={12}
+                  color={
+                    activeCall?.quality.quality === 'poor'
+                      ? '#F87171'
+                      : activeCall?.quality.quality === 'excellent'
+                        ? '#34D399'
+                        : '#60A5FA'
+                  }
+                />
+                <Text style={styles.qualityText}>
+                  {activeCall?.quality.rttMs !== null && activeCall?.quality.rttMs !== undefined
+                    ? `${activeCall.quality.rttMs} ms · ${activeCall.quality.quality}`
+                    : activeCall?.quality.quality ?? 'HD'}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={minimizeCall}
+                hitSlop={8}
+                style={styles.minimizeBtn}
+                accessibilityLabel="Minimize call to continue chatting"
+              >
+                <Minimize2 size={15} color="#E2E8F0" />
+              </Pressable>
+            </View>
           </View>
-        </View>
+        ) : null}
 
-        {showQualityHud && activeCall ? (
+        {!inSystemPip && showQualityHud && activeCall ? (
           <View style={styles.qualityHudCard}>
             <Text style={styles.qualityHudTitle}>
               Live Network & Media Telemetry
@@ -338,7 +404,7 @@ export default function ActiveCallScreen() {
             ) : null}
             {callError ? <Text style={styles.errorBanner}>{callError}</Text> : null}
           </View>
-        ) : (
+        ) : !inSystemPip ? (
           <View style={styles.videoTopName}>
             <Text style={styles.peerTitleSmall}>{getPrimaryDisplayName(activeCall?.peer)}</Text>
             <Text style={styles.statusLabel}>{statusText}</Text>
@@ -346,28 +412,55 @@ export default function ActiveCallScreen() {
               <Text style={styles.handleSub}>Peer microphone muted</Text>
             ) : null}
           </View>
-        )}
+        ) : null}
+
+        {(activeCall?.screenSharing || activeCall?.peerScreenSharing) ? (
+          <View style={styles.screenShareBannerRow}>
+            {activeCall?.peerScreenSharing ? (
+              <View style={styles.screenShareBadge}>
+                <MonitorUp size={13} color="#60A5FA" />
+                <Text style={styles.screenShareBadgeText}>
+                  {getPrimaryDisplayName(activeCall.peer)} is sharing screen
+                </Text>
+              </View>
+            ) : null}
+            {activeCall?.screenSharing ? (
+              <Pressable
+                onPress={() => void toggleScreenShare(triggerIosBroadcastPicker)}
+                style={styles.screenShareStopBadge}
+              >
+                <MonitorOff size={13} color="#FFFFFF" />
+                <Text style={styles.screenShareStopText}>Sharing your screen · Stop</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
 
         {hasLocalVideo && RtcView ? (
           <Pressable
             onPress={() => setPipLeftSide((prev) => !prev)}
             style={[
               styles.localPip,
-              pipLeftSide ? { left: 18, right: undefined } : { right: 18, left: undefined },
+              layout.isLandscape ? styles.localPipLandscape : undefined,
+              inSystemPip ? { width: 48, height: 66, bottom: 8, right: 8, borderRadius: 8 } : undefined,
+              !inSystemPip && pipLeftSide ? { left: 18, right: undefined } : undefined,
+              !inSystemPip && !pipLeftSide ? { right: 18, left: undefined } : undefined,
             ]}
             accessibilityLabel="Move self-view preview corner"
           >
             <RtcView
-              streamURL={activeCall!.localStream.toURL()}
-              objectFit="cover"
-              mirror
+              key={`local-${activeCall?.screenSharing ? 'screen' : 'cam'}`}
+              streamURL={localPreviewStream.toURL()}
+              objectFit={activeCall?.screenSharing ? 'contain' : 'cover'}
+              mirror={!Boolean(activeCall?.screenSharing)}
               zOrder={1}
               style={{ flex: 1 }}
             />
           </Pressable>
         ) : null}
 
-        <View style={styles.controlsArea}>
+        {!inSystemPip ? (
+          <View style={styles.controlsArea}>
           <View style={styles.quickPillsRow}>
             <Pressable
               onPress={openInCallChat}
@@ -377,6 +470,37 @@ export default function ActiveCallScreen() {
               <MessageSquare size={14} color="#E2E8F0" />
               <Text style={styles.quickPillText}>In-Call Chat</Text>
             </Pressable>
+
+            <Pressable
+              onPress={() => void toggleScreenShare(triggerIosBroadcastPicker)}
+              style={[
+                styles.quickPill,
+                activeCall?.screenSharing && styles.quickPillActive,
+              ]}
+              accessibilityLabel={activeCall?.screenSharing ? 'Stop screen sharing' : 'Share screen'}
+            >
+              {activeCall?.screenSharing ? (
+                <MonitorOff size={14} color="#FFFFFF" />
+              ) : (
+                <MonitorUp size={14} color="#E2E8F0" />
+              )}
+              <Text style={styles.quickPillText}>
+                {activeCall?.screenSharing ? 'Stop Share' : 'Share Screen'}
+              </Text>
+            </Pressable>
+
+            {hasRemoteVideo ? (
+              <Pressable
+                onPress={() => setContainVideoFit((prev) => !prev)}
+                style={[styles.quickPill, effectiveObjectFit === 'contain' && styles.quickPillActive]}
+                accessibilityLabel="Toggle video fit or fill scaling"
+              >
+                <Maximize2 size={14} color="#E2E8F0" />
+                <Text style={styles.quickPillText}>
+                  {effectiveObjectFit === 'contain' ? 'Fit' : 'Fill'}
+                </Text>
+              </Pressable>
+            ) : null}
 
             {isVideo ? (
               <Pressable
@@ -506,6 +630,7 @@ export default function ActiveCallScreen() {
             </Pressable>
           </View>
         </View>
+        ) : null}
       </SafeAreaView>
 
       <Modal
@@ -620,9 +745,55 @@ const styles = StyleSheet.create({
   },
   quickPillsRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 10,
+    gap: 8,
+  },
+  hiddenScreenPicker: {
+    position: 'absolute',
+    width: 1,
+    height: 1,
+    opacity: 0,
+    top: -10,
+    left: -10,
+  },
+  screenShareBannerRow: {
+    alignSelf: 'center',
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  screenShareBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(15, 23, 42, 0.85)',
+    borderWidth: 1,
+    borderColor: 'rgba(96, 165, 250, 0.45)',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  screenShareBadgeText: {
+    color: '#E2E8F0',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  screenShareStopBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(220, 38, 38, 0.90)',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  screenShareStopText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
   },
   quickPill: {
     flexDirection: 'row',
@@ -728,6 +899,11 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderColor: 'rgba(255,255,255,0.45)',
     backgroundColor: '#0F172A',
+  },
+  localPipLandscape: {
+    width: 158,
+    height: 112,
+    bottom: 164,
   },
   controlsArea: { alignItems: 'center', gap: 12 },
   retryPill: {

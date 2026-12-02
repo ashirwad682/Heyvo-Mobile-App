@@ -17,10 +17,12 @@ import { FirstTimeSecuritySetupModal } from '../src/components/FirstTimeSecurity
 import { IncomingCallOverlay } from '../src/components/IncomingCallOverlay';
 import { PrivacyCurtainOverlay } from '../src/components/PrivacyCurtainOverlay';
 import { PERIODIC_ACTIVE_CHECK_MS } from '../src/services/appUpdateService';
+import { subscribeAndroidPipChanged, syncAndroidAutoEnterPip } from '../src/services/androidPipService';
 import { bindRealtimeEvents } from '../src/services/realtimeSync';
 import { useAppLockStore } from '../src/store/useAppLockStore';
 import { useAppUpdateStore } from '../src/store/useAppUpdateStore';
 import { useAuthStore } from '../src/store/useAuthStore';
+import { useCallStore } from '../src/store/useCallStore';
 import { useNetworkStore } from '../src/store/useNetworkStore';
 import { useThermalStore } from '../src/store/useThermalStore';
 import { useThemeStore } from '../src/store/useThemeStore';
@@ -37,6 +39,9 @@ export default function RootLayout() {
   const checkUpdates = useAppUpdateStore((s) => s.checkUpdates);
   const initializeLockState = useAppLockStore((s) => s.initializeLockState);
   const handleAppStateChange = useAppLockStore((s) => s.handleAppStateChange);
+  const isAppLocked = useAppLockStore((s) => s.isLocked);
+  const activeCall = useCallStore((s) => s.activeCall);
+  const setInSystemPip = useCallStore((s) => s.setInSystemPip);
 
   useEffect(() => {
     void bootstrapSession();
@@ -85,6 +90,31 @@ export default function RootLayout() {
       void SplashScreen.hideAsync().catch(() => undefined);
     }
   }, [isHydrated]);
+
+  useEffect(() => {
+    const unsubPip = subscribeAndroidPipChanged((inPip) => {
+      setInSystemPip(inPip);
+    });
+    return () => unsubPip();
+  }, [setInSystemPip]);
+
+  useEffect(() => {
+    const isOngoingVideo =
+      Boolean(activeCall) &&
+      !isAppLocked &&
+      ['connecting', 'connected', 'reconnecting'].includes(activeCall?.status ?? '') &&
+      (activeCall?.callType === 'video' ||
+        Boolean(activeCall?.screenSharing) ||
+        Boolean(activeCall?.peerScreenSharing));
+    void syncAndroidAutoEnterPip(isOngoingVideo, 9, 16);
+  }, [
+    activeCall?.callId,
+    activeCall?.status,
+    activeCall?.callType,
+    activeCall?.screenSharing,
+    activeCall?.peerScreenSharing,
+    isAppLocked,
+  ]);
 
   useEffect(() => {
     if (!isAuthenticated) return;

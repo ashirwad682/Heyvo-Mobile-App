@@ -7,21 +7,53 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		0662366572E95CA4DC4A2926 /* SampleHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33C828CD25BDB87DE8E6D907 /* SampleHandler.swift */; };
 		0FA0B40B0C432A165E585594 /* libPods-HEYVO.a in Frameworks */ = {isa = PBXBuildFile; fileRef = A19B74CAEB07DCE34BF3964E /* libPods-HEYVO.a */; };
 		13B07FBF1A68108700A75B9A /* Images.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 13B07FB51A68108700A75B9A /* Images.xcassets */; };
 		2FBABF9D353040A7BAACC3C5 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = CC4FA318E009FC894F38474E /* PrivacyInfo.xcprivacy */; };
+		34FB157907163C3F1D4DAF10 /* HEYVOBroadcastExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 869AFF8D523D7E0CE8B78D55 /* HEYVOBroadcastExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		3E461D99554A48A4959DE609 /* SplashScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = AA286B85B6C04FC6940260E9 /* SplashScreen.storyboard */; };
+		979EC5B98237851EA434A7AC /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 69961A9A771FB598CCDAC07C /* Foundation.framework */; };
 		AF0F04AAA5E1A54718D82CC8 /* ExpoModulesProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = E33C6D6A9542AA8E90C7F83F /* ExpoModulesProvider.swift */; };
 		BB2F792D24A3F905000567C9 /* Expo.plist in Resources */ = {isa = PBXBuildFile; fileRef = BB2F792C24A3F905000567C9 /* Expo.plist */; };
 		F11748422D0307B40044C1D9 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11748412D0307B40044C1D9 /* AppDelegate.swift */; };
 		F11748442D0307B40044C1D9 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11748432D0307B40044C1D9 /* SceneDelegate.swift */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		CED519430E71F872204E496D /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 83CBB9F71A601CBA00E9B192 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A6C181D8969EAA5D73EAFF50;
+			remoteInfo = HEYVOBroadcastExtension;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		835473F3BEE296832427F9AA /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				34FB157907163C3F1D4DAF10 /* HEYVOBroadcastExtension.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
+		090C3ED94616254B34B28B2A /* HEYVOBroadcastExtension.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; name = HEYVOBroadcastExtension.entitlements; path = HEYVOBroadcastExtension/HEYVOBroadcastExtension.entitlements; sourceTree = "<group>"; };
+		10429B738D976DDED7025CD1 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; name = Info.plist; path = HEYVOBroadcastExtension/Info.plist; sourceTree = "<group>"; };
 		12F8D47146105FC4DA5F4566 /* Pods-HEYVO.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-HEYVO.release.xcconfig"; path = "Target Support Files/Pods-HEYVO/Pods-HEYVO.release.xcconfig"; sourceTree = "<group>"; };
 		13B07F961A680F5B00A75B9A /* HEYVO.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = HEYVO.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		13B07FB51A68108700A75B9A /* Images.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Images.xcassets; path = HEYVO/Images.xcassets; sourceTree = "<group>"; };
 		13B07FB61A68108700A75B9A /* Info.plist */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; name = Info.plist; path = HEYVO/Info.plist; sourceTree = "<group>"; };
+		33C828CD25BDB87DE8E6D907 /* SampleHandler.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SampleHandler.swift; path = HEYVOBroadcastExtension/SampleHandler.swift; sourceTree = "<group>"; };
+		69961A9A771FB598CCDAC07C /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
+		869AFF8D523D7E0CE8B78D55 /* HEYVOBroadcastExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = HEYVOBroadcastExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		A19B74CAEB07DCE34BF3964E /* libPods-HEYVO.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = "libPods-HEYVO.a"; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA286B85B6C04FC6940260E9 /* SplashScreen.storyboard */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = file.storyboard; name = SplashScreen.storyboard; path = HEYVO/SplashScreen.storyboard; sourceTree = "<group>"; };
 		AFFAF5496AC1751D222CA1F8 /* Pods-HEYVO.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-HEYVO.debug.xcconfig"; path = "Target Support Files/Pods-HEYVO/Pods-HEYVO.debug.xcconfig"; sourceTree = "<group>"; };
@@ -43,6 +75,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		3AAD842AA62D492E47E950D5 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				979EC5B98237851EA434A7AC /* Foundation.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -61,11 +101,22 @@
 			name = HEYVO;
 			sourceTree = "<group>";
 		};
+		2865272123864A12B28C5D66 /* HEYVOBroadcastExtension */ = {
+			isa = PBXGroup;
+			children = (
+				33C828CD25BDB87DE8E6D907 /* SampleHandler.swift */,
+				10429B738D976DDED7025CD1 /* Info.plist */,
+				090C3ED94616254B34B28B2A /* HEYVOBroadcastExtension.entitlements */,
+			);
+			name = HEYVOBroadcastExtension;
+			sourceTree = "<group>";
+		};
 		2D16E6871FA4F8E400B85C8A /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
 				ED297162215061F000B7C4FE /* JavaScriptCore.framework */,
 				A19B74CAEB07DCE34BF3964E /* libPods-HEYVO.a */,
+				897E876B4D1AE296968AD057 /* iOS */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
@@ -104,6 +155,7 @@
 				2D16E6871FA4F8E400B85C8A /* Frameworks */,
 				552D1FC947567522DABFD865 /* Pods */,
 				31DBBF8B2D546C6887BB8573 /* ExpoModulesProviders */,
+				2865272123864A12B28C5D66 /* HEYVOBroadcastExtension */,
 			);
 			indentWidth = 2;
 			sourceTree = "<group>";
@@ -114,8 +166,17 @@
 			isa = PBXGroup;
 			children = (
 				13B07F961A680F5B00A75B9A /* HEYVO.app */,
+				869AFF8D523D7E0CE8B78D55 /* HEYVOBroadcastExtension.appex */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		897E876B4D1AE296968AD057 /* iOS */ = {
+			isa = PBXGroup;
+			children = (
+				69961A9A771FB598CCDAC07C /* Foundation.framework */,
+			);
+			name = iOS;
 			sourceTree = "<group>";
 		};
 		B64CED1245AFC00E77810C53 /* HEYVO */ = {
@@ -151,15 +212,34 @@
 				800E24972A6A228C8D4807E9 /* [CP] Copy Pods Resources */,
 				86A568BE77ED4C6A90CFBBCE /* [Expo Dev Launcher] Strip Local Network Keys for Release */,
 				D9842E47488341544713D1E3 /* [CP] Embed Pods Frameworks */,
+				835473F3BEE296832427F9AA /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				634FA5B25777EE63B0CFBE13 /* PBXTargetDependency */,
 			);
 			name = HEYVO;
 			productName = HEYVO;
 			productReference = 13B07F961A680F5B00A75B9A /* HEYVO.app */;
 			productType = "com.apple.product-type.application";
+		};
+		A6C181D8969EAA5D73EAFF50 /* HEYVOBroadcastExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 7661D79E68E1E15781C803E2 /* Build configuration list for PBXNativeTarget "HEYVOBroadcastExtension" */;
+			buildPhases = (
+				80CFB03FFF4B632ABA89B285 /* Sources */,
+				3AAD842AA62D492E47E950D5 /* Frameworks */,
+				3A0DA57D909CF4D54AEEBEE5 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = HEYVOBroadcastExtension;
+			productName = HEYVOBroadcastExtension;
+			productReference = 869AFF8D523D7E0CE8B78D55 /* HEYVOBroadcastExtension.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -188,6 +268,7 @@
 			projectRoot = "";
 			targets = (
 				13B07F861A680F5B00A75B9A /* HEYVO */,
+				A6C181D8969EAA5D73EAFF50 /* HEYVOBroadcastExtension */,
 			);
 		};
 /* End PBXProject section */
@@ -201,6 +282,13 @@
 				13B07FBF1A68108700A75B9A /* Images.xcassets in Resources */,
 				3E461D99554A48A4959DE609 /* SplashScreen.storyboard in Resources */,
 				2FBABF9D353040A7BAACC3C5 /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3A0DA57D909CF4D54AEEBEE5 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -385,7 +473,24 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		80CFB03FFF4B632ABA89B285 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				0662366572E95CA4DC4A2926 /* SampleHandler.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		634FA5B25777EE63B0CFBE13 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = HEYVOBroadcastExtension;
+			target = A6C181D8969EAA5D73EAFF50 /* HEYVOBroadcastExtension */;
+			targetProxy = CED519430E71F872204E496D /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		13B07F941A680F5B00A75B9A /* Debug */ = {
@@ -395,7 +500,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_ENTITLEMENTS = HEYVO/HEYVO.entitlements;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				ENABLE_BITCODE = NO;
 				INFOPLIST_FILE = HEYVO/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
@@ -404,7 +509,7 @@
 					"@executable_path/Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 13.4;
-				MARKETING_VERSION = 2.0.0;
+				MARKETING_VERSION = 2.1.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-ObjC",
@@ -428,7 +533,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_ENTITLEMENTS = HEYVO/HEYVO.entitlements;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				ENABLE_BITCODE = NO;
 				INFOPLIST_FILE = HEYVO/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
@@ -437,7 +542,7 @@
 					"@executable_path/Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 13.4;
-				MARKETING_VERSION = 2.0.0;
+				MARKETING_VERSION = 2.1.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-ObjC",
@@ -452,6 +557,26 @@
 				VERSIONING_SYSTEM = "apple-generic";
 			};
 			name = Release;
+		};
+		58BE9685CEC2C73DE62F272B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = HEYVOBroadcastExtension/HEYVOBroadcastExtension.entitlements;
+				CURRENT_PROJECT_VERSION = 9;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = HEYVOBroadcastExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
+				MARKETING_VERSION = 2.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.heyvo.app.BroadcastExtension;
+				PRODUCT_MODULE_NAME = HEYVOBroadcastExtension;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
 		};
 		83CBBA201A601CBA00E9B192 /* Debug */ = {
 			isa = XCBuildConfiguration;
@@ -589,6 +714,27 @@
 			};
 			name = Release;
 		};
+		B7AC9303F4CF0FDE7E1C681C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = HEYVOBroadcastExtension/HEYVOBroadcastExtension.entitlements;
+				CURRENT_PROJECT_VERSION = 9;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = HEYVOBroadcastExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
+				MARKETING_VERSION = 2.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.heyvo.app.BroadcastExtension;
+				PRODUCT_MODULE_NAME = HEYVOBroadcastExtension;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -597,6 +743,15 @@
 			buildConfigurations = (
 				13B07F941A680F5B00A75B9A /* Debug */,
 				13B07F951A680F5B00A75B9A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		7661D79E68E1E15781C803E2 /* Build configuration list for PBXNativeTarget "HEYVOBroadcastExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B7AC9303F4CF0FDE7E1C681C /* Release */,
+				58BE9685CEC2C73DE62F272B /* Debug */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

@@ -13,13 +13,26 @@ HEYVO adheres strictly to [Semantic Versioning (SemVer 2.0.0)](https://semver.or
 
 | Platform | Latest Stable Version | Build Number / Version Code | Release Date | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **Android** | `2.0.0` | `8` | December 2, 2026 | Active Stable Release |
-| **iOS** | `2.0.0` | `8` | December 2, 2026 | Active Release (Unsigned IPA / Signed with Apple Secrets) |
+| **Android** | `2.1.0` | `9` | December 2, 2026 | Release Build (`debug.keystore` fallback unless CI secrets provided) |
+| **iOS** | `2.1.0` | `9` | December 2, 2026 | Unsigned `arm64` IPA / ZIP (Signed with Apple Secrets) |
 | **Website** | `1.2.2` | `7` | December 2, 2026 | Active Stable Production |
 
 ---
 
 ## Release Notes
+
+### [2.1.0] — 2026-12-02
+
+**Classification**: Minor Release (Floating Video Call PiP, Screen Sharing, Calling Reliability, Chat Talk Time & Animated Conversation UI)
+
+#### New Features & Enhancements
+- **Floating Picture-in-Picture (PiP) Video Calls**: Draggable, corner-snapping, 3-size, minimizable dual-video PiP window across chats, contacts, and settings (`ActiveCallBanner` + `floatingPipUtils`) plus Android OS Picture-in-Picture (`HeyvoPictureInPictureModule` / `MainActivity` `API 26+` / `31+`).
+- **Cross-Platform Screen Sharing**: Android `MediaProjection` foreground service and iOS `ReplayKit` `HEYVOBroadcastExtension` (`com.heyvo.app.BroadcastExtension` + App Group `group.com.heyvo.app`).
+- **In-Chat Talk Time Tracking**: Added cumulative `Talked together` banner and per-call duration cards inside `ChatThreadView`.
+- **Animated Chat Doodle Canvas & Translucent UI**: Full-canvas `Animated.loop` SVG doodle wallpaper (`ChatDoodleTileSvg` / `ChatDoodleBackground`) with frosted transparent header controls, `+` circle, floating `"Message"` pill, and translucent blue Send button inside `ChatThreadView`.
+- **Calling Fixes & Performance**: Server-authoritative Calling (`initiating`) vs Ringing (`ringing` only after recipient ack), `call:busy`, Perfect Negotiation offer-glare handling, automatic ICE restart, adaptive bitrates, and Bluetooth/wired audio route recovery.
+
+---
 
 ### [2.0.0] — 2026-12-02
 
