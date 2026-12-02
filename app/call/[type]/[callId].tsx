@@ -2,17 +2,20 @@
  * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
  * Proprietary Software — HEYVO Mobile Application.
  */
-import React, { useEffect, useState } from 'react';
-import { BackHandler, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { Animated, BackHandler, Easing, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
   Bluetooth,
   Check,
+  Gauge,
   Headphones,
+  MessageSquare,
   Mic,
   MicOff,
+  Minimize2,
   Phone,
   PhoneOff,
   RefreshCw,
@@ -57,6 +60,7 @@ export default function ActiveCallScreen() {
   const toggleMute = useCallStore((s) => s.toggleMute);
   const toggleCamera = useCallStore((s) => s.toggleCamera);
   const toggleSpeaker = useCallStore((s) => s.toggleSpeaker);
+  const toggleLowBandwidthMode = useCallStore((s) => s.toggleLowBandwidthMode);
   const selectAudioRoute = useCallStore((s) => s.selectAudioRoute);
   const refreshAudioRoutes = useCallStore((s) => s.refreshAudioRoutes);
   const switchCamera = useCallStore((s) => s.switchCamera);
@@ -65,9 +69,49 @@ export default function ActiveCallScreen() {
 
   const [elapsedSec, setElapsedSec] = useState(0);
   const [showAudioPicker, setShowAudioPicker] = useState(false);
+  const [showQualityHud, setShowQualityHud] = useState(false);
+  const [pipLeftSide, setPipLeftSide] = useState(false);
   const [endingCall, setEndingCall] = useState(false);
   const [reconnectingIce, setReconnectingIce] = useState(false);
+  const haloAnim = useRef(new Animated.Value(0)).current;
   const RtcView = getRtcViewComponent();
+
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(haloAnim, {
+          toValue: 1,
+          duration: 1400,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+        Animated.timing(haloAnim, {
+          toValue: 0,
+          duration: 1400,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [haloAnim]);
+
+  const minimizeCall = () => {
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/(tabs)/chats');
+    }
+  };
+
+  const openInCallChat = () => {
+    if (activeCall?.conversationId) {
+      router.replace(`/chat/${activeCall.conversationId}`);
+    } else {
+      router.replace('/(tabs)/chats');
+    }
+  };
 
   useEffect(() => {
     void refreshAudioRoutes();
@@ -183,38 +227,107 @@ export default function ActiveCallScreen() {
             <Text style={styles.encText}>
               DTLS-SRTP{' '}
               {activeCall?.remoteFingerprint
-                ? `· ${activeCall.remoteFingerprint.slice(0, 14)}…`
+                ? `· ${activeCall.remoteFingerprint.slice(0, 10)}…`
                 : 'Encrypted'}
             </Text>
           </View>
 
-          {activeCall?.quality.rttMs !== null && activeCall?.quality.rttMs !== undefined ? (
-            <View style={styles.qualityPill}>
+          <View style={styles.topRightActions}>
+            <Pressable
+              onPress={() => setShowQualityHud((v) => !v)}
+              hitSlop={6}
+              style={styles.qualityPill}
+              accessibilityLabel="Toggle call network quality details"
+            >
               <Wifi
                 size={12}
                 color={
-                  activeCall.quality.quality === 'poor'
+                  activeCall?.quality.quality === 'poor'
                     ? '#F87171'
-                    : activeCall.quality.quality === 'good'
+                    : activeCall?.quality.quality === 'excellent'
                       ? '#34D399'
                       : '#60A5FA'
                 }
               />
               <Text style={styles.qualityText}>
-                {activeCall.quality.rttMs} ms · {activeCall.quality.quality}
+                {activeCall?.quality.rttMs !== null && activeCall?.quality.rttMs !== undefined
+                  ? `${activeCall.quality.rttMs} ms · ${activeCall.quality.quality}`
+                  : activeCall?.quality.quality ?? 'HD'}
+              </Text>
+            </Pressable>
+
+            <Pressable
+              onPress={minimizeCall}
+              hitSlop={8}
+              style={styles.minimizeBtn}
+              accessibilityLabel="Minimize call to continue chatting"
+            >
+              <Minimize2 size={15} color="#E2E8F0" />
+            </Pressable>
+          </View>
+        </View>
+
+        {showQualityHud && activeCall ? (
+          <View style={styles.qualityHudCard}>
+            <Text style={styles.qualityHudTitle}>
+              Live Network & Media Telemetry
+            </Text>
+            <View style={styles.qualityGrid}>
+              <Text style={styles.qualityMetric}>
+                RTT: {activeCall.quality.rttMs ?? '—'} ms
+              </Text>
+              <Text style={styles.qualityMetric}>
+                Loss: {activeCall.quality.packetLossPct ?? '—'}%
+              </Text>
+              <Text style={styles.qualityMetric}>
+                Jitter: {activeCall.quality.jitterMs ?? '—'} ms
+              </Text>
+              <Text style={styles.qualityMetric}>
+                Bitrate: {activeCall.quality.bitrateKbps ?? '—'} kbps
+              </Text>
+              {isVideo ? (
+                <Text style={styles.qualityMetric}>
+                  FPS: {activeCall.quality.fps ?? '—'}
+                </Text>
+              ) : null}
+              <Text style={styles.qualityMetric}>
+                ICE:{' '}
+                {(activeCall.quality.transportProtocol ?? 'UDP').toUpperCase()}
+                {activeCall.quality.candidateType ? ` (${activeCall.quality.candidateType})` : ''}
               </Text>
             </View>
-          ) : null}
-        </View>
+          </View>
+        ) : null}
 
         {!hasRemoteVideo ? (
           <View style={styles.avatarStage}>
-            <AvatarBadge
-              username={activeCall?.peer.username ?? 'Call'}
-              displayName={activeCall?.peer.displayName}
-              avatarUrl={activeCall?.peer.avatarUrl}
-              size={layout.isLandscape || layout.isShortScreen ? 84 : 114}
-            />
+            <View style={{ alignItems: 'center', justifyContent: 'center' }}>
+              {activeCall?.status === 'connected' && !activeCall.peerMuted ? (
+                <Animated.View
+                  pointerEvents="none"
+                  style={{
+                    position: 'absolute',
+                    width: (layout.isLandscape || layout.isShortScreen ? 84 : 114) + 30,
+                    height: (layout.isLandscape || layout.isShortScreen ? 84 : 114) + 30,
+                    borderRadius: 999,
+                    borderWidth: 2,
+                    borderColor: 'rgba(56, 189, 248, 0.45)',
+                    opacity: haloAnim.interpolate({ inputRange: [0, 1], outputRange: [0.25, 0.7] }),
+                    transform: [
+                      {
+                        scale: haloAnim.interpolate({ inputRange: [0, 1], outputRange: [0.96, 1.12] }),
+                      },
+                    ],
+                  }}
+                />
+              ) : null}
+              <AvatarBadge
+                username={activeCall?.peer.username ?? 'Call'}
+                displayName={activeCall?.peer.displayName}
+                avatarUrl={activeCall?.peer.avatarUrl}
+                size={layout.isLandscape || layout.isShortScreen ? 84 : 114}
+              />
+            </View>
             <Text style={styles.peerTitle}>{getPrimaryDisplayName(activeCall?.peer, 'Connecting')}</Text>
             {activeCall?.peer.displayName ? (
               <Text style={styles.handleSub}>{getAtHandle(activeCall.peer)}</Text>
@@ -236,7 +349,14 @@ export default function ActiveCallScreen() {
         )}
 
         {hasLocalVideo && RtcView ? (
-          <View style={styles.localPip}>
+          <Pressable
+            onPress={() => setPipLeftSide((prev) => !prev)}
+            style={[
+              styles.localPip,
+              pipLeftSide ? { left: 18, right: undefined } : { right: 18, left: undefined },
+            ]}
+            accessibilityLabel="Move self-view preview corner"
+          >
             <RtcView
               streamURL={activeCall!.localStream.toURL()}
               objectFit="cover"
@@ -244,10 +364,36 @@ export default function ActiveCallScreen() {
               zOrder={1}
               style={{ flex: 1 }}
             />
-          </View>
+          </Pressable>
         ) : null}
 
         <View style={styles.controlsArea}>
+          <View style={styles.quickPillsRow}>
+            <Pressable
+              onPress={openInCallChat}
+              style={styles.quickPill}
+              accessibilityLabel="Open in-call messaging"
+            >
+              <MessageSquare size={14} color="#E2E8F0" />
+              <Text style={styles.quickPillText}>In-Call Chat</Text>
+            </Pressable>
+
+            {isVideo ? (
+              <Pressable
+                onPress={() => void toggleLowBandwidthMode()}
+                style={[
+                  styles.quickPill,
+                  activeCall?.lowBandwidthMode && styles.quickPillActive,
+                ]}
+                accessibilityLabel="Toggle low bandwidth data saver mode"
+              >
+                <Gauge size={14} color={activeCall?.lowBandwidthMode ? '#FFFFFF' : '#E2E8F0'} />
+                <Text style={styles.quickPillText}>
+                  {activeCall?.lowBandwidthMode ? 'Low Data · On' : 'HD Video'}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
           {activeCall?.status === 'reconnecting' || activeCall?.peerReconnecting || activeCall?.recoveringConnection ? (
             <Pressable
               disabled={reconnectingIce}
@@ -431,6 +577,73 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 8,
   },
+  topRightActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  minimizeBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: 'rgba(15, 23, 42, 0.76)',
+    borderWidth: 1,
+    borderColor: 'rgba(148, 163, 184, 0.35)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  qualityHudCard: {
+    alignSelf: 'center',
+    width: '100%',
+    backgroundColor: 'rgba(15, 23, 42, 0.86)',
+    borderRadius: RADII.lg,
+    borderWidth: 1,
+    borderColor: 'rgba(96, 165, 250, 0.35)',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    gap: 6,
+  },
+  qualityHudTitle: {
+    color: '#93C5FD',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  qualityGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  qualityMetric: {
+    color: '#E2E8F0',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  quickPillsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+  },
+  quickPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 999,
+    backgroundColor: 'rgba(15, 23, 42, 0.78)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.2)',
+  },
+  quickPillActive: {
+    backgroundColor: 'rgba(37, 99, 235, 0.85)',
+    borderColor: 'rgba(147, 197, 253, 0.6)',
+  },
+  quickPillText: {
+    color: '#F1F5F9',
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
   encBadge: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -507,7 +720,7 @@ const styles = StyleSheet.create({
   localPip: {
     position: 'absolute',
     right: 18,
-    bottom: 144,
+    bottom: 184,
     width: 112,
     height: 158,
     borderRadius: RADII.lg,

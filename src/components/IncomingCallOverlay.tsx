@@ -2,8 +2,18 @@
  * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
  * Proprietary Software — HEYVO Mobile Application.
  */
-import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, BackHandler, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Animated,
+  BackHandler,
+  Easing,
+  Modal,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Phone, PhoneOff, ShieldCheck, Video } from 'lucide-react-native';
@@ -23,10 +33,33 @@ export const IncomingCallOverlay: React.FC = () => {
   const acceptIncomingCall = useCallStore((s) => s.acceptIncomingCall);
   const rejectIncomingCall = useCallStore((s) => s.rejectIncomingCall);
   const [busyAction, setBusyAction] = useState<'accept' | 'decline' | null>(null);
+  const pulseAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
     setBusyAction(null);
   }, [incomingCall?.callId]);
+
+  useEffect(() => {
+    if (!incomingCall) return;
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulseAnim, {
+          toValue: 1,
+          duration: 1100,
+          easing: Easing.out(Easing.ease),
+          useNativeDriver: true,
+        }),
+        Animated.timing(pulseAnim, {
+          toValue: 0,
+          duration: 1100,
+          easing: Easing.in(Easing.ease),
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [incomingCall, pulseAnim]);
 
   useEffect(() => {
     if (!incomingCall) return;
@@ -87,12 +120,31 @@ export const IncomingCallOverlay: React.FC = () => {
         </View>
 
         <View style={styles.center}>
-          <AvatarBadge
-            username={incomingCall.peer.username}
-            displayName={incomingCall.peer.displayName}
-            avatarUrl={incomingCall.peer.avatarUrl}
-            size={layout.isLandscape || layout.isShortScreen ? 76 : 112}
-          />
+          <View style={{ alignItems: 'center', justifyContent: 'center' }}>
+            <Animated.View
+              pointerEvents="none"
+              style={{
+                position: 'absolute',
+                width: (layout.isLandscape || layout.isShortScreen ? 76 : 112) + 32,
+                height: (layout.isLandscape || layout.isShortScreen ? 76 : 112) + 32,
+                borderRadius: 999,
+                borderWidth: 2,
+                borderColor: 'rgba(96, 165, 250, 0.55)',
+                opacity: pulseAnim.interpolate({ inputRange: [0, 1], outputRange: [0.65, 0.1] }),
+                transform: [
+                  {
+                    scale: pulseAnim.interpolate({ inputRange: [0, 1], outputRange: [0.96, 1.18] }),
+                  },
+                ],
+              }}
+            />
+            <AvatarBadge
+              username={incomingCall.peer.username}
+              displayName={incomingCall.peer.displayName}
+              avatarUrl={incomingCall.peer.avatarUrl}
+              size={layout.isLandscape || layout.isShortScreen ? 76 : 112}
+            />
+          </View>
           <Text style={styles.callerName}>{getPrimaryDisplayName(incomingCall.peer)}</Text>
           {incomingCall.peer.displayName ? (
             <Text style={styles.callStatus}>{getAtHandle(incomingCall.peer)}</Text>

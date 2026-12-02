@@ -36,6 +36,7 @@ import {
   GlassCard,
   HeyvoLogoMark,
   PrimaryButton,
+  TypingDots,
 } from '../../src/components/GlassPrimitives';
 import { api } from '../../src/services/api';
 import { useAuthStore } from '../../src/store/useAuthStore';
@@ -56,6 +57,7 @@ export default function ChatsTabScreen() {
 
   const conversations = useChatStore((s) => s.conversations);
   const previews = useChatStore((s) => s.conversationPreviews);
+  const typingByConv = useChatStore((s) => s.typingByConversation);
   const presenceByUser = useChatStore((s) => s.presenceByUser);
   const filterTab = useChatStore((s) => s.filterTab);
   const setFilterTab = useChatStore((s) => s.setFilterTab);
@@ -433,10 +435,12 @@ export default function ChatsTabScreen() {
         renderItem={({ item }) => {
           const online = presenceByUser[item.peer.id]?.isOnline ?? Boolean(item.peer.isOnline);
           const selected = layout.showSplitPane && selectedTabletConvId === item.id;
+          const isTyping = Boolean(typingByConv[item.id]);
           return (
             <ConversationRow
               item={item}
               preview={previews[item.id] ?? 'Encrypted chat'}
+              isTyping={isTyping}
               online={online}
               selected={selected}
               myUserId={me?.id}
@@ -483,13 +487,14 @@ export default function ChatsTabScreen() {
 const ConversationRow = memo<{
   item: ConversationSummary;
   preview: string;
+  isTyping: boolean;
   online: boolean;
   selected: boolean;
   myUserId?: string;
   palette: ReturnType<typeof useThemeStore.getState>['palette'];
   onPress: () => void;
   onLongPress: () => void;
-}>(({ item, preview, online, selected, myUserId, palette, onPress, onLongPress }) => {
+}>(({ item, preview, isTyping, online, selected, myUserId, palette, onPress, onLongPress }) => {
   const showOutgoingTick = Boolean(myUserId && item.lastMessage?.senderId === myUserId);
   return (
     <Pressable
@@ -526,20 +531,38 @@ const ConversationRow = memo<{
           {item.disappearingSettings.disappearingEnabled ? (
             <Timer size={12} color={palette.primary} />
           ) : null}
-          {showOutgoingTick && item.lastMessage ? (
-            <DeliveryTickIcon status={item.lastMessage.deliveryStatus} />
-          ) : null}
-          <Text
-            numberOfLines={1}
-            style={{
-              flex: 1,
-              fontSize: 13.5,
-              color: item.unreadCount > 0 ? palette.textPrimary : palette.textSecondary,
-              fontWeight: item.unreadCount > 0 ? '600' : '400',
-            }}
-          >
-            {preview}
-          </Text>
+          {isTyping ? (
+            <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <TypingDots size={4.5} gap={3} color={palette.primary} />
+              <Text
+                numberOfLines={1}
+                style={{
+                  fontSize: 13.5,
+                  color: palette.primary,
+                  fontWeight: '700',
+                }}
+              >
+                typing…
+              </Text>
+            </View>
+          ) : (
+            <>
+              {showOutgoingTick && item.lastMessage ? (
+                <DeliveryTickIcon status={item.lastMessage.deliveryStatus} />
+              ) : null}
+              <Text
+                numberOfLines={1}
+                style={{
+                  flex: 1,
+                  fontSize: 13.5,
+                  color: item.unreadCount > 0 ? palette.textPrimary : palette.textSecondary,
+                  fontWeight: item.unreadCount > 0 ? '600' : '400',
+                }}
+              >
+                {preview}
+              </Text>
+            </>
+          )}
           {item.unreadCount > 0 ? (
             <View style={[styles.unreadBadge, { backgroundColor: palette.primary }]}>
               <Text style={styles.unreadText}>

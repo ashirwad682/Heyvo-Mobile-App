@@ -2,9 +2,11 @@
  * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
  * Proprietary Software — HEYVO Mobile Application.
  */
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Easing,
   Image,
   Platform,
   Pressable,
@@ -514,6 +516,79 @@ export const ChatDoodleBackground: React.FC<{
         <ChatDoodleTileSvg color={color} size={260} />
         <ChatDoodleTileSvg color={color} size={260} />
       </View>
+    </View>
+  );
+});
+
+/**
+ * Lightweight 3-dot animated typing indicator using native driver transforms.
+ */
+export const TypingDots: React.FC<{
+  color?: string;
+  size?: number;
+  gap?: number;
+}> = React.memo(({ color, size = 6, gap = 4 }) => {
+  const palette = useThemeStore((s) => s.palette);
+  const dotColor = color ?? palette.primary;
+  const d0 = useRef(new Animated.Value(0)).current;
+  const d1 = useRef(new Animated.Value(0)).current;
+  const d2 = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    const buildPulse = (val: Animated.Value, delayMs: number) =>
+      Animated.loop(
+        Animated.sequence([
+          Animated.delay(delayMs),
+          Animated.timing(val, {
+            toValue: 1,
+            duration: 320,
+            easing: Easing.inOut(Easing.ease),
+            useNativeDriver: true,
+          }),
+          Animated.timing(val, {
+            toValue: 0,
+            duration: 320,
+            easing: Easing.inOut(Easing.ease),
+            useNativeDriver: true,
+          }),
+          Animated.delay(Math.max(0, 420 - delayMs)),
+        ]),
+      );
+
+    const anims = [buildPulse(d0, 0), buildPulse(d1, 140), buildPulse(d2, 280)];
+    anims.forEach((a) => a.start());
+    return () => anims.forEach((a) => a.stop());
+  }, [d0, d1, d2]);
+
+  const dots = [d0, d1, d2];
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap }}>
+      {dots.map((anim, idx) => (
+        <Animated.View
+          key={idx}
+          style={{
+            width: size,
+            height: size,
+            borderRadius: size / 2,
+            backgroundColor: dotColor,
+            opacity: anim.interpolate({ inputRange: [0, 1], outputRange: [0.35, 1] }),
+            transform: [
+              {
+                translateY: anim.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [0, -3],
+                }),
+              },
+              {
+                scale: anim.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [0.85, 1.15],
+                }),
+              },
+            ],
+          }}
+        />
+      ))}
     </View>
   );
 });

@@ -31,6 +31,9 @@ export interface CallQualityMetrics {
   jitterMs: number | null;
   rttMs: number | null;
   quality: CallQualityTier;
+  fps?: number | null;
+  transportProtocol?: 'udp' | 'tcp' | null;
+  candidateType?: 'host' | 'srflx' | 'prflx' | 'relay' | string | null;
 }
 
 export interface PreviousRtpSample {
@@ -141,6 +144,11 @@ export function computeCallQualityFromStatsReport(
         ? report
         : Object.values(report ?? {});
 
+  let videoFps: number | null = null;
+  let activePair: any = null;
+  const localCandidates = new Map<string, any>();
+  const remoteCandidates = new Map<string, any>();
+
   for (const stat of entries) {
     if (!stat || typeof stat !== 'object') continue;
     if (stat.type === 'inbound-rtp' && (stat.kind === 'audio' || stat.kind === 'video')) {
@@ -153,15 +161,51 @@ export function computeCallQualityFromStatsReport(
       if (typeof stat.jitter === 'number' && (jitterSec === null || stat.jitter > jitterSec)) {
         jitterSec = stat.jitter;
       }
+      if (stat.kind === 'video' && typeof stat.framesPerSecond === 'number' && stat.framesPerSecond >= 0) {
+        videoFps = Math.round(stat.framesPerSecond);
+      }
+    } else if (
+      stat.type === 'outbound-rtp' &&
+      stat.kind === 'video' &&
+      videoFps === null &&
+      typeof stat.framesPerSecond === 'number' &&
+      stat.framesPerSecond >= 0
+    ) {
+      videoFps = Math.round(stat.framesPerSecond);
+    } else if (stat.type === 'local-candidate' && stat.id) {
+      localCandidates.set(String(stat.id), stat);
+    } else if (stat.type === 'remote-candidate' && stat.id) {
+      remoteCandidates.set(String(stat.id), stat);
     } else if (
       stat.type === 'candidate-pair' &&
       stat.state === 'succeeded' &&
-      stat.nominated !== false &&
-      typeof stat.currentRoundTripTime === 'number'
+      stat.nominated !== false
     ) {
-      rttSec = stat.currentRoundTripTime;
+      activePair = stat;
+      if (typeof stat.currentRoundTripTime === 'number') {
+        rttSec = stat.currentRoundTripTime;
+      }
     }
   }
+
+  const localCand = activePair?.localCandidateId
+    ? localCandidates.get(String(activePair.localCandidateId))
+    : null;
+  const remoteCand = activePair?.remoteCandidateId
+    ? remoteCandidates.get(String(activePair.remoteCandidateId))
+    : null;
+  const rawProtocol =
+    typeof localCand?.protocol === 'string'
+      ? localCand.protocol.toLowerCase()
+      : typeof remoteCand?.protocol === 'string'
+        ? remoteCand.protocol.toLowerCase()
+        : null;
+  const transportProtocol: 'udp' | 'tcp' | null =
+    rawProtocol === 'udp' || rawProtocol === 'tcp' ? rawProtocol : null;
+  const candidateType: string | null =
+    (typeof localCand?.candidateType === 'string' && localCand.candidateType) ||
+    (typeof remoteCand?.candidateType === 'string' && remoteCand.candidateType) ||
+    null;
 
   const nowMs = sampleTimeMs > 0 ? sampleTimeMs : Date.now();
   let bitrateKbps: number | null = null;
@@ -206,6 +250,9 @@ export function computeCallQualityFromStatsReport(
       jitterMs,
       rttMs,
       quality,
+      fps: videoFps,
+      transportProtocol,
+      candidateType,
     },
     nextSample: {
       timestampMs: nowMs,

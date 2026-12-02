@@ -198,6 +198,24 @@ const pendingReceiptsByMsgId = new Map<
   { deliveryStatus: 'delivered' | 'read'; deliveredAt?: string; readAt?: string }
 >();
 
+const TYPING_STALE_EXPIRY_MS = 5500;
+const typingExpiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function clearTypingExpiryTimer(conversationId: string): void {
+  const existing = typingExpiryTimers.get(conversationId);
+  if (existing) {
+    clearTimeout(existing);
+    typingExpiryTimers.delete(conversationId);
+  }
+}
+
+function clearAllTypingExpiryTimers(): void {
+  for (const timer of typingExpiryTimers.values()) {
+    clearTimeout(timer);
+  }
+  typingExpiryTimers.clear();
+}
+
 function isLocalOptimisticId(id: string | undefined): boolean {
   return Boolean(id && id.startsWith('local-'));
 }
@@ -1367,6 +1385,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
 
   resetStore: () => {
     pendingReceiptsByMsgId.clear();
+    clearAllTypingExpiryTimers();
     setActiveConversationForPushSuppression(null);
     set({
       conversations: [],
@@ -1427,6 +1446,14 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
 
   handleMessageReceived: async (record) => {
     const myUserId = useAuthStore.getState().user?.id;
+    if (record.senderId !== myUserId) {
+      clearTypingExpiryTimer(record.conversationId);
+      if (get().typingByConversation[record.conversationId]) {
+        set((s) => ({
+          typingByConversation: { ...s.typingByConversation, [record.conversationId]: false },
+        }));
+      }
+    }
     const currentList = get().messagesByConversation[record.conversationId] ?? [];
     const existing = currentList.find(
       (m) => m.record.id === record.id || (record.clientMessageId && m.record.clientMessageId === record.clientMessageId),
@@ -1900,6 +1927,20 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
   },
 
   handleTyping: (conversationId, active) => {
+    clearTypingExpiryTimer(conversationId);
+    if (active) {
+      typingExpiryTimers.set(
+        conversationId,
+        setTimeout(() => {
+          typingExpiryTimers.delete(conversationId);
+          set((s) =>
+            s.typingByConversation[conversationId]
+              ? { typingByConversation: { ...s.typingByConversation, [conversationId]: false } }
+              : s,
+          );
+        }, TYPING_STALE_EXPIRY_MS),
+      );
+    }
     set((s) => ({
       typingByConversation: { ...s.typingByConversation, [conversationId]: active },
     }));

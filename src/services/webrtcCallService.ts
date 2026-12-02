@@ -23,7 +23,12 @@ import {
 export type { CallQualityMetrics, CallQualityTier, IceServerConfig, IceServerResponse };
 
 interface WebRtcModuleShape {
-  RTCPeerConnection: new (config: { iceServers: IceServerConfig[] }) => any;
+  RTCPeerConnection: new (config: {
+    iceServers: IceServerConfig[];
+    iceTransportPolicy?: 'all' | 'relay';
+    bundlePolicy?: 'max-bundle' | 'balanced';
+    rtcpMuxPolicy?: 'require';
+  }) => any;
   RTCSessionDescription: new (init: { type: string; sdp?: string }) => any;
   RTCIceCandidate: new (init: Record<string, unknown>) => any;
   mediaDevices: {
@@ -135,6 +140,7 @@ export class HeyvoWebRtcController {
   private disconnectedRestartTimer: ReturnType<typeof setTimeout> | null = null;
   private prevRtpSample: PreviousRtpSample | null = null;
   private currentAdaptiveTier: CallQualityTier | null = null;
+  private lowBandwidthMode = false;
   private mediaConnectedFired = false;
 
   private callbacks: {
@@ -226,7 +232,10 @@ export class HeyvoWebRtcController {
         params.encodings[0].priority = 'high';
         params.encodings[0].networkPriority = 'high';
       } else {
-        const profile = getVideoAdaptiveProfile(this.currentAdaptiveTier ?? 'good');
+        const effectiveTier: CallQualityTier = this.lowBandwidthMode
+          ? 'poor'
+          : (this.currentAdaptiveTier ?? 'good');
+        const profile = getVideoAdaptiveProfile(effectiveTier);
         params.encodings[0].maxBitrate = profile.maxBitrate;
         params.encodings[0].maxFramerate = profile.maxFramerate;
         params.encodings[0].scaleResolutionDownBy = profile.scaleResolutionDownBy;
@@ -240,6 +249,18 @@ export class HeyvoWebRtcController {
   async applyAdaptiveVideoBitrate(tier: CallQualityTier): Promise<void> {
     if (!this.pc || this.currentAdaptiveTier === tier) return;
     this.currentAdaptiveTier = tier;
+    if (this.lowBandwidthMode) return;
+    const senders: any[] = typeof this.pc.getSenders === 'function' ? this.pc.getSenders() : [];
+    const videoSenders = senders.filter((s) => s?.track?.kind === 'video');
+    for (const sender of videoSenders) {
+      await this.configureSenderParameters(sender, 'video');
+    }
+  }
+
+  async setLowBandwidthMode(enabled: boolean): Promise<void> {
+    if (this.lowBandwidthMode === enabled) return;
+    this.lowBandwidthMode = enabled;
+    if (!this.pc) return;
     const senders: any[] = typeof this.pc.getSenders === 'function' ? this.pc.getSenders() : [];
     const videoSenders = senders.filter((s) => s?.track?.kind === 'video');
     for (const sender of videoSenders) {
@@ -264,7 +285,12 @@ export class HeyvoWebRtcController {
     };
 
     const iceServers = await getCachedIceServers();
-    const pc = new RTCPeerConnection({ iceServers });
+    const pc = new RTCPeerConnection({
+      iceServers,
+      iceTransportPolicy: 'all',
+      bundlePolicy: 'max-bundle',
+      rtcpMuxPolicy: 'require',
+    });
     this.pc = pc;
     this.remoteTrackIds.clear();
     this.remoteStream = null;
@@ -598,6 +624,7 @@ export class HeyvoWebRtcController {
     this.pendingCandidates = [];
     this.prevRtpSample = null;
     this.currentAdaptiveTier = null;
+    this.lowBandwidthMode = false;
     this.makingOffer = false;
     this.ignoreOffer = false;
     this.isSettingRemoteAnswerPending = false;

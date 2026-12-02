@@ -99,6 +99,7 @@ import {
   DeliveryTickIcon,
   GlassBackground,
   GlassCard,
+  TypingDots,
 } from './GlassPrimitives';
 import { useThermalStore } from '../store/useThermalStore';
 import { MessageInfoModal } from './MessageInfoModal';
@@ -225,6 +226,8 @@ export const ChatThreadView: React.FC<{
 
   const flatListRef = useRef<FlatList>(null);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTypingStartSentAtRef = useRef<number>(0);
+  const isCurrentlyTypingRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (!conversationId || conversation) {
@@ -283,6 +286,14 @@ export const ChatThreadView: React.FC<{
       if (typingTimerRef.current) {
         clearTimeout(typingTimerRef.current);
         typingTimerRef.current = null;
+      }
+      if (isCurrentlyTypingRef.current) {
+        isCurrentlyTypingRef.current = false;
+        lastTypingStartSentAtRef.current = 0;
+        const sock = getSocket();
+        if (sock?.connected && conversationId) {
+          sock.emit('typing:stop', { conversationId });
+        }
       }
       if (useChatStore.getState().activeConversationId === conversationId) {
         setActiveConversation(null);
@@ -393,18 +404,55 @@ export const ChatThreadView: React.FC<{
 
   const emitTyping = (active: boolean) => {
     const sock = getSocket();
-    if (!sock?.connected || !conversationId) return;
-    sock.emit(active ? 'typing:start' : 'typing:stop', { conversationId });
+    if (!sock?.connected || !conversationId) {
+      isCurrentlyTypingRef.current = false;
+      lastTypingStartSentAtRef.current = 0;
+      return;
+    }
+    if (active) {
+      const now = Date.now();
+      if (isCurrentlyTypingRef.current && now - lastTypingStartSentAtRef.current < 2000) {
+        return;
+      }
+      isCurrentlyTypingRef.current = true;
+      lastTypingStartSentAtRef.current = now;
+      sock.emit('typing:start', { conversationId });
+      return;
+    }
+    if (!isCurrentlyTypingRef.current) return;
+    isCurrentlyTypingRef.current = false;
+    lastTypingStartSentAtRef.current = 0;
+    sock.emit('typing:stop', { conversationId });
   };
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') {
+        if (typingTimerRef.current) {
+          clearTimeout(typingTimerRef.current);
+          typingTimerRef.current = null;
+        }
+        emitTyping(false);
+      }
+    });
+    return () => sub.remove();
+  }, [conversationId]);
 
   const handleDraftChange = (val: string) => {
     setDraft(val);
     if (!editTarget && conversationId) {
       void setMeta(`heyvo_draft_${conversationId}`, val).catch(() => undefined);
     }
-    emitTyping(val.trim().length > 0);
-    if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
-    typingTimerRef.current = setTimeout(() => emitTyping(false), 2400);
+    if (typingTimerRef.current) {
+      clearTimeout(typingTimerRef.current);
+      typingTimerRef.current = null;
+    }
+    if (val.trim().length > 0) {
+      emitTyping(true);
+      typingTimerRef.current = setTimeout(() => emitTyping(false), 2400);
+    } else {
+      emitTyping(false);
+    }
   };
 
   const handleUploadLocalFile = async (uri: string, fileName: string, mimeType: string) => {
@@ -545,6 +593,10 @@ export const ChatThreadView: React.FC<{
     if (!trimmed && stagedAttachments.length === 0) return;
 
     setSendingMessage(true);
+    if (typingTimerRef.current) {
+      clearTimeout(typingTimerRef.current);
+      typingTimerRef.current = null;
+    }
     emitTyping(false);
 
     try {
@@ -773,16 +825,32 @@ export const ChatThreadView: React.FC<{
                 <Text numberOfLines={1} style={[styles.peerTitle, { color: palette.textPrimary }]}>
                   {getPrimaryDisplayName(conversation.peer)}
                 </Text>
-                <Text
-                  numberOfLines={1}
-                  style={{
-                    fontSize: 12,
-                    fontWeight: isPeerTyping || peerOnline ? '700' : '500',
-                    color: isPeerTyping || peerOnline ? palette.primary : palette.textMuted,
-                  }}
-                >
-                  {subtitle}
-                </Text>
+                {isPeerTyping ? (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 1 }}>
+                    <TypingDots size={4.5} gap={2.5} color={palette.primary} />
+                    <Text
+                      numberOfLines={1}
+                      style={{
+                        fontSize: 12,
+                        fontWeight: '700',
+                        color: palette.primary,
+                      }}
+                    >
+                      typing…
+                    </Text>
+                  </View>
+                ) : (
+                  <Text
+                    numberOfLines={1}
+                    style={{
+                      fontSize: 12,
+                      fontWeight: peerOnline ? '700' : '500',
+                      color: peerOnline ? palette.primary : palette.textMuted,
+                    }}
+                  >
+                    {subtitle}
+                  </Text>
+                )}
               </View>
             </Pressable>
 
@@ -1074,6 +1142,31 @@ export const ChatThreadView: React.FC<{
             );
           }}
         />
+
+        {isPeerTyping ? (
+          <View style={styles.typingIndicatorRow}>
+            <AvatarBadge
+              username={conversation.peer.username}
+              displayName={conversation.peer.displayName}
+              avatarUrl={conversation.peer.avatarUrl}
+              size={26}
+            />
+            <View
+              style={[
+                styles.typingBubblePill,
+                {
+                  backgroundColor: palette.glassStrong,
+                  borderColor: palette.glassBorder,
+                },
+              ]}
+            >
+              <TypingDots size={5.5} gap={3.5} color={palette.primary} />
+              <Text style={{ fontSize: 12.5, fontWeight: '600', color: palette.textSecondary }}>
+                {getPrimaryDisplayName(conversation.peer)} is typing…
+              </Text>
+            </View>
+          </View>
+        ) : null}
 
         {/* Composer */}
         <View
@@ -1714,6 +1807,22 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
     gap: 5,
     marginTop: 2,
+  },
+  typingIndicatorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: SPACING.md,
+    paddingBottom: 6,
+  },
+  typingBubblePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: RADII.pill,
+    borderWidth: 1,
   },
   composerOuter: {
     borderTopWidth: 1,

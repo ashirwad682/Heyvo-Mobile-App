@@ -53,6 +53,7 @@ export interface ActiveCallSession {
   remoteStream: any | null;
   localFingerprint: string | null;
   remoteFingerprint: string | null;
+  lowBandwidthMode?: boolean;
   quality: CallQualityMetrics;
 }
 
@@ -80,6 +81,7 @@ interface CallStoreState {
   toggleMute: () => void;
   toggleCamera: () => void;
   toggleSpeaker: () => void;
+  toggleLowBandwidthMode: () => Promise<void>;
   selectAudioRoute: (route: AudioOutputRoute | string) => Promise<void>;
   refreshAudioRoutes: () => Promise<void>;
   switchCamera: () => void;
@@ -367,6 +369,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
           remoteStream: null,
           localFingerprint: null,
           remoteFingerprint: null,
+          lowBandwidthMode: false,
           quality: DEFAULT_QUALITY,
         },
       });
@@ -660,6 +663,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
           remoteStream: null,
           localFingerprint: null,
           remoteFingerprint: null,
+          lowBandwidthMode: false,
           quality: DEFAULT_QUALITY,
         },
       });
@@ -754,6 +758,19 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
         activeAudioRoute: selected,
       },
     });
+  },
+
+  toggleLowBandwidthMode: async () => {
+    const active = get().activeCall;
+    if (!active) return;
+    const nextLow = !Boolean(active.lowBandwidthMode);
+    set({
+      activeCall: {
+        ...active,
+        lowBandwidthMode: nextLow,
+      },
+    });
+    await rtcController?.setLowBandwidthMode(nextLow);
   },
 
   selectAudioRoute: async (route) => {
