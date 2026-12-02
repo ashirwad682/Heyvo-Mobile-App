@@ -13,13 +13,24 @@ HEYVO adheres strictly to [Semantic Versioning (SemVer 2.0.0)](https://semver.or
 
 | Platform | Latest Stable Version | Build Number / Version Code | Release Date | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **Android** | `1.2.0` | `5` | December 2, 2026 | Active Stable Production |
-| **iOS** | `1.2.0` | `5` | December 2, 2026 | Active Stable Production |
-| **Website** | `1.2.0` | `5` | December 2, 2026 | Active Stable Production |
+| **Android** | `1.2.1` | `6` | December 2, 2026 | Active Stable Production |
+| **iOS** | `1.2.1` | `6` | December 2, 2026 | Active Stable Production |
+| **Website** | `1.2.1` | `6` | December 2, 2026 | Active Stable Production |
 
 ---
 
 ## Release Notes
+
+### [1.2.1] — 2026-12-02
+
+**Classification**: Patch Release (Security & Backend Configuration Isolation)
+
+#### Security & Privacy Hardening
+- Removed all exposed API URLs, server endpoint configuration forms, internal health/database metrics, and client-side admin key inputs from Welcome, Login, Register, Settings, and Help screens.
+- Replaced technical monitoring panels with seamless authenticated Connection & Sync status (`GET /users/me/connection-status` & `POST /users/me/connection-sync`), keeping all backend routing and infrastructure details hidden.
+- Enforced build-managed internal backend resolution in `config.ts` and sanitized network/timeout error messages.
+
+---
 
 ### [1.2.0] — 2026-12-02
 

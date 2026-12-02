@@ -6,6 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useCallLogStore } from '../store/useCallLogStore';
 import { useCallStore } from '../store/useCallStore';
 import { api } from '../services/api';
+import {
+  getApiOrigin,
+  loadRuntimeServerUrlOverride,
+  setRuntimeServerUrlOverride,
+} from '../services/config';
 
 describe('Interaction Reliability, Debouncing & Re-entrancy Guards (v1.2.0)', () => {
   beforeEach(() => {
@@ -186,5 +191,18 @@ describe('Interaction Reliability, Debouncing & Re-entrancy Guards (v1.2.0)', ()
     // Prevent hanging promises across cleanup
     void a1;
     void a2;
+  });
+
+  it('enforces hidden build-managed backend routing without client-side URL overrides', async () => {
+    const prevDev = (globalThis as { __DEV__?: boolean }).__DEV__;
+    (globalThis as { __DEV__?: boolean }).__DEV__ = false;
+    try {
+      await setRuntimeServerUrlOverride('https://custom.invalid.example');
+      const loaded = await loadRuntimeServerUrlOverride();
+      expect(loaded).toBeNull();
+      expect(getApiOrigin()).toBe('https://heyvo.onrender.com');
+    } finally {
+      (globalThis as { __DEV__?: boolean }).__DEV__ = prevDev;
+    }
   });
 });

@@ -3,7 +3,7 @@
  * Proprietary Software — HEYVO Mobile Application.
  */
 import { secureStore } from '../crypto/secureStorage';
-import { getApiBaseUrl, getApiOrigin } from './config';
+import { getApiBaseUrl } from './config';
 
 const ACCESS_TOKEN_KEY = 'heyvo_access_token_v1';
 const REFRESH_TOKEN_KEY = 'heyvo_refresh_token_v1';
@@ -106,14 +106,14 @@ async function fetchWithTimeout(url: string, init: RequestInit, retries = 2): Pr
         0,
         'REQUEST_TIMEOUT',
         coldStart
-          ? `HEYVO cloud server is waking up (cold start). Please wait a moment and try again.`
-          : `Request timed out while contacting HEYVO server (${getApiOrigin()}). Please try again.`,
+          ? 'Connecting to HEYVO is taking longer than usual. Please wait a moment and try again.'
+          : 'Request timed out. Please check your internet connection and try again.',
       );
     }
     throw new ApiError(
       0,
       'NETWORK_ERROR',
-      `Unable to reach HEYVO server. Check your internet connection or server URL.`,
+      'Unable to connect to HEYVO. Please check your internet connection and try again.',
     );
   } finally {
     clearTimeout(timer);

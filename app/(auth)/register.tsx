@@ -17,7 +17,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import { useRouter } from 'expo-router';
-import { ArrowLeft, CheckCircle2, Copy, Eye, EyeOff, KeyRound, Server, Share2 } from 'lucide-react-native';
+import { ArrowLeft, CheckCircle2, Copy, Eye, EyeOff, KeyRound, Share2 } from 'lucide-react-native';
 import {
   GlassBackground,
   GlassCard,
@@ -25,7 +25,6 @@ import {
   PrimaryButton,
   SecondaryButton,
 } from '../../src/components/GlassPrimitives';
-import { ServerConfigModal } from '../../src/components/ServerConfigModal';
 import {
   applyBloomSnapshot,
   checkUsernameLocally,
@@ -70,7 +69,6 @@ export default function RegisterScreen() {
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [serverModalOpen, setServerModalOpen] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -123,7 +121,7 @@ export default function RegisterScreen() {
     if (local.mightExistInBloom) {
       setUsernameStatus({ state: 'checking', message: 'Verifying username availability…' });
     } else {
-      setUsernameStatus({ state: 'checking', message: 'Checking server availability…' });
+      setUsernameStatus({ state: 'checking', message: 'Checking username availability…' });
     }
 
     debounceRef.current = setTimeout(async () => {
@@ -146,7 +144,7 @@ export default function RegisterScreen() {
           message:
             err instanceof ApiError
               ? err.message
-              : 'Could not verify username availability with server.',
+              : 'Could not verify username availability right now.',
         });
       }
     }, 260);
@@ -222,8 +220,8 @@ export default function RegisterScreen() {
 
     setLoading(true);
     try {
-      // Authoritative live server username verification before creating account or recovery key (commit c12beeb)
-      setUsernameStatus({ state: 'checking', message: 'Verifying username availability with server…' });
+      // Authoritative live username verification before creating account or recovery key (commit c12beeb)
+      setUsernameStatus({ state: 'checking', message: 'Verifying username availability…' });
       const availability = await api.get<{ available: boolean; reason?: string; error?: string }>(
         `/users/check-username?username=${encodeURIComponent(local.normalized)}`,
         false,
@@ -293,33 +291,12 @@ export default function RegisterScreen() {
           >
             <View style={[styles.container, { maxWidth: layout.maxFormWidth }]}>
               {step < 3 ? (
-                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
-                  <Pressable onPress={() => (step === 2 ? setStep(1) : router.back())} style={styles.backRow}>
-                    <ArrowLeft size={20} color={palette.textPrimary} />
-                    <Text style={[styles.backText, { color: palette.textPrimary }]}>
-                      {step === 2 ? 'Phone Number' : 'Back'}
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => setServerModalOpen(true)}
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 4,
-                      paddingVertical: 5,
-                      paddingHorizontal: 10,
-                      borderRadius: RADII.pill,
-                      backgroundColor: palette.bgSecondary,
-                      borderColor: palette.borderSubtle,
-                      borderWidth: StyleSheet.hairlineWidth,
-                    }}
-                  >
-                    <Server size={13} color={palette.textSecondary} />
-                    <Text style={{ fontSize: 11.5, color: palette.textSecondary, fontWeight: '600' }}>
-                      Server
-                    </Text>
-                  </Pressable>
-                </View>
+                <Pressable onPress={() => (step === 2 ? setStep(1) : router.back())} style={styles.backRow}>
+                  <ArrowLeft size={20} color={palette.textPrimary} />
+                  <Text style={[styles.backText, { color: palette.textPrimary }]}>
+                    {step === 2 ? 'Phone Number' : 'Back'}
+                  </Text>
+                </Pressable>
               ) : null}
 
               <View style={styles.stepBar}>
@@ -409,29 +386,18 @@ export default function RegisterScreen() {
                           </Text>
                         </Pressable>
                       ) : null}
-                      {error.includes('Unable to reach HEYVO server') || error.includes('server URL') || error.includes('timed out') || error.includes('waking up') || error.includes('cold start') ? (
-                        <View style={{ gap: 6 }}>
-                          <Pressable
-                            onPress={() => {
-                              setError(null);
-                              void handleCheckPhoneStep();
-                            }}
-                            style={{ marginTop: 6, flexDirection: 'row', alignItems: 'center', gap: 6 }}
-                          >
-                            <Text style={{ color: palette.primary, fontWeight: '700', fontSize: 13 }}>
-                              🔄 Retry (server may be waking up from sleep)
-                            </Text>
-                          </Pressable>
-                          <Pressable
-                            onPress={() => setServerModalOpen(true)}
-                            style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}
-                          >
-                            <Server size={14} color={palette.primary} />
-                            <Text style={{ color: palette.primary, fontWeight: '700', fontSize: 13 }}>
-                              Configure Server URL / Test Connection →
-                            </Text>
-                          </Pressable>
-                        </View>
+                      {error.includes('Unable to connect') || error.includes('timed out') || error.includes('longer than usual') ? (
+                        <Pressable
+                          onPress={() => {
+                            setError(null);
+                            void handleCheckPhoneStep();
+                          }}
+                          style={{ marginTop: 6, flexDirection: 'row', alignItems: 'center', gap: 6 }}
+                        >
+                          <Text style={{ color: palette.primary, fontWeight: '700', fontSize: 13 }}>
+                            Retry Connection
+                          </Text>
+                        </Pressable>
                       ) : null}
                     </View>
                   ) : null}
@@ -594,12 +560,6 @@ export default function RegisterScreen() {
           </ScrollView>
         </KeyboardAvoidingView>
       </SafeAreaView>
-
-      <ServerConfigModal
-        visible={serverModalOpen}
-        onClose={() => setServerModalOpen(false)}
-        onSaved={() => setError(null)}
-      />
     </GlassBackground>
   );
 }

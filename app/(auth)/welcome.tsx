@@ -2,11 +2,11 @@
  * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
  * Proprietary Software — HEYVO Mobile Application.
  */
-import React, { useState } from 'react';
+import React from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { KeyRound, Lock, PhoneCall, Server, ShieldCheck, Timer } from 'lucide-react-native';
+import { KeyRound, Lock, PhoneCall, ShieldCheck, Timer } from 'lucide-react-native';
 import {
   E2EEBadge,
   GlassBackground,
@@ -15,8 +15,6 @@ import {
   PrimaryButton,
   SecondaryButton,
 } from '../../src/components/GlassPrimitives';
-import { ServerConfigModal } from '../../src/components/ServerConfigModal';
-import { getApiOrigin } from '../../src/services/config';
 import { useThemeStore } from '../../src/store/useThemeStore';
 import { useResponsiveLayout } from '../../src/theme/responsive';
 import { RADII, SPACING } from '../../src/theme/tokens';
@@ -25,8 +23,6 @@ export default function WelcomeScreen() {
   const router = useRouter();
   const palette = useThemeStore((s) => s.palette);
   const layout = useResponsiveLayout();
-  const [serverModal, setServerModal] = useState(false);
-  const [originLabel, setOriginLabel] = useState(() => getApiOrigin());
 
   return (
     <GlassBackground>
@@ -94,33 +90,11 @@ export default function WelcomeScreen() {
               </Pressable>
             </View>
 
-            <Pressable
-              onPress={() => setServerModal(true)}
-              style={[styles.serverPill, { borderColor: palette.borderSubtle }]}
-            >
-              <Server size={14} color={palette.textMuted} />
-              <Text style={[styles.serverText, { color: palette.textMuted }]}>
-                Server: {originLabel}
-              </Text>
-            </Pressable>
-
             <Text style={[styles.footerCopyright, { color: palette.textMuted }]}>
               Copyright © 2026 Ashirwad Kumar. All rights reserved.
             </Text>
           </View>
         </ScrollView>
-
-        <ServerConfigModal
-          visible={serverModal}
-          onClose={() => {
-            setServerModal(false);
-            setOriginLabel(getApiOrigin());
-          }}
-          onSaved={(newOrigin) => {
-            setOriginLabel(newOrigin);
-            setServerModal(false);
-          }}
-        />
       </SafeAreaView>
     </GlassBackground>
   );
@@ -161,26 +135,5 @@ const styles = StyleSheet.create({
   ctaStack: { gap: 12 },
   textLinkBtn: { alignItems: 'center', paddingVertical: 6 },
   textLink: { fontSize: 13.5, fontWeight: '600' },
-  serverPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    borderWidth: 1,
-    borderRadius: RADII.pill,
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    alignSelf: 'center',
-  },
-  serverText: { fontSize: 12 },
   footerCopyright: { fontSize: 11.5, textAlign: 'center' },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(2, 6, 23, 0.6)',
-    justifyContent: 'center',
-    padding: 20,
-  },
-  modalBox: { padding: SPACING.lg, gap: SPACING.md },
-  modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  modalTitle: { fontSize: 17, fontWeight: '700' },
 });

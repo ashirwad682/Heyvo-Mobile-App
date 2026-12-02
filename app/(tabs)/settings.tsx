@@ -62,8 +62,8 @@ const SECTIONS = [
   {
     slug: 'monitoring',
     route: '/settings/monitoring',
-    title: 'Health & Self-Healing Monitor',
-    desc: 'Database storage & latency, memory limits, incidents, recovery log',
+    title: 'Connection & Sync Status',
+    desc: 'Live connectivity status and real-time message synchronization',
     icon: Activity,
   },
   {
@@ -91,7 +91,7 @@ const SECTIONS = [
     slug: 'about',
     route: '/settings/about',
     title: 'About HEYVO & Security Policy',
-    desc: 'Proprietary copyright, crypto architecture, endpoint URL',
+    desc: 'App version, software updates, copyright & cryptographic policy',
     icon: Info,
   },
 ] as const;

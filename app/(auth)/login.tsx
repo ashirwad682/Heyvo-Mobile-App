@@ -14,7 +14,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { ArrowLeft, Eye, EyeOff, Info, Server } from 'lucide-react-native';
+import { ArrowLeft, Eye, EyeOff, Info } from 'lucide-react-native';
 import {
   GlassBackground,
   GlassCard,
@@ -22,7 +22,6 @@ import {
   HeyvoLogoMark,
   PrimaryButton,
 } from '../../src/components/GlassPrimitives';
-import { ServerConfigModal } from '../../src/components/ServerConfigModal';
 import { ApiError } from '../../src/services/api';
 import { useAuthStore } from '../../src/store/useAuthStore';
 import { useThemeStore } from '../../src/store/useThemeStore';
@@ -50,7 +49,6 @@ export default function LoginScreen() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(params.notice ?? null);
-  const [serverModalOpen, setServerModalOpen] = useState(false);
 
   useEffect(() => {
     if (params.prefillPhone) {
@@ -130,31 +128,10 @@ export default function LoginScreen() {
             ]}
           >
             <View style={[styles.container, { maxWidth: layout.maxFormWidth }]}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
-                <Pressable onPress={() => router.back()} style={styles.backRow}>
-                  <ArrowLeft size={20} color={palette.textPrimary} />
-                  <Text style={[styles.backText, { color: palette.textPrimary }]}>Back</Text>
-                </Pressable>
-                <Pressable
-                  onPress={() => setServerModalOpen(true)}
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 4,
-                    paddingVertical: 5,
-                    paddingHorizontal: 10,
-                    borderRadius: RADII.pill,
-                    backgroundColor: palette.bgSecondary,
-                    borderColor: palette.borderSubtle,
-                    borderWidth: StyleSheet.hairlineWidth,
-                  }}
-                >
-                  <Server size={13} color={palette.textSecondary} />
-                  <Text style={{ fontSize: 11.5, color: palette.textSecondary, fontWeight: '600' }}>
-                    Server
-                  </Text>
-                </Pressable>
-              </View>
+              <Pressable onPress={() => router.back()} style={styles.backRow}>
+                <ArrowLeft size={20} color={palette.textPrimary} />
+                <Text style={[styles.backText, { color: palette.textPrimary }]}>Back</Text>
+              </Pressable>
 
               <View style={styles.header}>
                 <HeyvoLogoMark size={56} />
@@ -283,29 +260,18 @@ export default function LoginScreen() {
                     <Text style={{ color: palette.error, fontSize: 13, fontWeight: '600' }}>
                       {error}
                     </Text>
-                    {error.includes('Unable to reach HEYVO server') || error.includes('server URL') || error.includes('timed out') || error.includes('waking up') || error.includes('cold start') ? (
-                      <View style={{ gap: 6 }}>
-                        <Pressable
-                          onPress={() => {
-                            setError(null);
-                            void handleLogin();
-                          }}
-                          style={{ marginTop: 6, flexDirection: 'row', alignItems: 'center', gap: 6 }}
-                        >
-                          <Text style={{ color: palette.primary, fontWeight: '700', fontSize: 13 }}>
-                            🔄 Retry (server may be waking up from sleep)
-                          </Text>
-                        </Pressable>
-                        <Pressable
-                          onPress={() => setServerModalOpen(true)}
-                          style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}
-                        >
-                          <Server size={14} color={palette.primary} />
-                          <Text style={{ color: palette.primary, fontWeight: '700', fontSize: 13 }}>
-                            Configure Server URL / Test Connection →
-                          </Text>
-                        </Pressable>
-                      </View>
+                    {error.includes('Unable to connect') || error.includes('timed out') || error.includes('longer than usual') ? (
+                      <Pressable
+                        onPress={() => {
+                          setError(null);
+                          void handleLogin();
+                        }}
+                        style={{ marginTop: 6, flexDirection: 'row', alignItems: 'center', gap: 6 }}
+                      >
+                        <Text style={{ color: palette.primary, fontWeight: '700', fontSize: 13 }}>
+                          Retry Connection
+                        </Text>
+                      </Pressable>
                     ) : null}
                   </View>
                 ) : null}
@@ -335,12 +301,6 @@ export default function LoginScreen() {
           </ScrollView>
         </KeyboardAvoidingView>
       </SafeAreaView>
-
-      <ServerConfigModal
-        visible={serverModalOpen}
-        onClose={() => setServerModalOpen(false)}
-        onSaved={() => setError(null)}
-      />
     </GlassBackground>
   );
 }

@@ -104,14 +104,14 @@ const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'health-monitor',
-    title: 'System Health & Self-Healing Monitor',
+    title: 'Connection & Real-Time Sync',
     category: 'Diagnostics',
-    summary: 'Inspect backend database, Redis, socket status, and authorized self-healing checks.',
+    summary: 'Verify live connectivity, messaging readiness, and automatic synchronization.',
     steps: [
-      'Navigate to Settings -> Health Monitor to check PostgreSQL latency, Redis mode, and V8 memory usage.',
-      'Use Resync Socket & Check Health anytime to verify live connectivity.',
+      'Navigate to Settings -> Connection & Sync Status to check your real-time messaging and call readiness.',
+      'Use Refresh Connection anytime after switching networks to resync unread messages seamlessly.',
     ],
-    actionLabel: 'Open Monitor',
+    actionLabel: 'Open Connection Status',
     actionHref: '/settings/monitoring',
   },
 ];

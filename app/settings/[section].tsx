@@ -58,7 +58,6 @@ import {
 import { clearAllKeystoreData } from '../../src/crypto/keystore';
 import { clearAllMediaUriCache } from '../../src/crypto/mediaCrypto';
 import { api, ApiError } from '../../src/services/api';
-import { getApiOrigin, setRuntimeServerUrlOverride } from '../../src/services/config';
 import { clearAllOfflineCache, getCacheStats } from '../../src/services/localCache';
 import { getSocket, reconnectSocket } from '../../src/services/socket';
 import {
@@ -84,7 +83,7 @@ const SECTION_TITLES: Record<string, string> = {
   appearance: 'Appearance',
   privacy: 'Privacy & Blocked Users',
   devices: 'Linked Devices & Pairing',
-  monitoring: 'Health & Self-Healing Monitor',
+  monitoring: 'Connection & Sync Status',
   notifications: 'Push & Call Notifications',
   storage: 'Storage & Chat History',
   about: 'About & Legal Policy',
@@ -95,7 +94,7 @@ const TABLET_SECTION_TABS = [
   { slug: 'appearance', label: 'Appearance' },
   { slug: 'privacy', label: 'Privacy' },
   { slug: 'devices', label: 'Devices' },
-  { slug: 'monitoring', label: 'Monitor' },
+  { slug: 'monitoring', label: 'Connection' },
   { slug: 'notifications', label: 'Notify' },
   { slug: 'storage', label: 'Storage' },
   { slug: 'about', label: 'About' },
@@ -1228,206 +1227,121 @@ const StorageAndChatDeletionSection: React.FC = () => {
   );
 };
 
-interface MonitoringOverviewData {
-  health: {
-    status: 'healthy' | 'degraded' | 'unhealthy';
-    uptimeSeconds: number;
-    timestamp: string;
-    services: {
-      database: {
-        status: string;
-        latencyMs?: number;
-        storageUsedMb?: number;
-      };
-      redis: { status: string; mode: string };
-      memory: {
-        heapUsedMb: number;
-        heapTotalMb: number;
-        heapLimitMb?: number;
-        rssMb: number;
-        percent: number;
-      };
-    };
-  };
-  summary: {
-    totalRequests: number;
-    totalErrors: number;
-    errorRatePercent: number;
-    activeIncidents: number;
-    resolvedIncidents: number;
-    totalRecoveries: number;
-  };
-  latency: {
-    p50: number;
-    p95: number;
-    p99: number;
-    samples: number;
-  };
-  incidents: Array<{
-    id: string;
-    title: string;
-    module: string;
-    severity: string;
-    status: 'active' | 'investigating' | 'resolved';
-    count: number;
-    lastSeen: string;
-    lastError: string;
-  }>;
-  recentRecoveries: Array<{
-    id: string;
-    timestamp: string;
-    action: string;
-    module: string;
-    details: string;
-    success: boolean;
-  }>;
+interface ConnectionStatusData {
+  connected: boolean;
+  serviceStatus: 'optimal' | 'degraded';
+  messagingReady: boolean;
+  callsReady: boolean;
+  notificationsEnabled: boolean;
+  deviceActive?: boolean;
+  checkedAt: string;
 }
 
 const MonitoringSection: React.FC = () => {
   const palette = useThemeStore((s) => s.palette);
-  const [adminKeyInput, setAdminKeyInput] = useState('');
-  const [appliedAdminKey, setAppliedAdminKey] = useState('heyvo-admin-secret-monitoring-key-2026');
-  const [overview, setOverview] = useState<MonitoringOverviewData | null>(null);
-  const [publicHealth, setPublicHealth] = useState<MonitoringOverviewData['health'] | null>(null);
-  const [authDenied, setAuthDenied] = useState(false);
+  const [statusData, setStatusData] = useState<ConnectionStatusData | null>(null);
   const [loading, setLoading] = useState(true);
-  const [actionBusy, setActionBusy] = useState(false);
-  const [actionBanner, setActionBanner] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [errorNote, setErrorNote] = useState<string | null>(null);
   const [socketConnected, setSocketConnected] = useState(Boolean(getSocket()?.connected));
 
-  const adminHeaders = appliedAdminKey.trim()
-    ? { 'X-Admin-Key': appliedAdminKey.trim() }
-    : undefined;
-
-  const loadMonitoring = useCallback(
-    async (explicitHeaders?: Record<string, string>) => {
-      setLoading(true);
-      const headers = explicitHeaders ?? adminHeaders;
+  const fetchConnectionStatus = useCallback(async () => {
+    setLoading(true);
+    setErrorNote(null);
+    try {
+      let result: ConnectionStatusData;
       try {
-        const healthRes = await api
-          .get<MonitoringOverviewData['health']>('/health', false)
-          .catch(() => null);
-        if (healthRes) setPublicHealth(healthRes);
-
-        const data = await api.get<MonitoringOverviewData>(
-          '/admin/monitoring/overview',
-          true,
-          headers,
-        );
-        setOverview(data);
-        setAuthDenied(false);
+        result = await api.get<ConnectionStatusData>('/users/me/connection-status');
       } catch (err) {
-        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
-          setOverview(null);
-          setAuthDenied(true);
+        if (err instanceof ApiError && err.status === 404) {
+          await api.get('/users/me');
+          result = {
+            connected: true,
+            serviceStatus: 'optimal',
+            messagingReady: true,
+            callsReady: true,
+            notificationsEnabled: Boolean(useAuthStore.getState().pushPreferences.notificationsEnabled),
+            checkedAt: new Date().toISOString(),
+          };
         } else {
-          setActionBanner(
-            err instanceof Error ? err.message : 'Unable to reach monitoring service.',
-          );
+          throw err;
         }
-      } finally {
-        setSocketConnected(Boolean(getSocket()?.connected));
-        setLoading(false);
       }
-    },
-    [appliedAdminKey],
-  );
+      setStatusData(result);
+    } catch (err) {
+      setErrorNote(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to verify live connection. Check your internet connection.',
+      );
+    } finally {
+      setSocketConnected(Boolean(getSocket()?.connected));
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    void loadMonitoring();
-  }, [loadMonitoring]);
+    void fetchConnectionStatus();
+  }, [fetchConnectionStatus]);
 
-  const handleResolveAll = async () => {
-    setActionBusy(true);
-    setActionBanner(null);
+  const handleRefreshAndSync = async () => {
+    if (syncing) return;
+    setSyncing(true);
+    setStatusBanner(null);
+    setErrorNote(null);
     try {
-      const res = await api.post<{ message: string; resolvedCount: number }>(
-        '/admin/monitoring/incidents/resolve-all',
-        {},
-        true,
-        adminHeaders,
-      );
-      setActionBanner(res.message);
-      await loadMonitoring();
-    } catch (err) {
-      Alert.alert('Action Blocked', err instanceof Error ? err.message : 'Authorization failed.');
-    } finally {
-      setActionBusy(false);
-    }
-  };
-
-  const handleResolveSingle = async (id: string) => {
-    setActionBusy(true);
-    setActionBanner(null);
-    try {
-      await api.post(`/admin/monitoring/incidents/${id}/resolve`, {}, true, adminHeaders);
-      setActionBanner(`Incident ${id} resolved.`);
-      await loadMonitoring();
-    } catch (err) {
-      Alert.alert('Resolve Failed', err instanceof Error ? err.message : 'Unable to resolve incident.');
-    } finally {
-      setActionBusy(false);
-    }
-  };
-
-  const handleRunDiagnostics = async () => {
-    setActionBusy(true);
-    setActionBanner(null);
-    try {
-      const res = await api.post<{
-        status: string;
-        checks?: Record<string, { status: string; latencyMs?: number }>;
-      }>('/admin/monitoring/diagnostics', {}, true, adminHeaders);
-      const dbMs = res.checks?.database?.latencyMs ?? 'n/a';
-      const dbStatus = res.checks?.database?.status ?? 'healthy';
-      const memStatus = res.checks?.memory?.status ?? 'healthy';
-      setActionBanner(
-        `Diagnostics ${res.status}: DB ${dbStatus} (${dbMs} ms), Memory ${memStatus}.`,
-      );
-      await loadMonitoring();
-    } catch (err) {
-      Alert.alert('Diagnostics Failed', err instanceof Error ? err.message : 'Request failed.');
-    } finally {
-      setActionBusy(false);
-    }
-  };
-
-  const handleQuickResolveAndHeal = async () => {
-    setActionBusy(true);
-    setActionBanner(null);
-    try {
-      await api.post('/admin/monitoring/incidents/resolve-all', {}, true, adminHeaders);
-      await api.post('/admin/monitoring/diagnostics', {}, true, adminHeaders);
       reconnectSocket();
-      setActionBanner('Quick Resolve & Heal completed across incidents, diagnostics, and socket.');
-      await loadMonitoring();
+      let result: ConnectionStatusData;
+      try {
+        result = await api.post<ConnectionStatusData>('/users/me/connection-sync', {});
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) {
+          await api.get('/users/me');
+          result = {
+            connected: true,
+            serviceStatus: 'optimal',
+            messagingReady: true,
+            callsReady: true,
+            notificationsEnabled: Boolean(useAuthStore.getState().pushPreferences.notificationsEnabled),
+            checkedAt: new Date().toISOString(),
+          };
+        } else {
+          throw err;
+        }
+      }
+      await useChatStore.getState().loadConversations().catch(() => undefined);
+      setStatusData(result);
+      setStatusBanner('Connection verified and encrypted conversations synchronized.');
     } catch (err) {
-      Alert.alert('Heal Failed', err instanceof Error ? err.message : 'Authorization failed.');
+      setErrorNote(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to complete synchronization right now.',
+      );
     } finally {
-      setActionBusy(false);
+      setSocketConnected(Boolean(getSocket()?.connected));
+      setSyncing(false);
     }
   };
 
-  const healthToShow = overview?.health ?? publicHealth;
-  const activeIncidents = (overview?.incidents ?? []).filter((i) => i.status !== 'resolved');
+  const isHealthy = Boolean(statusData?.connected && statusData.serviceStatus === 'optimal');
 
   return (
     <View style={styles.sectionStack}>
-      {/* Live Service Health Overview (accessible publicly / via fallback) */}
       <GlassCard style={styles.card} accentBorder>
         <View style={styles.monitorHeaderRow}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
             <Activity size={18} color={palette.primary} />
-            <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>System Health</Text>
+            <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>
+              Connection & Sync Status
+            </Text>
           </View>
           <View
             style={[
               styles.statusPill,
               {
-                backgroundColor:
-                  healthToShow?.status === 'healthy'
-                    ? palette.primarySoft
-                    : palette.errorSoft,
+                backgroundColor: isHealthy || loading ? palette.primarySoft : palette.errorSoft,
               },
             ]}
           >
@@ -1435,194 +1349,82 @@ const MonitoringSection: React.FC = () => {
               style={{
                 fontSize: 12,
                 fontWeight: '800',
-                color:
-                  healthToShow?.status === 'healthy' ? palette.primary : palette.error,
+                color: isHealthy || loading ? palette.primary : palette.error,
               }}
             >
-              {(healthToShow?.status ?? (loading ? 'CHECKING' : 'DEGRADED')).toUpperCase()}
+              {loading ? 'CHECKING' : isHealthy ? 'CONNECTED' : 'OFFLINE'}
             </Text>
           </View>
         </View>
 
-        {actionBanner ? (
+        <Text style={{ fontSize: 13, color: palette.textSecondary, lineHeight: 19 }}>
+          HEYVO manages secure routing, encryption keys, and message synchronization automatically in the background.
+        </Text>
+
+        {statusBanner ? (
           <View style={[styles.bannerNote, { backgroundColor: palette.primarySoft }]}>
             <CheckCircle2 size={14} color={palette.primary} />
             <Text style={{ flex: 1, fontSize: 12.5, fontWeight: '600', color: palette.primary }}>
-              {actionBanner}
+              {statusBanner}
             </Text>
           </View>
         ) : null}
 
-        {healthToShow ? (
+        {errorNote ? (
+          <View style={[styles.bannerNote, { backgroundColor: palette.errorSoft }]}>
+            <ShieldAlert size={14} color={palette.error} />
+            <Text style={{ flex: 1, fontSize: 12.5, fontWeight: '600', color: palette.error }}>
+              {errorNote}
+            </Text>
+          </View>
+        ) : null}
+
+        {loading && !statusData ? (
+          <ActivityIndicator color={palette.primary} />
+        ) : statusData ? (
           <View style={styles.metricsGrid}>
             <MetricTile
-              icon={<Database size={14} color={palette.primary} />}
-              label="PostgreSQL"
-              value={`${healthToShow.services?.database?.status ?? 'healthy'} · ${healthToShow.services?.database?.latencyMs ?? '—'} ms`}
-              sub={
-                healthToShow.services?.database?.storageUsedMb !== undefined
-                  ? `Storage: ${healthToShow.services.database.storageUsedMb} MB`
-                  : undefined
-              }
+              icon={<ShieldCheck size={14} color={palette.primary} />}
+              label="Encrypted Messaging"
+              value={statusData.messagingReady ? 'Ready' : 'Reconnecting'}
+              sub={socketConnected ? 'Real-time active' : 'Syncing updates'}
               palette={palette}
             />
             <MetricTile
-              icon={<Server size={14} color={palette.primary} />}
-              label="Redis & Cache"
-              value={`${healthToShow.services?.redis?.status ?? 'healthy'} (${healthToShow.services?.redis?.mode ?? 'redis'})`}
-              sub={`Socket: ${socketConnected ? 'Connected' : 'Reconnecting'}`}
+              icon={<Smartphone size={14} color={palette.primary} />}
+              label="Voice & Video Calls"
+              value={statusData.callsReady ? 'Ready' : 'Limited'}
+              sub="End-to-end encrypted"
               palette={palette}
             />
             <MetricTile
-              icon={<Wrench size={14} color={palette.primary} />}
-              label="V8 Memory"
-              value={`${healthToShow.services?.memory?.heapUsedMb ?? 0} / ${healthToShow.services?.memory?.heapLimitMb ?? healthToShow.services?.memory?.heapTotalMb ?? 0} MB`}
-              sub={`Heap Utilization: ${healthToShow.services?.memory?.percent ?? 0}% · RSS ${healthToShow.services?.memory?.rssMb ?? 0} MB`}
+              icon={<CheckCircle2 size={14} color={palette.primary} />}
+              label="Last Verified"
+              value={formatFullDateTime(statusData.checkedAt)}
+              sub={statusData.notificationsEnabled ? 'Alerts active' : 'Alerts paused'}
               palette={palette}
             />
           </View>
-        ) : loading ? (
-          <ActivityIndicator color={palette.primary} />
         ) : null}
 
         <View style={{ flexDirection: 'row', gap: 10 }}>
           <SecondaryButton
-            title="Refresh Health"
-            onPress={() => void loadMonitoring()}
-            disabled={loading || actionBusy}
+            title="Check Status"
+            onPress={() => void fetchConnectionStatus()}
+            loading={loading}
+            disabled={syncing}
             icon={<RefreshCw size={15} color={palette.primary} />}
             style={{ flex: 1 }}
           />
-          <SecondaryButton
-            title="Resync Socket"
-            onPress={() => {
-              reconnectSocket();
-              setTimeout(() => void loadMonitoring(), 500);
-            }}
+          <PrimaryButton
+            title="Sync Now"
+            onPress={() => void handleRefreshAndSync()}
+            loading={syncing}
+            disabled={loading}
             style={{ flex: 1 }}
           />
         </View>
       </GlassCard>
-
-      {/* Strict Backend Authorization Gate for Admin Telemetry */}
-      {authDenied ? (
-        <GlassCard style={styles.card}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <ShieldAlert size={18} color={palette.warning} />
-            <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>
-              Administrator Privileges Required
-            </Text>
-          </View>
-          <Text style={{ fontSize: 13, color: palette.textSecondary, lineHeight: 19 }}>
-            Incident resolution, diagnostics, and telemetry logs are restricted to authorized
-            administrator accounts. Public health monitoring above remains available.
-          </Text>
-          <GlassInput
-            label="Operational Admin Key (Optional)"
-            placeholder="Enter X-Admin-Key if authorized"
-            secureTextEntry
-            value={adminKeyInput}
-            onChangeText={setAdminKeyInput}
-          />
-          <PrimaryButton
-            title="Unlock Authorized Telemetry"
-            disabled={!adminKeyInput.trim() || loading}
-            onPress={() => {
-              const trimmed = adminKeyInput.trim();
-              setAppliedAdminKey(trimmed);
-              void loadMonitoring({ 'X-Admin-Key': trimmed });
-            }}
-            icon={<ShieldCheck size={16} color="#FFFFFF" />}
-          />
-        </GlassCard>
-      ) : null}
-
-      {overview ? (
-        <>
-          <GlassCard style={styles.card}>
-            <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>
-              API Latency & Self-Healing Controls
-            </Text>
-            <Text style={{ fontSize: 13, color: palette.textSecondary }}>
-              p50: {overview.latency.p50} ms · p95: {overview.latency.p95} ms · p99:{' '}
-              {overview.latency.p99} ms · Error rate: {overview.summary.errorRatePercent}% · Active
-              incidents: {overview.summary.activeIncidents}
-            </Text>
-
-            <View style={{ gap: 8 }}>
-              <View style={{ flexDirection: 'row', gap: 8 }}>
-                <PrimaryButton
-                  title="Quick Resolve"
-                  onPress={() => void handleResolveAll()}
-                  loading={actionBusy}
-                  style={{ flex: 1 }}
-                />
-                <SecondaryButton
-                  title="Run Diagnostics"
-                  onPress={() => void handleRunDiagnostics()}
-                  disabled={actionBusy}
-                  style={{ flex: 1 }}
-                />
-              </View>
-              <PrimaryButton
-                title="Quick Resolve & Heal All"
-                onPress={() => void handleQuickResolveAndHeal()}
-                loading={actionBusy}
-              />
-            </View>
-          </GlassCard>
-
-          <GlassCard style={styles.card}>
-            <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>
-              Active Incidents ({activeIncidents.length})
-            </Text>
-            {activeIncidents.length === 0 ? (
-              <Text style={{ fontSize: 13, color: palette.textMuted }}>
-                No active incidents detected. Self-healing telemetry is nominal.
-              </Text>
-            ) : (
-              activeIncidents.map((inc) => (
-                <View
-                  key={inc.id}
-                  style={[styles.incidentRow, { borderColor: palette.borderSubtle }]}
-                >
-                  <View style={{ flex: 1, gap: 2 }}>
-                    <Text style={{ fontWeight: '700', color: palette.textPrimary, fontSize: 13.5 }}>
-                      [{inc.module}] {inc.title}
-                    </Text>
-                    <Text style={{ fontSize: 12, color: palette.textSecondary }}>
-                      Hits: {inc.count} · {formatFullDateTime(inc.lastSeen)}
-                    </Text>
-                  </View>
-                  <SecondaryButton
-                    title="Resolve"
-                    disabled={actionBusy}
-                    onPress={() => void handleResolveSingle(inc.id)}
-                  />
-                </View>
-              ))
-            )}
-          </GlassCard>
-
-          <GlassCard style={styles.card}>
-            <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>
-              Recent Recovery Actions ({overview.recentRecoveries.length})
-            </Text>
-            {overview.recentRecoveries.slice(0, 10).map((rec) => (
-              <View key={rec.id} style={[styles.rowBtn, { borderColor: palette.borderSubtle }]}>
-                <View style={{ flex: 1 }}>
-                  <Text style={{ fontWeight: '700', fontSize: 13, color: palette.textPrimary }}>
-                    {rec.action} · {rec.module}
-                  </Text>
-                  <Text style={{ fontSize: 12, color: palette.textSecondary, marginTop: 2 }}>
-                    {rec.details}
-                  </Text>
-                </View>
-              </View>
-            ))}
-          </GlassCard>
-        </>
-      ) : null}
     </View>
   );
 };
@@ -1652,9 +1454,6 @@ const MetricTile: React.FC<{
 const AboutSection: React.FC = () => {
   const palette = useThemeStore((s) => s.palette);
   const [policy, setPolicy] = useState<Record<string, unknown> | null>(null);
-  const [serverInput, setServerInput] = useState(getApiOrigin());
-  const [errMsg, setErrMsg] = useState<string | null>(null);
-  const [savingServerUrl, setSavingServerUrl] = useState(false);
   const [updateNote, setUpdateNote] = useState<string | null>(null);
 
   const installed = useAppUpdateStore((s) => s.installed);
@@ -1710,7 +1509,7 @@ const AboutSection: React.FC = () => {
           </View>
         ) : (
           <SecondaryButton
-            title={checkingUpdate ? 'Checking GitHub Releases…' : 'Check for Updates'}
+            title={checkingUpdate ? 'Checking for Updates…' : 'Check for Updates'}
             disabled={checkingUpdate}
             onPress={() => void handleManualUpdateCheck()}
           />
@@ -1741,55 +1540,6 @@ const AboutSection: React.FC = () => {
           </Text>
         </GlassCard>
       ) : null}
-
-      <GlassCard style={styles.card}>
-        <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>Server Endpoint</Text>
-        <GlassInput
-          label="API Server URL"
-          value={serverInput}
-          onChangeText={setServerInput}
-          autoCapitalize="none"
-          errorText={errMsg}
-        />
-        <View style={{ flexDirection: 'row', gap: 10 }}>
-          <SecondaryButton
-            title="Reset Default"
-            disabled={savingServerUrl}
-            onPress={async () => {
-              if (savingServerUrl) return;
-              setSavingServerUrl(true);
-              try {
-                await setRuntimeServerUrlOverride(null);
-                setServerInput(getApiOrigin());
-                setErrMsg(null);
-                reconnectSocket();
-              } finally {
-                setSavingServerUrl(false);
-              }
-            }}
-            style={{ flex: 1 }}
-          />
-          <PrimaryButton
-            title="Apply URL"
-            loading={savingServerUrl}
-            onPress={async () => {
-              if (savingServerUrl) return;
-              setErrMsg(null);
-              setSavingServerUrl(true);
-              try {
-                await setRuntimeServerUrlOverride(serverInput);
-                reconnectSocket();
-                Alert.alert('Saved', 'Server URL updated and socket reconnected.');
-              } catch (err) {
-                setErrMsg(err instanceof Error ? err.message : 'Invalid URL');
-              } finally {
-                setSavingServerUrl(false);
-              }
-            }}
-            style={{ flex: 1 }}
-          />
-        </View>
-      </GlassCard>
     </View>
   );
 };

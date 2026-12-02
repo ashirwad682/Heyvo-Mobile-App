@@ -71,27 +71,16 @@ export function validateServerUrl(rawUrl: string): string {
 }
 
 export async function loadRuntimeServerUrlOverride(): Promise<string | null> {
-  const saved = await secureStore.getItem(SERVER_URL_OVERRIDE_KEY);
-  if (saved) {
-    try {
-      runtimeServerUrlOverride = validateServerUrl(saved);
-      return runtimeServerUrlOverride;
-    } catch {
-      await secureStore.deleteItem(SERVER_URL_OVERRIDE_KEY);
-    }
-  }
+  // Server endpoint configuration is managed exclusively by the application build and backend.
+  // Clear any legacy client-side override so backend routes stay internal and protected.
+  runtimeServerUrlOverride = null;
+  await secureStore.deleteItem(SERVER_URL_OVERRIDE_KEY).catch(() => undefined);
   return null;
 }
 
-export async function setRuntimeServerUrlOverride(url: string | null): Promise<void> {
-  if (!url) {
-    runtimeServerUrlOverride = null;
-    await secureStore.deleteItem(SERVER_URL_OVERRIDE_KEY);
-    return;
-  }
-  const normalized = validateServerUrl(url);
-  runtimeServerUrlOverride = normalized;
-  await secureStore.setItem(SERVER_URL_OVERRIDE_KEY, normalized);
+export async function setRuntimeServerUrlOverride(_url: string | null): Promise<void> {
+  runtimeServerUrlOverride = null;
+  await secureStore.deleteItem(SERVER_URL_OVERRIDE_KEY).catch(() => undefined);
 }
 
 export function getApiOrigin(): string {
