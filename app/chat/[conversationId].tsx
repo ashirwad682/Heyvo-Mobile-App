@@ -11,6 +11,7 @@ import { useAuthStore } from '../../src/store/useAuthStore';
 export default function ChatDetailScreen() {
   const { conversationId } = useLocalSearchParams<{ conversationId: string }>();
   const router = useRouter();
+  const isHydrated = useAuthStore((s) => s.isHydrated);
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
 
   useEffect(() => {
@@ -24,6 +25,10 @@ export default function ChatDetailScreen() {
     });
     return () => sub.remove();
   }, [router]);
+
+  if (!isHydrated) {
+    return null;
+  }
 
   if (!isAuthenticated) {
     return <Redirect href="/(auth)/welcome" />;

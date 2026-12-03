@@ -8,16 +8,17 @@ import type { CallType, UserPublicProfile } from '@aevra/shared';
 import { api } from '../services/api';
 import { getSocket, reconnectSocket } from '../services/socket';
 import {
-  applyMobileAudioMode,
+  checkCallSessionState,
   displayNativeIncomingCall,
   endNativeCallUi,
   getAvailableAudioRoutes,
   reportNativeCallConnected,
   reportNativeOutgoingCall,
-  resetMobileAudioMode,
   setNativeCallAudioRoute,
   setNativeCallAudioRouteSpeaker,
-  verifyIncomingCallIsActive,
+  startNativeCallAudioSession,
+  stopNativeCallAudioSession,
+  subscribeNativeAudioRoutes,
 } from '../services/nativeCallBridge';
 import {
   extractSdpFingerprint,
@@ -25,7 +26,8 @@ import {
   prefetchIceServers,
   type CallQualityMetrics,
 } from '../services/webrtcCallService';
-import type { AudioOutputRoute } from '../services/callMediaUtils';
+import { pickBestNonSpeakerRoute, type AudioOutputRoute } from '../services/callMediaUtils';
+import { registerMobileSessionCleanup } from '../services/sessionCleanup';
 import { useAuthStore } from './useAuthStore';
 import { useThermalStore } from './useThermalStore';
 import { getPrimaryDisplayName } from '../utils/profile';
@@ -71,12 +73,22 @@ export interface IncomingCallPrompt {
   peer: UserPublicProfile;
 }
 
+export interface VideoUpgradePrompt {
+  callId: string;
+  direction: 'incoming' | 'outgoing';
+  requestedByName: string;
+}
+
 interface CallStoreState {
   activeCall: ActiveCallSession | null;
   incomingCall: IncomingCallPrompt | null;
+  pendingVideoUpgrade: VideoUpgradePrompt | null;
   callError: string | null;
   inSystemPip: boolean;
   setInSystemPip: (inPip: boolean) => void;
+  videoViewSwapped: boolean;
+  setVideoViewSwapped: (swapped: boolean) => void;
+  toggleVideoViewSwap: () => void;
   initiateCall: (params: {
     conversationId: string;
     peer: UserPublicProfile;
@@ -92,6 +104,10 @@ interface CallStoreState {
   startScreenShare: (onBeforePicker?: () => void) => Promise<void>;
   stopScreenShare: () => Promise<void>;
   toggleScreenShare: (onBeforePicker?: () => void) => Promise<void>;
+  requestVideoUpgrade: () => Promise<void>;
+  acceptVideoUpgrade: () => Promise<void>;
+  declineVideoUpgrade: () => Promise<void>;
+  cancelVideoUpgradeRequest: () => void;
   selectAudioRoute: (route: AudioOutputRoute | string) => Promise<void>;
   refreshAudioRoutes: () => Promise<void>;
   switchCamera: () => void;
@@ -111,8 +127,15 @@ interface CallStoreState {
   handlePeerReconnectingEvent: (payload: { callId: string; userId?: string; graceMs?: number }) => void;
   handlePeerReconnectedEvent: (payload: { callId: string; userId?: string }) => void;
   handlePeerScreenShareEvent: (payload: { callId: string; sharing: boolean }) => void;
+  handleVideoUpgradeRequested: (payload: { callId: string; fromUserId: string }) => void;
+  handleVideoUpgradeResponded: (payload: {
+    callId: string;
+    fromUserId: string;
+    accepted: boolean;
+  }) => Promise<void>;
   handleCallStateSyncEvent: (payload: {
     callId: string;
+    callType?: CallType;
     callStatus?: string;
     acceptedAt?: string | null;
   }) => void;
@@ -140,6 +163,7 @@ interface CallStoreState {
     candidate: Record<string, unknown>;
   }) => Promise<void>;
   handlePushIncomingCall: (callId: string) => Promise<void>;
+  recoverActiveCall: () => Promise<void>;
   clearError: () => void;
 }
 
@@ -212,7 +236,7 @@ function cleanupRtc(): void {
   pendingRemoteCandidates = [];
   rtcController?.destroy();
   rtcController = null;
-  void resetMobileAudioMode();
+  void stopNativeCallAudioSession();
 }
 
 function ensureLifecycleListeners(): void {
@@ -274,6 +298,35 @@ function ensureLifecycleListeners(): void {
   }
 
   try {
+    subscribeNativeAudioRoutes(({ activeType, activeName, routes }) => {
+      const current = useCallStore.getState().activeCall;
+      if (!current) return;
+      const selected =
+        routes.find((r) => r.selected) ??
+        current.activeAudioRoute ?? {
+          id: `${activeType}:${activeName.toLowerCase()}`,
+          name: activeName,
+          type: activeType,
+          selected: true,
+        };
+      useCallStore.setState((s) =>
+        s.activeCall?.callId === current.callId
+          ? {
+              activeCall: {
+                ...s.activeCall,
+                speakerOn: selected.type === 'speaker',
+                audioRoutes: routes.length > 0 ? routes : s.activeCall.audioRoutes,
+                activeAudioRoute: selected,
+              },
+            }
+          : s,
+      );
+    });
+  } catch {
+    // Safe fallback in node unit tests
+  }
+
+  try {
     if (typeof AppState?.addEventListener === 'function') {
       AppState.addEventListener('change', (nextState: AppStateStatus) => {
         const returnedForeground =
@@ -288,10 +341,10 @@ function ensureLifecycleListeners(): void {
         reconnectSocket();
         void useCallStore.getState().refreshAudioRoutes();
 
-        void verifyIncomingCallIsActive(active.callId).then((res) => {
+        void checkCallSessionState(active.callId).then((res) => {
           const current = useCallStore.getState().activeCall;
           if (!current || current.callId !== active.callId) return;
-          if (!res) {
+          if (res.status === 'inactive') {
             useCallStore.getState().handleCallEndedOrRejected({
               callId: active.callId,
               reason: 'ended',
@@ -299,7 +352,7 @@ function ensureLifecycleListeners(): void {
             });
             return;
           }
-          if (current.status === 'reconnecting' || current.recoveringConnection) {
+          if (res.status === 'error' || current.status === 'reconnecting' || current.recoveringConnection) {
             void useCallStore.getState().restartIce();
           }
         });
@@ -313,9 +366,13 @@ function ensureLifecycleListeners(): void {
 export const useCallStore = create<CallStoreState>((set, get) => ({
   activeCall: null,
   incomingCall: null,
+  pendingVideoUpgrade: null,
   callError: null,
   inSystemPip: false,
   setInSystemPip: (inPip) => set({ inSystemPip: Boolean(inPip) }),
+  videoViewSwapped: false,
+  setVideoViewSwapped: (swapped) => set({ videoViewSwapped: Boolean(swapped) }),
+  toggleVideoViewSwap: () => set((s) => ({ videoViewSwapped: !s.videoViewSwapped })),
 
   clearError: () => set({ callError: null }),
 
@@ -331,16 +388,20 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     initiatingCallLock = true;
 
     cleanupRtc();
+    set({ pendingVideoUpgrade: null, videoViewSwapped: false });
     const controller = new HeyvoWebRtcController();
     rtcController = controller;
     const defaultSpeaker = callType === 'video';
-    await applyMobileAudioMode(defaultSpeaker);
 
     try {
       void prefetchIceServers();
       setCallKeepAwake(true);
       const { requestCallMediaPermissions } = await import('../services/webrtcCallService');
       await requestCallMediaPermissions(callType);
+      const initialRoutes = await startNativeCallAudioSession({
+        preferSpeaker: defaultSpeaker,
+        isVideo: callType === 'video',
+      });
 
       const res = await api.post<{
         call: { id: string; callStatus: CallStatus; startedAt: string };
@@ -358,7 +419,6 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
       }, 65_000);
 
       // Publish activeCall immediately so early signaling/acceptance never races media startup
-      const initialRoutes = await getAvailableAudioRoutes(defaultSpeaker);
       const initialRoute = initialRoutes.find((r) => r.selected) ?? initialRoutes[0] ?? null;
       set({
         callError: null,
@@ -468,7 +528,22 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
           getSocket()?.emit('call:connected', { callId });
         },
         onConnectionStateChange: (state) => {
-          if (state === 'disconnected' || state === 'failed') {
+          if (state === 'connected') {
+            set((s) =>
+              s.activeCall?.callId === callId && s.activeCall.status !== 'connected'
+                ? {
+                    activeCall: {
+                      ...s.activeCall,
+                      status: 'connected',
+                      recoveringConnection: false,
+                      connectedAt: s.activeCall.connectedAt ?? new Date().toISOString(),
+                    },
+                  }
+                : s.activeCall?.callId === callId && s.activeCall.recoveringConnection
+                  ? { activeCall: { ...s.activeCall, recoveringConnection: false } }
+                  : s,
+            );
+          } else if (state === 'disconnected' || state === 'failed') {
             set((s) =>
               s.activeCall?.callId === callId
                 ? {
@@ -527,6 +602,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
       stopStatsPolling();
       const statsDelayMs = useThermalStore.getState().shouldThrottleMedia() ? 5000 : 2500;
       statsInterval = setInterval(async () => {
+        if (AppState?.currentState && AppState.currentState !== 'active') return;
         const metrics = await controller.getStatsSummary();
         if (!metrics) return;
         set((s) =>
@@ -542,7 +618,10 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
         calleeName: getPrimaryDisplayName(peer),
         hasVideo: callType === 'video',
       });
-      setNativeCallAudioRouteSpeaker(callId, defaultSpeaker);
+      const selectedAtStart = get().activeCall?.activeAudioRoute?.type;
+      if (selectedAtStart !== 'bluetooth' && selectedAtStart !== 'headset') {
+        setNativeCallAudioRouteSpeaker(callId, defaultSpeaker);
+      }
       return callId;
     } catch (err) {
       cleanupRtc();
@@ -562,50 +641,61 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     if (acceptingCallIdLock === callId || get().activeCall?.callId === callId) return;
     acceptingCallIdLock = callId;
 
-    const verified = await verifyIncomingCallIsActive(callId);
-    if (!verified && !prompt) {
-      endNativeCallUi(callId);
-      return;
-    }
-    const rawMeta = verified?.call ?? {
-      id: callId,
-      conversationId: prompt!.conversationId,
-      callerId: prompt!.callerId,
-      callType: prompt!.callType,
-      startedAt: prompt!.startedAt,
-      peer: prompt!.peer,
-    };
-    const meta = {
-      ...rawMeta,
-      peer: rawMeta.peer ?? {
-        id: rawMeta.callerId ?? prompt?.callerId ?? callId,
-        username: 'HEYVO User',
-        phoneVerified: false,
-      },
-    };
-
-    cleanupRtc();
-    const controller = new HeyvoWebRtcController();
-    rtcController = controller;
-    const defaultSpeaker = meta.callType === 'video';
-    await applyMobileAudioMode(defaultSpeaker);
-
     try {
+      const check = await checkCallSessionState(callId);
+      if (check.status === 'inactive') {
+        endNativeCallUi(callId);
+        set({ incomingCall: null });
+        return;
+      }
+      if (check.status === 'error' && !prompt) {
+        endNativeCallUi(callId);
+        return;
+      }
+      const verified = check.status === 'active' ? check.data : null;
+      const rawMeta = verified?.call ?? {
+        id: callId,
+        conversationId: prompt!.conversationId,
+        callerId: prompt!.callerId,
+        callType: prompt!.callType,
+        startedAt: prompt!.startedAt,
+        peer: prompt!.peer,
+      };
+      const meta = {
+        ...rawMeta,
+        peer: rawMeta.peer ?? {
+          id: rawMeta.callerId ?? prompt?.callerId ?? callId,
+          username: 'HEYVO User',
+          phoneVerified: false,
+        },
+      };
+
+      const prevActive = get().activeCall;
+      if (prevActive && prevActive.callId !== callId) {
+        endNativeCallUi(prevActive.callId);
+        getSocket()?.emit('call:end', { callId: prevActive.callId, reason: 'replaced' });
+        void api.post('/calls/end', { callId: prevActive.callId, reason: 'replaced' }).catch(() => undefined);
+      }
+
+      cleanupRtc();
+      const controller = new HeyvoWebRtcController();
+      rtcController = controller;
+      const defaultSpeaker = meta.callType === 'video';
+
       stopRingAlert();
       void prefetchIceServers();
       setCallKeepAwake(true);
       const { requestCallMediaPermissions } = await import('../services/webrtcCallService');
       await requestCallMediaPermissions(meta.callType);
-
-      const sock = getSocket();
-      if (sock?.connected) {
-        sock.emit('call:accept', { callId });
-      }
-      await api.post('/calls/accept', { callId });
+      const initialRoutes = await startNativeCallAudioSession({
+        preferSpeaker: defaultSpeaker,
+        isVideo: meta.callType === 'video',
+      });
 
       const selfUserId = useAuthStore.getState().user?.id ?? null;
-      const initialRoutes = await getAvailableAudioRoutes(defaultSpeaker);
       const initialRoute = initialRoutes.find((r) => r.selected) ?? initialRoutes[0] ?? null;
+
+      // Set activeCall BEFORE sending call:accept so early caller ICE candidates/offers queue cleanly
       set({
         incomingCall: null,
         callError: null,
@@ -639,6 +729,12 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
           quality: DEFAULT_QUALITY,
         },
       });
+
+      const sock = getSocket();
+      if (sock?.connected) {
+        sock.emit('call:accept', { callId });
+      }
+      await api.post('/calls/accept', { callId });
 
       const localStream = await controller.startLocalMedia(meta.callType);
       set((s) =>
@@ -715,7 +811,22 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
           getSocket()?.emit('call:connected', { callId });
         },
         onConnectionStateChange: (state) => {
-          if (state === 'disconnected' || state === 'failed') {
+          if (state === 'connected') {
+            set((s) =>
+              s.activeCall?.callId === callId && s.activeCall.status !== 'connected'
+                ? {
+                    activeCall: {
+                      ...s.activeCall,
+                      status: 'connected',
+                      recoveringConnection: false,
+                      connectedAt: s.activeCall.connectedAt ?? new Date().toISOString(),
+                    },
+                  }
+                : s.activeCall?.callId === callId && s.activeCall.recoveringConnection
+                  ? { activeCall: { ...s.activeCall, recoveringConnection: false } }
+                  : s,
+            );
+          } else if (state === 'disconnected' || state === 'failed') {
             set((s) =>
               s.activeCall?.callId === callId
                 ? {
@@ -746,12 +857,23 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
               })
               .catch(() => undefined);
           }
+          set((st) =>
+            st.activeCall?.callId === callId
+              ? {
+                  activeCall: {
+                    ...st.activeCall,
+                    localFingerprint: fingerprint ?? st.activeCall.localFingerprint,
+                  },
+                }
+              : st,
+          );
         },
       });
 
       stopStatsPolling();
       const statsDelayMs = useThermalStore.getState().shouldThrottleMedia() ? 5000 : 2500;
       statsInterval = setInterval(async () => {
+        if (AppState?.currentState && AppState.currentState !== 'active') return;
         const metrics = await controller.getStatsSummary();
         if (!metrics) return;
         set((s) =>
@@ -779,7 +901,9 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
           : s,
       );
 
-      setNativeCallAudioRouteSpeaker(callId, defaultSpeaker);
+      if (selectedRoute?.type !== 'bluetooth' && selectedRoute?.type !== 'headset') {
+        setNativeCallAudioRouteSpeaker(callId, defaultSpeaker);
+      }
 
       // Flush any queued ICE candidates for this call
       const queuedCalleeCandidates = pendingRemoteCandidates.filter((c) => c.callId === callId);
@@ -822,7 +946,13 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     if (endingCallLock) return;
     const active = get().activeCall;
     cleanupRtc();
-    set({ activeCall: null, incomingCall: null, inSystemPip: false });
+    set({
+      activeCall: null,
+      incomingCall: null,
+      pendingVideoUpgrade: null,
+      inSystemPip: false,
+      videoViewSwapped: false,
+    });
     if (!active) return;
     endingCallLock = true;
     try {
@@ -855,16 +985,45 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     const active = get().activeCall;
     if (!active) return;
     const nextSpeaker = !active.speakerOn;
-    setNativeCallAudioRouteSpeaker(active.callId, nextSpeaker);
+    if (nextSpeaker) {
+      setNativeCallAudioRouteSpeaker(active.callId, true);
+      const updatedRoutes = active.audioRoutes.map((r) => ({
+        ...r,
+        selected: r.type === 'speaker',
+      }));
+      const selected = updatedRoutes.find((r) => r.selected) ?? active.activeAudioRoute;
+      set({
+        activeCall: {
+          ...active,
+          speakerOn: true,
+          audioRoutes: updatedRoutes,
+          activeAudioRoute: selected,
+        },
+      });
+      void get().refreshAudioRoutes();
+      return;
+    }
+
+    const preferredNonSpeaker = pickBestNonSpeakerRoute(active.audioRoutes);
+    if (preferredNonSpeaker && preferredNonSpeaker.type !== 'earpiece') {
+      void setNativeCallAudioRoute(active.callId, preferredNonSpeaker).then(() => {
+        void get().refreshAudioRoutes();
+      });
+    } else {
+      setNativeCallAudioRouteSpeaker(active.callId, false);
+      void get().refreshAudioRoutes();
+    }
+
+    const targetId = preferredNonSpeaker?.id ?? null;
     const updatedRoutes = active.audioRoutes.map((r) => ({
       ...r,
-      selected: nextSpeaker ? r.type === 'speaker' : r.type === 'earpiece',
+      selected: targetId ? r.id === targetId : r.type === 'earpiece',
     }));
-    const selected = updatedRoutes.find((r) => r.selected) ?? active.activeAudioRoute;
+    const selected = updatedRoutes.find((r) => r.selected) ?? preferredNonSpeaker ?? active.activeAudioRoute;
     set({
       activeCall: {
         ...active,
-        speakerOn: nextSpeaker,
+        speakerOn: false,
         audioRoutes: updatedRoutes,
         activeAudioRoute: selected,
       },
@@ -891,7 +1050,12 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     try {
       set({ callError: null });
       const screenStream = await rtcController.startScreenShare(onBeforePicker);
-      getSocket()?.emit('call:screen_share', { callId: active.callId, sharing: true });
+      const sock = getSocket();
+      if (sock?.connected) {
+        sock.emit('call:screen_share', { callId: active.callId, sharing: true });
+      } else {
+        void api.post('/calls/screen-share', { callId: active.callId, sharing: true }).catch(() => undefined);
+      }
       set((s) =>
         s.activeCall?.callId === active.callId
           ? {
@@ -913,7 +1077,12 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     const active = get().activeCall;
     if (!active || !rtcController || !active.screenSharing) return;
     await rtcController.stopScreenShare(false);
-    getSocket()?.emit('call:screen_share', { callId: active.callId, sharing: false });
+    const sock = getSocket();
+    if (sock?.connected) {
+      sock.emit('call:screen_share', { callId: active.callId, sharing: false });
+    } else {
+      void api.post('/calls/screen-share', { callId: active.callId, sharing: false }).catch(() => undefined);
+    }
     set((s) =>
       s.activeCall?.callId === active.callId
         ? {
@@ -935,6 +1104,111 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     } else {
       await get().startScreenShare(onBeforePicker);
     }
+  },
+
+  requestVideoUpgrade: async () => {
+    const active = get().activeCall;
+    if (!active || active.callType !== 'audio') return;
+    if (active.status !== 'connected' && active.status !== 'reconnecting') return;
+    if (get().pendingVideoUpgrade) return;
+
+    try {
+      set({ callError: null });
+      const { requestCallMediaPermissions } = await import('../services/webrtcCallService');
+      await requestCallMediaPermissions('video');
+      set({
+        pendingVideoUpgrade: {
+          callId: active.callId,
+          direction: 'outgoing',
+          requestedByName: getPrimaryDisplayName(active.peer),
+        },
+      });
+      const sock = getSocket();
+      if (sock?.connected) {
+        sock.emit('call:video_upgrade_request', { callId: active.callId });
+      } else {
+        await api.post('/calls/video-upgrade/request', { callId: active.callId }).catch(() => undefined);
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Camera permission is required to switch to a video call.';
+      set({ callError: msg, pendingVideoUpgrade: null });
+    }
+  },
+
+  acceptVideoUpgrade: async () => {
+    const active = get().activeCall;
+    const pending = get().pendingVideoUpgrade;
+    if (!active || !pending || pending.callId !== active.callId || pending.direction !== 'incoming') {
+      return;
+    }
+    if (!rtcController) {
+      await get().declineVideoUpgrade();
+      return;
+    }
+
+    try {
+      set({ callError: null });
+      const upgradedStream = await rtcController.upgradeAudioToVideo();
+      const sock = getSocket();
+      if (sock?.connected) {
+        sock.emit('call:video_upgrade_response', { callId: active.callId, accepted: true });
+      } else {
+        await api
+          .post('/calls/video-upgrade/respond', { callId: active.callId, accepted: true })
+          .catch(() => undefined);
+      }
+
+      set((s) =>
+        s.activeCall?.callId === active.callId
+          ? {
+              pendingVideoUpgrade: null,
+              activeCall: {
+                ...s.activeCall,
+                callType: 'video',
+                cameraEnabled: !Boolean(s.activeCall.screenSharing),
+                localStream: upgradedStream ?? s.activeCall.localStream,
+              },
+            }
+          : { pendingVideoUpgrade: null },
+      );
+      void get().refreshAudioRoutes();
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Camera permission is required to accept video call.';
+      set({ callError: msg, pendingVideoUpgrade: null });
+      const sock = getSocket();
+      if (sock?.connected) {
+        sock.emit('call:video_upgrade_response', { callId: active.callId, accepted: false });
+      } else {
+        void api
+          .post('/calls/video-upgrade/respond', { callId: active.callId, accepted: false })
+          .catch(() => undefined);
+      }
+    }
+  },
+
+  declineVideoUpgrade: async () => {
+    const active = get().activeCall;
+    const pending = get().pendingVideoUpgrade;
+    set({ pendingVideoUpgrade: null });
+    if (!active || !pending || pending.callId !== active.callId) return;
+    const sock = getSocket();
+    if (sock?.connected) {
+      sock.emit('call:video_upgrade_response', { callId: active.callId, accepted: false });
+    } else {
+      await api
+        .post('/calls/video-upgrade/respond', { callId: active.callId, accepted: false })
+        .catch(() => undefined);
+    }
+  },
+
+  cancelVideoUpgradeRequest: () => {
+    set({ pendingVideoUpgrade: null });
   },
 
   selectAudioRoute: async (route) => {
@@ -1080,6 +1354,56 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     );
   },
 
+  handleVideoUpgradeRequested: ({ callId }) => {
+    const active = get().activeCall;
+    if (!active || active.callId !== callId || active.callType !== 'audio') return;
+    set({
+      pendingVideoUpgrade: {
+        callId,
+        direction: 'incoming',
+        requestedByName: getPrimaryDisplayName(active.peer),
+      },
+    });
+  },
+
+  handleVideoUpgradeResponded: async ({ callId, accepted }) => {
+    const active = get().activeCall;
+    if (!active || active.callId !== callId) return;
+
+    if (!accepted) {
+      set({
+        pendingVideoUpgrade: null,
+        callError: `${getPrimaryDisplayName(active.peer)} declined the switch to video call.`,
+      });
+      return;
+    }
+
+    set({ pendingVideoUpgrade: null });
+    if (!rtcController) return;
+    try {
+      const upgradedStream = await rtcController.upgradeAudioToVideo();
+      set((s) =>
+        s.activeCall?.callId === callId
+          ? {
+              activeCall: {
+                ...s.activeCall,
+                callType: 'video',
+                cameraEnabled: !Boolean(s.activeCall.screenSharing),
+                localStream: upgradedStream ?? s.activeCall.localStream,
+              },
+            }
+          : s,
+      );
+      void get().refreshAudioRoutes();
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Unable to enable camera after video upgrade.';
+      set({ callError: msg });
+    }
+  },
+
   handleCallAcceptedEvent: async (payload) => {
     const active = get().activeCall;
     if (!active || active.callId !== payload.callId) return;
@@ -1156,20 +1480,32 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     }
   },
 
-  handleCallStateSyncEvent: ({ callId, callStatus, acceptedAt }) => {
+  handleCallStateSyncEvent: ({ callId, callType, callStatus, acceptedAt }) => {
     const active = get().activeCall;
-    if (!active || active.callId !== callId) return;
+    if (!active || active.callId !== callId) {
+      if (['initiating', 'ringing', 'accepted', 'connecting', 'connected', 'reconnecting'].includes(callStatus ?? '')) {
+        void get().recoverActiveCall();
+      }
+      return;
+    }
+    if (['ended', 'rejected', 'declined', 'cancelled', 'missed', 'busy', 'failed'].includes(callStatus ?? '')) {
+      get().handleCallEndedOrRejected({ callId, reason: callStatus, status: 'ended' });
+      return;
+    }
     const mappedStatus: CallStatus =
       callStatus === 'connected'
         ? 'connected'
-        : callStatus === 'connecting'
+        : callStatus === 'accepted' || callStatus === 'connecting'
           ? 'connecting'
-          : callStatus === 'ringing'
-            ? 'ringing'
-            : active.status;
+          : callStatus === 'reconnecting'
+            ? 'reconnecting'
+            : callStatus === 'ringing'
+              ? 'ringing'
+              : active.status;
     set({
       activeCall: {
         ...active,
+        callType: callType === 'video' ? 'video' : active.callType,
         status: mappedStatus,
         recoveringConnection: false,
         connectedAt:
@@ -1215,7 +1551,12 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     if (active?.callId === callId) {
       endNativeCallUi(callId);
       cleanupRtc();
-      set({ activeCall: null, inSystemPip: false });
+      set({
+        activeCall: null,
+        pendingVideoUpgrade: null,
+        inSystemPip: false,
+        videoViewSwapped: false,
+      });
     }
   },
 
@@ -1224,7 +1565,13 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     if (active?.callId === callId) {
       endNativeCallUi(callId);
       cleanupRtc();
-      set({ activeCall: null, inSystemPip: false, callError: 'Recipient is busy on another call.' });
+      set({
+        activeCall: null,
+        pendingVideoUpgrade: null,
+        inSystemPip: false,
+        videoViewSwapped: false,
+        callError: 'Recipient is busy on another call.',
+      });
     }
   },
 
@@ -1321,9 +1668,11 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
 
   handlePushIncomingCall: async (callId) => {
     ensureLifecycleListeners();
-    const check = await verifyIncomingCallIsActive(callId);
-    if (!check) {
-      endNativeCallUi(callId);
+    const check = await checkCallSessionState(callId);
+    if (check.status !== 'active') {
+      if (check.status === 'inactive') {
+        endNativeCallUi(callId);
+      }
       return;
     }
     const currentActive = get().activeCall;
@@ -1336,7 +1685,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
       void api.post('/calls/ringing', { callId }).catch(() => undefined);
     }
 
-    const call = check.call;
+    const call = check.data.call;
     const resolvedPeer: UserPublicProfile = call.peer ?? {
       id: call.callerId,
       username: 'HEYVO User',
@@ -1359,4 +1708,65 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
       callType: call.callType,
     });
   },
+
+  recoverActiveCall: async () => {
+    if (get().activeCall || get().incomingCall) return;
+    try {
+      const res = await api.get<{
+        call: {
+          id: string;
+          conversationId: string;
+          callerId: string;
+          recipientId: string;
+          callType: CallType;
+          callStatus: string;
+          startedAt: string;
+          acceptedAt: string | null;
+          screenSharingUserId?: string | null;
+          peer?: UserPublicProfile;
+        } | null;
+      }>('/calls/active');
+
+      const remoteCall = res.call;
+      if (!remoteCall) return;
+      const selfUserId = useAuthStore.getState().user?.id ?? null;
+      if (['initiating', 'ringing'].includes(remoteCall.callStatus) && remoteCall.callerId !== selfUserId) {
+        const resolvedPeer: UserPublicProfile = remoteCall.peer ?? {
+          id: remoteCall.callerId,
+          username: 'HEYVO User',
+          phoneVerified: false,
+        };
+        set({
+          incomingCall: {
+            callId: remoteCall.id,
+            conversationId: remoteCall.conversationId,
+            callerId: remoteCall.callerId,
+            callType: remoteCall.callType,
+            startedAt: remoteCall.startedAt,
+            peer: resolvedPeer,
+          },
+        });
+        displayNativeIncomingCall({
+          callId: remoteCall.id,
+          callerName: getPrimaryDisplayName(resolvedPeer),
+          callType: remoteCall.callType,
+        });
+      }
+    } catch {
+      // Non-fatal offline check
+    }
+  },
 }));
+
+registerMobileSessionCleanup(() => {
+  stopRingAlert();
+  cleanupRtc();
+  useCallStore.setState({
+    activeCall: null,
+    incomingCall: null,
+    pendingVideoUpgrade: null,
+    callError: null,
+    inSystemPip: false,
+    videoViewSwapped: false,
+  });
+});

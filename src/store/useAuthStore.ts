@@ -19,6 +19,7 @@ import { generateRecoveryKey } from '../crypto/protocol';
 import {
   api,
   ApiError,
+  bumpMobileAuthEpoch,
   clearPersistedAuthTokens,
   getAccessToken,
   hydrateAuthTokens,
@@ -26,6 +27,13 @@ import {
   refreshAuthSession,
   setApiUnauthorizedHandler,
 } from '../services/api';
+import { clearAllMediaUriCache } from '../crypto/mediaCrypto';
+import { runMobileSessionCleanups } from '../services/sessionCleanup';
+
+function runAllSessionCleanups(): void {
+  clearAllMediaUriCache();
+  runMobileSessionCleanups();
+}
 import { loadRuntimeServerUrlOverride } from '../services/config';
 import { clearAllOfflineCache } from '../services/localCache';
 import {
@@ -375,11 +383,13 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   logout: async () => {
+    bumpMobileAuthEpoch();
     await unregisterPushTokensOnLogout();
     await api.post('/auth/logout').catch(() => undefined);
     disconnectSocket();
     await clearPersistedAuthTokens();
     await clearAllOfflineCache();
+    runAllSessionCleanups();
     // Preserve local device identity so logging back into the same device reuses its cryptographic keys
     set({
       user: null,
@@ -390,9 +400,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   forceClearSession: async () => {
+    bumpMobileAuthEpoch();
     disconnectSocket();
     await clearPersistedAuthTokens();
     await clearAllOfflineCache();
+    runAllSessionCleanups();
     // Preserve local device identity so logging back into the same device reuses its cryptographic keys
     set({
       user: null,

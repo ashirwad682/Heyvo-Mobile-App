@@ -71,12 +71,12 @@ describe('Chat Talk Time Calculation & Formatting', () => {
     expect(onlyMissed.formattedBreakdown).toBe('');
   });
 
-  it('renders both total talk-time summary and per-call talk duration inside ChatThreadView', () => {
+  it('renders per-call talk duration inside ChatThreadView without top Talked together summary banner', () => {
     const src = fs.readFileSync(path.join(mobileRoot, 'src/components/ChatThreadView.tsx'), 'utf8');
-    expect(src).toContain('summarizeConversationTalkTime');
-    expect(src).toContain('Talked together · {talkSummary.formattedTotal}');
+    expect(src).not.toContain('Talked together');
+    expect(src).not.toContain('talkSummaryBar');
     expect(src).toContain('resolveCallDurationSeconds');
     expect(src).toContain('formatHumanTalkDuration(durationSec)');
-    expect(src).toContain('0s talked');
+    expect(src).not.toContain('0s talked');
   });
 });

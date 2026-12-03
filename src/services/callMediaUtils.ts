@@ -264,12 +264,27 @@ export function computeCallQualityFromStatsReport(
 }
 
 export function classifyAudioRouteType(rawType?: string, rawName?: string): AudioRouteType {
-  const combined = `${rawType ?? ''} ${rawName ?? ''}`.toLowerCase();
-  if (combined.includes('bluetooth') || combined.includes('bt')) return 'bluetooth';
+  const combined = `${rawType ?? ''} ${rawName ?? ''}`.trim().toLowerCase();
+  if (
+    combined.includes('bluetooth') ||
+    combined.includes('bluetoothhfp') ||
+    combined.includes('bluetootha2dp') ||
+    combined.includes('bluetoothle') ||
+    /\bbt\b/.test(combined) ||
+    combined.includes('airpods') ||
+    combined.includes('caraudio') ||
+    combined.includes('handsfree') ||
+    combined.includes('hearing')
+  ) {
+    return 'bluetooth';
+  }
   if (
     combined.includes('headset') ||
     combined.includes('headphone') ||
-    combined.includes('wired')
+    combined.includes('wired') ||
+    combined.includes('usbaudio') ||
+    combined.includes('usb') ||
+    combined.includes('lineout')
   ) {
     return 'headset';
   }
@@ -277,8 +292,31 @@ export function classifyAudioRouteType(rawType?: string, rawName?: string): Audi
   return 'earpiece';
 }
 
+export function toNativeAudioRouteType(routeType: AudioRouteType): 'Bluetooth' | 'Headset' | 'Speaker' | 'Phone' {
+  switch (routeType) {
+    case 'bluetooth':
+      return 'Bluetooth';
+    case 'headset':
+      return 'Headset';
+    case 'speaker':
+      return 'Speaker';
+    case 'earpiece':
+    default:
+      return 'Phone';
+  }
+}
+
+export function pickBestNonSpeakerRoute(routes: AudioOutputRoute[]): AudioOutputRoute | null {
+  return (
+    routes.find((r) => r.type === 'bluetooth') ??
+    routes.find((r) => r.type === 'headset') ??
+    routes.find((r) => r.type === 'earpiece') ??
+    null
+  );
+}
+
 export function normalizeAudioRoutes(
-  rawRoutes: Array<{ name?: string; type?: string; selected?: boolean }>,
+  rawRoutes: Array<{ id?: string; name?: string; type?: string; selected?: boolean }>,
   speakerFallback: boolean,
 ): AudioOutputRoute[] {
   const seen = new Set<string>();
@@ -287,11 +325,11 @@ export function normalizeAudioRoutes(
   for (const r of rawRoutes) {
     const type = classifyAudioRouteType(r.type, r.name);
     const name = r.name?.trim() || defaultLabelForRoute(type);
-    const key = `${type}:${name.toLowerCase()}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const dedupKey = `${type}:${name.toLowerCase()}`;
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
     normalized.push({
-      id: key,
+      id: r.id?.trim() || dedupKey,
       name,
       type,
       selected: Boolean(r.selected),
@@ -314,11 +352,22 @@ export function normalizeAudioRoutes(
       },
     );
   } else if (!normalized.some((r) => r.selected)) {
-    const preferred = normalized.find((r) =>
-      speakerFallback ? r.type === 'speaker' : r.type === 'earpiece',
-    );
+    const preferred =
+      normalized.find((r) => r.type === 'bluetooth') ??
+      normalized.find((r) => r.type === 'headset') ??
+      normalized.find((r) => (speakerFallback ? r.type === 'speaker' : r.type === 'earpiece')) ??
+      normalized[0];
     if (preferred) preferred.selected = true;
-    else normalized[0].selected = true;
+  } else {
+    // Ensure exclusive single active route selection
+    let foundSelected = false;
+    for (const route of normalized) {
+      if (route.selected && !foundSelected) {
+        foundSelected = true;
+      } else if (route.selected) {
+        route.selected = false;
+      }
+    }
   }
 
   return normalized;
@@ -336,4 +385,70 @@ function defaultLabelForRoute(type: AudioRouteType): string {
     default:
       return 'Phone Earpiece';
   }
+}
+
+export interface PipBounds {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  width: number;
+  height: number;
+}
+
+export function computeMobilePipBounds(params: {
+  screenWidth: number;
+  screenHeight: number;
+  insetTop: number;
+  insetBottom: number;
+  insetLeft: number;
+  insetRight: number;
+  isLandscape: boolean;
+}): PipBounds {
+  const { screenWidth, screenHeight, insetTop, insetBottom, insetLeft, insetRight, isLandscape } = params;
+  const width = isLandscape
+    ? Math.min(172, Math.max(126, Math.round(screenWidth * 0.22)))
+    : Math.min(130, Math.max(112, Math.round(screenWidth * 0.31)));
+  const height = isLandscape ? Math.round(width * 0.68) : Math.round(width * 1.54);
+
+  const sidePadLeft = Math.max(insetLeft, 12) + 4;
+  const sidePadRight = Math.max(insetRight, 12) + 4;
+  const topReserve = Math.max(insetTop, 12) + (isLandscape ? 72 : 96);
+  const bottomReserve = isLandscape
+    ? Math.max(insetBottom, 10) + 86
+    : Math.max(insetBottom, 12) + 104;
+
+  const minX = sidePadLeft;
+  const maxX = Math.max(minX, screenWidth - width - sidePadRight);
+  const minY = topReserve;
+  const maxY = Math.max(minY, screenHeight - height - bottomReserve);
+
+  return { minX, maxX, minY, maxY, width, height };
+}
+
+export function clampPipPosition(
+  pos: { x: number; y: number },
+  bounds: PipBounds,
+): { x: number; y: number } {
+  return {
+    x: Math.min(bounds.maxX, Math.max(bounds.minX, pos.x)),
+    y: Math.min(bounds.maxY, Math.max(bounds.minY, pos.y)),
+  };
+}
+
+export function snapPipPosition(
+  pos: { x: number; y: number },
+  bounds: PipBounds,
+): { x: number; y: number } {
+  const clamped = clampPipPosition(pos, bounds);
+  const midX = (bounds.minX + bounds.maxX) / 2;
+  const snappedX = clamped.x <= midX ? bounds.minX : bounds.maxX;
+  const edgeSnapThreshold = 36;
+  let snappedY = clamped.y;
+  if (clamped.y <= bounds.minY + edgeSnapThreshold) {
+    snappedY = bounds.minY;
+  } else if (clamped.y >= bounds.maxY - edgeSnapThreshold) {
+    snappedY = bounds.maxY;
+  }
+  return { x: snappedX, y: snappedY };
 }

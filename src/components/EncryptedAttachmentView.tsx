@@ -25,10 +25,13 @@ import {
   setCachedMediaUri,
 } from '../crypto/mediaCrypto';
 import { api } from '../services/api';
+import { useNetworkStore } from '../store/useNetworkStore';
 import { useThemeStore } from '../store/useThemeStore';
 import { formatFileSize } from '../utils/time';
 import { RADII, SPACING } from '../theme/tokens';
 import { SkeletonBone, useSkeletonPulse } from './SkeletonPrimitives';
+
+const inFlightMediaDownloads = new Map<string, Promise<string | null>>();
 
 function sanitizeFileName(raw: string, fallbackExt = '.bin'): string {
   const clean = raw.replace(/[^a-zA-Z0-9._-]/g, '_');
@@ -163,51 +166,105 @@ export const EncryptedAttachmentView = memo<{
   const isAudio = attachment.mimeType.startsWith('audio/');
   const isVideo = attachment.mimeType.startsWith('video/');
 
+  const getExistingDiskCachedUri = (): string | null => {
+    const memCached = getCachedMediaUri(attachment.mediaId);
+    if (memCached) return memCached;
+    try {
+      const diskFile = new File(
+        Paths.cache,
+        `${attachment.mediaId}_${sanitizeFileName(attachment.fileName)}`,
+      );
+      if (diskFile.exists) {
+        setCachedMediaUri(attachment.mediaId, diskFile.uri);
+        return diskFile.uri;
+      }
+    } catch {
+      // Fallback safely in web/test environments without disk filesystem
+    }
+    return null;
+  };
+
   const loadMedia = async (): Promise<string | null> => {
-    const cached = getCachedMediaUri(attachment.mediaId);
+    const mediaId = attachment.mediaId;
+    const cached = getExistingDiskCachedUri();
     if (cached) {
       if (mountedRef.current) setLocalUri(cached);
       return cached;
     }
-    if (loading) return null;
+
+    const existingPromise = inFlightMediaDownloads.get(mediaId);
+    if (existingPromise) {
+      if (mountedRef.current) {
+        setLoading(true);
+        setError(null);
+      }
+      try {
+        const resolved = await existingPromise;
+        if (mountedRef.current) {
+          if (resolved) setLocalUri(resolved);
+          else setError('Unable to decrypt media.');
+        }
+        return resolved;
+      } finally {
+        if (mountedRef.current) setLoading(false);
+      }
+    }
+
     if (mountedRef.current) {
       setLoading(true);
       setError(null);
     }
-    try {
-      const cipherBytes = await api.downloadEncryptedBinary(attachment.mediaId);
-      const plainBytes = decryptMediaBytes({
-        ciphertextBytes: cipherBytes,
-        expectedSha256: attachment.sha256,
-        keyBase64: attachment.keyBase64,
-        ivBase64: attachment.ivBase64,
-      });
 
-      const cacheFile = new File(
-        Paths.cache,
-        `${attachment.mediaId}_${sanitizeFileName(attachment.fileName)}`,
-      );
-      await cacheFile.write(plainBytes);
-      setCachedMediaUri(attachment.mediaId, cacheFile.uri);
-      if (mountedRef.current) {
-        setLocalUri(cacheFile.uri);
+    const downloadTask = (async (): Promise<string | null> => {
+      try {
+        const cipherBytes = await api.downloadEncryptedBinary(mediaId);
+        const plainBytes = decryptMediaBytes({
+          ciphertextBytes: cipherBytes,
+          expectedSha256: attachment.sha256,
+          keyBase64: attachment.keyBase64,
+          ivBase64: attachment.ivBase64,
+        });
+
+        const cacheFile = new File(
+          Paths.cache,
+          `${mediaId}_${sanitizeFileName(attachment.fileName)}`,
+        );
+        await cacheFile.write(plainBytes);
+        setCachedMediaUri(mediaId, cacheFile.uri);
+        if (mountedRef.current) {
+          setLocalUri(cacheFile.uri);
+        }
+        return cacheFile.uri;
+      } catch (err) {
+        if (mountedRef.current) {
+          setError(err instanceof Error ? err.message : 'Unable to decrypt media.');
+        }
+        return null;
+      } finally {
+        inFlightMediaDownloads.delete(mediaId);
+        if (mountedRef.current) {
+          setLoading(false);
+        }
       }
-      return cacheFile.uri;
-    } catch (err) {
-      if (mountedRef.current) {
-        setError(err instanceof Error ? err.message : 'Unable to decrypt media.');
-      }
-      return null;
-    } finally {
-      if (mountedRef.current) {
-        setLoading(false);
-      }
-    }
+    })();
+
+    inFlightMediaDownloads.set(mediaId, downloadTask);
+    return downloadTask;
   };
 
   useEffect(() => {
-    if ((isImage || isAudio) && !localUri && !loading && !error) {
-      void loadMedia();
+    const cached = getExistingDiskCachedUri();
+    setLocalUri(cached);
+    setError(null);
+    setLoading(false);
+    if ((isImage || isAudio) && !cached) {
+      const net = useNetworkStore.getState();
+      const onCellular = net.connectionType === 'cellular';
+      const isLarge = (attachment.sizeBytes ?? 0) > 1_500_000;
+      // Avoid automatic background mobile data downloads for large media on cellular
+      if (!(onCellular && isLarge)) {
+        void loadMedia();
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [attachment.mediaId]);

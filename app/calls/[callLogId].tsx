@@ -5,7 +5,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, BackHandler, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
 import {
   ArrowLeft,
   MessageSquare,
@@ -28,6 +28,7 @@ import {
 } from '../../src/components/GlassPrimitives';
 import { CallDetailSkeleton, SkeletonErrorState } from '../../src/components/SkeletonPrimitives';
 import { api } from '../../src/services/api';
+import { useAuthStore } from '../../src/store/useAuthStore';
 import { useCallLogStore } from '../../src/store/useCallLogStore';
 import { useCallStore } from '../../src/store/useCallStore';
 import { useThemeStore } from '../../src/store/useThemeStore';
@@ -38,6 +39,8 @@ import { formatFullDateTime } from '../../src/utils/time';
 export default function CallLogDetailScreen() {
   const { callLogId } = useLocalSearchParams<{ callLogId: string }>();
   const router = useRouter();
+  const isHydrated = useAuthStore((s) => s.isHydrated);
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const palette = useThemeStore((s) => s.palette);
   const logs = useCallLogStore((s) => s.logs);
   const deleteSingleLog = useCallLogStore((s) => s.deleteSingleLog);
@@ -78,8 +81,13 @@ export default function CallLogDetailScreen() {
   }, [callLogId]);
 
   useEffect(() => {
-    void loadEntry();
-  }, [loadEntry]);
+    if (isAuthenticated) {
+      void loadEntry();
+    }
+  }, [isAuthenticated, loadEntry]);
+
+  if (!isHydrated) return null;
+  if (!isAuthenticated) return <Redirect href="/(auth)/welcome" />;
 
   const handleDelete = () => {
     if (!entry || deleting) return;

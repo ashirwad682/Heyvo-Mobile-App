@@ -58,7 +58,8 @@ class AppDelegate: ExpoAppDelegate, ExpoReactNativeFactoryProvider, PKPushRegist
       return
     }
     let data = payload.dictionaryPayload
-    let callUUID = (data["callId"] as? String) ?? UUID().uuidString
+    let rawCallId = data["callId"] as? String
+    let callUUID = rawCallId.flatMap { UUID(uuidString: $0)?.uuidString.lowercased() } ?? UUID().uuidString.lowercased()
     let callerName = (data["callerUsername"] as? String) ?? "HEYVO Caller"
     let callType = (data["callType"] as? String) ?? "audio"
     let hasVideo = callType == "video"
@@ -77,6 +78,14 @@ class AppDelegate: ExpoAppDelegate, ExpoReactNativeFactoryProvider, PKPushRegist
       payload: data,
       withCompletionHandler: completion
     )
+  }
+
+  public func pushRegistry(
+    _ registry: PKPushRegistry,
+    didInvalidatePushTokenFor type: PKPushType
+  ) {
+    guard type == .voIP else { return }
+    UserDefaults.standard.removeObject(forKey: "heyvo_apns_voip_token")
   }
 }
 

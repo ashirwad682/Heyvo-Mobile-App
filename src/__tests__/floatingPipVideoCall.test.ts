@@ -163,4 +163,74 @@ describe('Floating PiP Video Call Geometry, Live Video Detection & Android Syste
     expect(pipModule).toContain('PictureInPictureParams.Builder()');
     expect(pipModule).toContain('HeyvoPictureInPictureChanged');
   });
+
+  it('synchronizes participant video swap state between full-screen and floating PiP without dropping calls', async () => {
+    useCallStore.setState({
+      videoViewSwapped: false,
+      activeCall: {
+        callId: 'call-swap-sync-1',
+        conversationId: 'conv-1',
+        peer: { id: 'p1', username: 'shree', phoneVerified: true },
+        callType: 'video',
+        direction: 'outgoing',
+        status: 'connected',
+        startedAt: new Date().toISOString(),
+        connectedAt: new Date().toISOString(),
+        muted: false,
+        peerMuted: false,
+        cameraEnabled: true,
+        speakerOn: true,
+        screenSharing: false,
+        peerScreenSharing: false,
+        screenStream: null,
+        remoteVideoRevision: 0,
+        lowBandwidthMode: false,
+        peerReconnecting: false,
+        peerReconnectGraceMs: 15000,
+        recoveringConnection: false,
+        localFingerprint: null,
+        remoteFingerprint: null,
+        audioRoutes: [],
+        activeAudioRoute: null,
+        localStream: null,
+        remoteStream: null,
+        quality: {
+          bitrateKbps: 1200,
+          packetLossPct: 0,
+          jitterMs: 6,
+          rttMs: 25,
+          quality: 'excellent',
+        },
+      },
+    });
+
+    expect(useCallStore.getState().videoViewSwapped).toBe(false);
+    useCallStore.getState().toggleVideoViewSwap();
+    expect(useCallStore.getState().videoViewSwapped).toBe(true);
+    expect(useCallStore.getState().activeCall?.status).toBe('connected');
+
+    // Repeated toggle restores default without modifying call status
+    useCallStore.getState().toggleVideoViewSwap();
+    expect(useCallStore.getState().videoViewSwapped).toBe(false);
+
+    // Preserves swap when toggled again, and resets cleanly when call ends
+    useCallStore.getState().setVideoViewSwapped(true);
+    expect(useCallStore.getState().videoViewSwapped).toBe(true);
+    useCallStore.getState().handleCallEndedOrRejected({ callId: 'call-swap-sync-1' });
+    expect(useCallStore.getState().videoViewSwapped).toBe(false);
+
+    const bannerSrc = fs.readFileSync(
+      path.join(MOBILE_ROOT, 'src/components/ActiveCallBanner.tsx'),
+      'utf8',
+    );
+    const fullCallSrc = fs.readFileSync(
+      path.join(MOBILE_ROOT, 'app/call/[type]/[callId].tsx'),
+      'utf8',
+    );
+    expect(bannerSrc).toContain('toggleVideoViewSwap');
+    expect(bannerSrc).toContain('mobile-pip-swap-tile-btn');
+    expect(bannerSrc).toContain('mobile-pip-main-surface');
+    expect(bannerSrc).toContain('sysMainIsLocal');
+    expect(fullCallSrc).toContain('useCallStore((s) => s.videoViewSwapped)');
+  });
 });

@@ -14,7 +14,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Contacts from 'expo-contacts';
-import { useRouter } from 'expo-router';
+import { Redirect, useRouter } from 'expo-router';
 import { MessageSquare, Phone, ShieldCheck, UserPlus, Video } from 'lucide-react-native';
 import type { UserPublicProfile } from '@aevra/shared';
 import {
@@ -23,19 +23,23 @@ import {
   GlassCard,
   GlassInput,
   PrimaryButton,
+  ScreenHeader,
   SecondaryButton,
-} from '../../src/components/GlassPrimitives';
-import { ContactLookupSkeleton } from '../../src/components/SkeletonPrimitives';
-import { api, ApiError } from '../../src/services/api';
-import { useCallStore } from '../../src/store/useCallStore';
-import { useChatStore } from '../../src/store/useChatStore';
-import { useThemeStore } from '../../src/store/useThemeStore';
-import { useResponsiveLayout } from '../../src/theme/responsive';
-import { COUNTRY_CODES, resolvePhoneInput, sanitizeNationalDigits } from '../../src/utils/phone';
-import { RADII, SPACING } from '../../src/theme/tokens';
+} from '../src/components/GlassPrimitives';
+import { ContactLookupSkeleton } from '../src/components/SkeletonPrimitives';
+import { api, ApiError } from '../src/services/api';
+import { useAuthStore } from '../src/store/useAuthStore';
+import { useCallStore } from '../src/store/useCallStore';
+import { useChatStore } from '../src/store/useChatStore';
+import { useThemeStore } from '../src/store/useThemeStore';
+import { useResponsiveLayout } from '../src/theme/responsive';
+import { COUNTRY_CODES, resolvePhoneInput, sanitizeNationalDigits } from '../src/utils/phone';
+import { RADII, SPACING } from '../src/theme/tokens';
 
 export default function ContactsScreen() {
   const router = useRouter();
+  const isHydrated = useAuthStore((s) => s.isHydrated);
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const palette = useThemeStore((s) => s.palette);
   const layout = useResponsiveLayout();
   const openOrCreateConversation = useChatStore((s) => s.openOrCreateConversation);
@@ -51,6 +55,9 @@ export default function ContactsScreen() {
   const [localContacts, setLocalContacts] = useState<Array<{ id: string; name: string; phone: string }>>([]);
   const [actionBusy, setActionBusy] = useState<'message' | 'audio' | 'video' | null>(null);
   const [browsingContacts, setBrowsingContacts] = useState(false);
+
+  if (!isHydrated) return null;
+  if (!isAuthenticated) return <Redirect href="/(auth)/welcome" />;
 
   const handleLookup = async (overrideUsername?: string, overridePhone?: string) => {
     if (searching) return;
@@ -180,7 +187,12 @@ export default function ContactsScreen() {
 
   return (
     <GlassBackground>
-      <SafeAreaView style={{ flex: 1 }} edges={['top']}>
+      <SafeAreaView style={{ flex: 1 }} edges={['top', 'bottom']}>
+        <ScreenHeader
+          title="Find People"
+          subtitle="Start an encrypted chat"
+          onBack={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)/chats'))}
+        />
         <ScrollView
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={[
@@ -189,7 +201,6 @@ export default function ContactsScreen() {
           ]}
         >
           <View style={[styles.container, { maxWidth: 640 }]}>
-            <Text style={[styles.title, { color: palette.textPrimary }]}>Find People on HEYVO</Text>
             <Text style={[styles.subtitle, { color: palette.textSecondary }]}>
               Look up exact usernames or mobile numbers cleanly without bulk directory scraping.
             </Text>
@@ -226,7 +237,7 @@ export default function ContactsScreen() {
 
               {mode === 'username' ? (
                 <GlassInput
-                  label="Exact Username"
+                  label="Username"
                   value={usernameInput}
                   onChangeText={setUsernameInput}
                   placeholder="@friend_username"
@@ -410,7 +421,6 @@ export default function ContactsScreen() {
 const styles = StyleSheet.create({
   scroll: { flexGrow: 1, paddingVertical: SPACING.md },
   container: { width: '100%', gap: SPACING.md, paddingBottom: 32 },
-  title: { fontSize: 24, fontWeight: '800' },
   subtitle: { fontSize: 13.5, lineHeight: 19 },
   card: { padding: SPACING.lg, gap: SPACING.md },
   segmentWrap: { flexDirection: 'row', borderRadius: RADII.lg, padding: 4, gap: 4 },

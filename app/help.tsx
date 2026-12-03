@@ -13,7 +13,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { Redirect, useRouter } from 'expo-router';
 import {
   Activity,
   ArrowLeft,
@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react-native';
 import { GlassCard, ScreenHeader, SettingsAmbientBackground } from '../src/components/GlassPrimitives';
+import { useAuthStore } from '../src/store/useAuthStore';
 import { useThemeStore } from '../src/store/useThemeStore';
 import { RADII, SPACING } from '../src/theme/tokens';
 
@@ -64,7 +65,7 @@ const HELP_TOPICS: HelpTopic[] = [
       'Users you have blocked or who have blocked you remain hidden.',
     ],
     actionLabel: 'Open Contacts',
-    actionHref: '/(tabs)/contacts',
+    actionHref: '/contacts',
   },
   {
     id: 'calling-recovery',
@@ -118,6 +119,8 @@ const HELP_TOPICS: HelpTopic[] = [
 
 export default function HelpCenterScreen() {
   const router = useRouter();
+  const isHydrated = useAuthStore((s) => s.isHydrated);
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const palette = useThemeStore((s) => s.palette);
   const [query, setQuery] = useState('');
 
@@ -144,6 +147,9 @@ export default function HelpCenterScreen() {
         t.steps.some((s) => s.toLowerCase().includes(q)),
     );
   }, [query]);
+
+  if (!isHydrated) return null;
+  if (!isAuthenticated) return <Redirect href="/(auth)/welcome" />;
 
   return (
     <SettingsAmbientBackground>

@@ -146,7 +146,7 @@ describe('Skeleton Loading Error Recovery & Cross-Screen Coverage', () => {
       ['app/index.tsx', ['AppBootSkeleton']],
       ['app/(tabs)/chats.tsx', ['ConversationListSkeleton', 'SettingsListSkeleton', 'SkeletonErrorState']],
       ['app/(tabs)/calls.tsx', ['CallLogListSkeleton', 'SkeletonErrorState']],
-      ['app/(tabs)/contacts.tsx', ['ContactLookupSkeleton']],
+      ['app/contacts.tsx', ['ContactLookupSkeleton']],
       ['app/calls/[callLogId].tsx', ['CallDetailSkeleton', 'SkeletonErrorState']],
       ['app/settings/[section].tsx', ['SettingsListSkeleton', 'MetricGridSkeleton', 'SkeletonErrorState']],
       ['src/components/ChatThreadView.tsx', ['ChatThreadSkeleton', 'ChatMessagesSkeleton', 'SkeletonErrorState']],

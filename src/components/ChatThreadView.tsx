@@ -38,7 +38,6 @@ import {
   Ban,
   Camera,
   Check,
-  Clock,
   Copy,
   FileUp,
   Image as ImageIcon,
@@ -90,7 +89,6 @@ import {
   formatTimeShort,
   getRemainingEditMs,
   resolveCallDurationSeconds,
-  summarizeConversationTalkTime,
 } from '../utils/time';
 import { RADII, SPACING } from '../theme/tokens';
 import { useNetworkStore } from '../store/useNetworkStore';
@@ -180,12 +178,22 @@ export const ChatThreadView: React.FC<{
   const [safetyModalOpen, setSafetyModalOpen] = useState(false);
   const [disappearingOpen, setDisappearingOpen] = useState(false);
   const [contextItem, setContextItem] = useState<ChatMessageItem | null>(null);
+  const [deleteConfirmItem, setDeleteConfirmItem] = useState<ChatMessageItem | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [copyToast, setCopyToast] = useState<{ text: string; isError?: boolean } | null>(null);
+  const copyToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [infoMessageId, setInfoMessageId] = useState<string | null>(null);
   const [attachSheetOpen, setAttachSheetOpen] = useState(false);
   const [nowTick, setNowTick] = useState(Date.now());
 
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (deleteConfirmItem && !deleteBusy) {
+        setDeleteConfirmItem(null);
+        setDeleteError(null);
+        return true;
+      }
       if (infoMessageId) {
         setInfoMessageId(null);
         return true;
@@ -223,6 +231,8 @@ export const ChatThreadView: React.FC<{
     });
     return () => sub.remove();
   }, [
+    deleteConfirmItem,
+    deleteBusy,
     infoMessageId,
     contextItem,
     attachSheetOpen,
@@ -292,23 +302,19 @@ export const ChatThreadView: React.FC<{
     };
     void loadConversationCalls();
 
-    const appSub = AppState.addEventListener('change', (state) => {
-      if (state === 'active' && !cancelled) {
-        void openConversationMessages(conversationId);
-        void loadConversationCalls();
-      }
-    });
-
-    // Fallback catch-up sync only while Socket.IO is temporarily disconnected in an open chat
+    // Fallback catch-up sync only while online AND Socket.IO is temporarily disconnected in an active chat
     const fallbackTimer = setInterval(() => {
-      if (AppState.currentState === 'active' && !getSocket()?.connected) {
+      if (
+        AppState.currentState === 'active' &&
+        useNetworkStore.getState().isConnected &&
+        !getSocket()?.connected
+      ) {
         void openConversationMessages(conversationId);
       }
-    }, 5000);
+    }, 20_000);
 
     return () => {
       cancelled = true;
-      appSub.remove();
       clearInterval(fallbackTimer);
       if (typingTimerRef.current) {
         clearTimeout(typingTimerRef.current);
@@ -355,21 +361,17 @@ export const ChatThreadView: React.FC<{
     return Array.from(map.values());
   }, [convCallLogs, globalCallLogs, conversationId]);
 
-  const talkSummary = useMemo(
-    () => summarizeConversationTalkTime(mergedConvCallLogs),
-    [mergedConvCallLogs],
-  );
-
   const isPowerThrottled = useThermalStore((s) => s.shouldThrottleVisuals());
   const hasDisappearing = Boolean(
     conversation?.disappearingSettings?.disappearingEnabled ||
     messages.some((m) => Boolean(m.record.expiresAt))
   );
 
-  // Refresh disappearing countdown badges & scrub locally expired messages only when active
+  // Refresh disappearing & edit countdowns when active
   useEffect(() => {
-    if (!hasDisappearing && !editTarget) return;
-
+    if (!hasDisappearing && !editTarget && !contextItem) return;
+    setNowTick(Date.now());
+    const intervalMs = editTarget || contextItem ? 1000 : 5000;
     const id = setInterval(() => {
       if (AppState.currentState === 'active') {
         setNowTick(Date.now());
@@ -377,9 +379,23 @@ export const ChatThreadView: React.FC<{
           purgeExpiredLocally();
         }
       }
-    }, 5000);
+    }, intervalMs);
     return () => clearInterval(id);
-  }, [hasDisappearing, editTarget, purgeExpiredLocally]);
+  }, [hasDisappearing, editTarget, contextItem, purgeExpiredLocally]);
+
+  useEffect(() => {
+    return () => {
+      if (copyToastTimerRef.current) clearTimeout(copyToastTimerRef.current);
+    };
+  }, []);
+
+  const showCopyFeedback = (text: string, isError = false) => {
+    setCopyToast({ text, isError });
+    if (copyToastTimerRef.current) clearTimeout(copyToastTimerRef.current);
+    copyToastTimerRef.current = setTimeout(() => {
+      setCopyToast(null);
+    }, 2200);
+  };
 
   const filteredMessages = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -619,6 +635,17 @@ export const ChatThreadView: React.FC<{
     }
   };
 
+  useEffect(() => {
+    return () => {
+      try {
+        void audioRecorder.stop().catch(() => undefined);
+      } catch {
+        // Recorder not active
+      }
+      void AudioModule.setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
+    };
+  }, [audioRecorder]);
+
   const handleSendOrSaveEdit = async () => {
     if (!conversation || sendingMessage) return;
     const trimmed = draft.trim();
@@ -843,7 +870,13 @@ export const ChatThreadView: React.FC<{
           <View style={styles.headerInner}>
             {!embedded ? (
               <Pressable
-                onPress={() => router.back()}
+                onPress={() => {
+                  if (router.canGoBack()) {
+                    router.back();
+                  } else {
+                    router.replace('/(tabs)/chats');
+                  }
+                }}
                 hitSlop={10}
                 style={[
                   styles.translucentCircleBtn,
@@ -949,40 +982,6 @@ export const ChatThreadView: React.FC<{
           </View>
         ) : null}
 
-        {/* Total Talk Time Bar */}
-        {mergedConvCallLogs.length > 0 ? (
-          <Pressable
-            onPress={() => router.push('/(tabs)/calls')}
-            accessibilityRole="button"
-            accessibilityLabel={`Total talk time ${talkSummary.formattedTotal}`}
-            style={[
-              styles.talkSummaryBar,
-              {
-                backgroundColor: frostedSurface,
-                borderColor: frostedBorder,
-              },
-            ]}
-          >
-            <Clock size={13} color={palette.primary} />
-            <Text
-              numberOfLines={1}
-              style={{ fontSize: 12, fontWeight: '700', color: palette.textPrimary, flex: 1 }}
-            >
-              Talked together · {talkSummary.formattedTotal}
-            </Text>
-            <Text
-              numberOfLines={1}
-              style={{ fontSize: 11, fontWeight: '600', color: palette.textSecondary }}
-            >
-              {talkSummary.answeredCalls > 0
-                ? talkSummary.formattedBreakdown
-                  ? `${talkSummary.answeredCalls} ${talkSummary.answeredCalls === 1 ? 'call' : 'calls'} · ${talkSummary.formattedBreakdown}`
-                  : `${talkSummary.answeredCalls} ${talkSummary.answeredCalls === 1 ? 'call' : 'calls'}`
-                : `${talkSummary.totalCalls} unanswered`}
-            </Text>
-          </Pressable>
-        ) : null}
-
         {/* Disappearing & Search Bars */}
         {conversation.disappearingSettings.disappearingEnabled ? (
           <Pressable
@@ -1036,7 +1035,7 @@ export const ChatThreadView: React.FC<{
           maxToRenderPerBatch={8}
           updateCellsBatchingPeriod={50}
           windowSize={isPowerThrottled ? 5 : 7}
-          removeClippedSubviews={Platform.OS === 'android'}
+          removeClippedSubviews={false}
           contentContainerStyle={styles.listContent}
           ListHeaderComponent={
             hasMoreByConv[conversationId] ? (
@@ -1134,9 +1133,10 @@ export const ChatThreadView: React.FC<{
               const statusLabel = hasTalkDuration
                 ? `${c.callType === 'video' ? 'Video' : 'Voice'} call · ${formatCallLogDuration(durationSec)}`
                 : `${c.callStatus.charAt(0).toUpperCase()}${c.callStatus.slice(1)} ${c.callType} call`;
-              const detailSubtitle = hasTalkDuration
-                ? `${formatTimeShort(c.startedAt)} · Talked ${formatHumanTalkDuration(durationSec)} · Tap to call back`
-                : `${formatTimeShort(c.startedAt)} · 0s talked · Tap to call back`;
+              const detailSubtitle =
+                durationSec > 0
+                  ? `${formatTimeShort(c.startedAt)} · Talked ${formatHumanTalkDuration(durationSec)} · Tap to call back`
+                  : `${formatTimeShort(c.startedAt)} · Tap to call back`;
               return (
                 <View style={styles.callCardWrap}>
                   <Pressable
@@ -1178,13 +1178,25 @@ export const ChatThreadView: React.FC<{
 
             return (
               <Pressable
+                delayLongPress={280}
                 onLongPress={() => {
+                  setNowTick(Date.now());
                   void Haptics.selectionAsync().catch(() => undefined);
                   setContextItem(msg);
                 }}
-                style={[
+                accessibilityActions={[{ name: 'longpress', label: 'Message actions' }]}
+                onAccessibilityAction={(e) => {
+                  if (e.nativeEvent.actionName === 'longpress') {
+                    setNowTick(Date.now());
+                    setContextItem(msg);
+                  }
+                }}
+                style={({ pressed }) => [
                   styles.bubbleRow,
-                  { justifyContent: isMine ? 'flex-end' : 'flex-start' },
+                  {
+                    justifyContent: isMine ? 'flex-end' : 'flex-start',
+                    opacity: pressed ? 0.88 : 1,
+                  },
                 ]}
               >
                 {isMine && !isDeleted ? (
@@ -1527,110 +1539,288 @@ export const ChatThreadView: React.FC<{
         onRequestClose={() => setContextItem(null)}
       >
         <Pressable style={styles.menuBackdrop} onPress={() => setContextItem(null)}>
-          {contextItem ? (
-            <GlassCard style={[styles.menuSheet, { backgroundColor: palette.bgElevated }]} accentBorder>
-              {contextItem.decrypted?.text ? (
-                <MenuAction
-                  icon={<Copy size={18} color={palette.primary} />}
-                  label="Copy Message Text"
-                  onPress={async () => {
-                    await Clipboard.setStringAsync(contextItem.decrypted?.text || '');
-                    setContextItem(null);
-                  }}
-                  palette={palette}
-                />
-              ) : null}
-
-              <MenuAction
-                icon={<Reply size={18} color={palette.primary} />}
-                label="Reply"
-                onPress={() => {
-                  setReplyTarget({
-                    messageId: contextItem.record.id,
-                    senderId: contextItem.record.senderId,
-                    snippet:
-                      contextItem.decrypted?.text?.slice(0, 60) ||
-                      (contextItem.decrypted?.attachments?.length ? 'Attachment' : 'Message'),
-                  });
-                  setContextItem(null);
-                }}
-                palette={palette}
-              />
-
-              {canEditMessage({
+          {contextItem ? (() => {
+            const isCtxDeleted =
+              Boolean(contextItem.record.deletedAt) ||
+              Boolean(contextItem.record.messageMetadata?.isDeletedForEveryone);
+            const isCtxLocal = contextItem.record.id.startsWith('local-');
+            const isCtxMine = contextItem.record.senderId === myUserId;
+            const ctxText = contextItem.decrypted?.text?.trim() ?? '';
+            const ctxEditAllowed =
+              !isCtxLocal &&
+              (contextItem.record.messageType ?? 'text') === 'text' &&
+              (contextItem.record.deliveryStatus as string) !== 'failed' &&
+              (contextItem.record.deliveryStatus as string) !== 'sending' &&
+              (contextItem.record.deliveryStatus as string) !== 'pending' &&
+              canEditMessage({
                 senderId: contextItem.record.senderId,
                 myUserId,
                 sentAt: contextItem.record.sentAt,
                 deletedAt: contextItem.record.deletedAt,
                 expiredAt: contextItem.record.expiredAt,
                 isDeletedForEveryone: contextItem.record.messageMetadata?.isDeletedForEveryone,
-              }) ? (
-                <MenuAction
-                  icon={<Pencil size={18} color={palette.primary} />}
-                  label="Edit Message (5m window)"
-                  onPress={() => {
-                    setEditTarget(contextItem);
-                    setDraft(contextItem.decrypted?.text ?? '');
-                    setReplyTarget(null);
-                    setContextItem(null);
-                  }}
-                  palette={palette}
-                />
-              ) : null}
+                nowMs: nowTick,
+              });
+            const editRemSec = ctxEditAllowed
+              ? Math.ceil(getRemainingEditMs(contextItem.record.sentAt, nowTick) / 1000)
+              : 0;
 
-              <MenuAction
-                icon={<Info size={18} color={palette.primary} />}
-                label="Message Info"
-                onPress={() => {
-                  setInfoMessageId(contextItem.record.id);
-                  setContextItem(null);
-                }}
-                palette={palette}
-              />
+            return (
+              <Pressable onPress={(e) => e.stopPropagation()}>
+                <GlassCard style={[styles.menuSheet, { backgroundColor: palette.bgElevated }]} accentBorder>
+                  <View
+                    style={[
+                      styles.menuPreviewBox,
+                      {
+                        backgroundColor: palette.bgSecondary,
+                        borderColor: palette.borderSubtle,
+                      },
+                    ]}
+                  >
+                    <Text
+                      numberOfLines={2}
+                      style={{ fontSize: 12.5, lineHeight: 17, color: palette.textSecondary }}
+                    >
+                      {isCtxDeleted
+                        ? 'This message was deleted'
+                        : ctxText ||
+                          (contextItem.decrypted?.attachments?.length
+                            ? 'Encrypted media attachment'
+                            : 'Encrypted message')}
+                    </Text>
+                  </View>
 
-              <MenuAction
-                icon={<Trash2 size={18} color={palette.error} />}
-                label="Delete for Me"
-                danger
-                onPress={async () => {
-                  const id = contextItem.record.id;
-                  setContextItem(null);
-                  try {
-                    await deleteMessageForMe(conversationId, id);
-                  } catch (err) {
-                    Alert.alert(
-                      'Delete Failed',
-                      err instanceof Error ? err.message : 'Unable to delete message.',
-                    );
-                  }
-                }}
-                palette={palette}
-              />
+                  <MenuAction
+                    icon={<Info size={18} color={palette.primary} />}
+                    label="Info"
+                    onPress={() => {
+                      setInfoMessageId(contextItem.record.id);
+                      setContextItem(null);
+                    }}
+                    palette={palette}
+                  />
 
-              {contextItem.record.senderId === myUserId && !contextItem.record.deletedAt ? (
-                <MenuAction
-                  icon={<Trash2 size={18} color={palette.error} />}
-                  label="Delete for Everyone"
-                  danger
-                  onPress={async () => {
-                    const id = contextItem.record.id;
-                    setContextItem(null);
-                    try {
-                      await deleteMessageForEveryone(conversationId, id);
-                    } catch (err) {
-                      Alert.alert(
-                        'Delete Failed',
-                        err instanceof Error ? err.message : 'Unable to delete message for everyone.',
-                      );
-                    }
-                  }}
-                  palette={palette}
-                />
-              ) : null}
-            </GlassCard>
-          ) : null}
+                  {ctxEditAllowed && ctxText.length > 0 ? (
+                    <MenuAction
+                      icon={<Pencil size={18} color={palette.primary} />}
+                      label={`Edit (${editRemSec >= 60 ? `${Math.ceil(editRemSec / 60)}m` : `${editRemSec}s`} left)`}
+                      onPress={() => {
+                        setEditTarget(contextItem);
+                        setDraft(contextItem.decrypted?.text ?? '');
+                        setReplyTarget(null);
+                        setContextItem(null);
+                      }}
+                      palette={palette}
+                    />
+                  ) : null}
+
+                  {!isCtxDeleted && ctxText.length > 0 ? (
+                    <MenuAction
+                      icon={<Copy size={18} color={palette.primary} />}
+                      label="Copy"
+                      onPress={async () => {
+                        const textToCopy = contextItem.decrypted?.text ?? '';
+                        setContextItem(null);
+                        try {
+                          await Clipboard.setStringAsync(textToCopy);
+                          showCopyFeedback('Copied to clipboard');
+                        } catch {
+                          showCopyFeedback('Unable to copy to clipboard', true);
+                        }
+                      }}
+                      palette={palette}
+                    />
+                  ) : null}
+
+                  {!isCtxDeleted &&
+                  !isCtxLocal &&
+                  (contextItem.record.deliveryStatus as string) !== 'failed' &&
+                  (contextItem.record.deliveryStatus as string) !== 'sending' ? (
+                    <MenuAction
+                      icon={<Reply size={18} color={palette.primary} />}
+                      label="Reply"
+                      onPress={() => {
+                        setReplyTarget({
+                          messageId: contextItem.record.id,
+                          senderId: contextItem.record.senderId,
+                          snippet:
+                            contextItem.decrypted?.text?.slice(0, 60) ||
+                            (contextItem.decrypted?.attachments?.length ? 'Attachment' : 'Message'),
+                        });
+                        setContextItem(null);
+                      }}
+                      palette={palette}
+                    />
+                  ) : null}
+
+                  <View style={[styles.menuDivider, { backgroundColor: palette.borderSubtle }]} />
+
+                  <MenuAction
+                    icon={<Trash2 size={18} color={palette.error} />}
+                    label={isCtxMine && !isCtxDeleted && !isCtxLocal ? 'Delete' : 'Delete for Me'}
+                    danger
+                    onPress={() => {
+                      const target = contextItem;
+                      setContextItem(null);
+                      setDeleteError(null);
+                      setDeleteConfirmItem(target);
+                    }}
+                    palette={palette}
+                  />
+                </GlassCard>
+              </Pressable>
+            );
+          })() : null}
         </Pressable>
       </Modal>
+
+      {/* Delete Confirmation Modal */}
+      <Modal
+        visible={Boolean(deleteConfirmItem)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!deleteBusy) {
+            setDeleteConfirmItem(null);
+            setDeleteError(null);
+          }
+        }}
+      >
+        <Pressable
+          style={styles.menuBackdrop}
+          onPress={() => {
+            if (!deleteBusy) {
+              setDeleteConfirmItem(null);
+              setDeleteError(null);
+            }
+          }}
+        >
+          {deleteConfirmItem ? (() => {
+            const isTargetDeleted =
+              Boolean(deleteConfirmItem.record.deletedAt) ||
+              Boolean(deleteConfirmItem.record.messageMetadata?.isDeletedForEveryone);
+            const isTargetLocal = deleteConfirmItem.record.id.startsWith('local-');
+            const canDeleteEveryone =
+              deleteConfirmItem.record.senderId === myUserId && !isTargetDeleted && !isTargetLocal;
+
+            return (
+              <Pressable onPress={(e) => e.stopPropagation()}>
+                <GlassCard style={[styles.confirmSheet, { backgroundColor: palette.bgElevated }]} accentBorder>
+                  <Text style={[styles.confirmTitle, { color: palette.textPrimary }]}>
+                    Delete Message?
+                  </Text>
+                  <Text style={[styles.confirmBody, { color: palette.textSecondary }]}>
+                    {canDeleteEveryone
+                      ? 'Choose whether to remove this message only from your devices or for everyone in this chat.'
+                      : 'This message will be permanently removed from your account across all devices.'}
+                  </Text>
+                  {deleteError ? (
+                    <Text style={{ fontSize: 12.5, color: palette.error, fontWeight: '600' }}>
+                      {deleteError}
+                    </Text>
+                  ) : null}
+                  <View style={styles.confirmActions}>
+                    {canDeleteEveryone ? (
+                      <Pressable
+                        disabled={deleteBusy}
+                        onPress={async () => {
+                          setDeleteBusy(true);
+                          setDeleteError(null);
+                          try {
+                            await deleteMessageForEveryone(conversationId, deleteConfirmItem.record.id);
+                            setDeleteConfirmItem(null);
+                          } catch (err) {
+                            setDeleteError(
+                              err instanceof Error
+                                ? err.message
+                                : 'Unable to delete message for everyone.',
+                            );
+                          } finally {
+                            setDeleteBusy(false);
+                          }
+                        }}
+                        style={[
+                          styles.confirmDangerBtn,
+                          { backgroundColor: 'rgba(239, 68, 68, 0.12)', opacity: deleteBusy ? 0.55 : 1 },
+                        ]}
+                      >
+                        {deleteBusy ? (
+                          <ActivityIndicator size="small" color={palette.error} />
+                        ) : (
+                          <Text style={[styles.confirmBtnText, { color: palette.error }]}>
+                            Delete for Everyone
+                          </Text>
+                        )}
+                      </Pressable>
+                    ) : null}
+
+                    <Pressable
+                      disabled={deleteBusy}
+                      onPress={async () => {
+                        setDeleteBusy(true);
+                        setDeleteError(null);
+                        try {
+                          await deleteMessageForMe(conversationId, deleteConfirmItem.record.id);
+                          setDeleteConfirmItem(null);
+                        } catch (err) {
+                          setDeleteError(
+                            err instanceof Error ? err.message : 'Unable to delete message.',
+                          );
+                        } finally {
+                          setDeleteBusy(false);
+                        }
+                      }}
+                      style={[
+                        styles.confirmBtn,
+                        {
+                          backgroundColor: palette.bgSecondary,
+                          borderColor: palette.borderSubtle,
+                          opacity: deleteBusy ? 0.55 : 1,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.confirmBtnText, { color: palette.error }]}>
+                        Delete for Me
+                      </Text>
+                    </Pressable>
+
+                    <Pressable
+                      disabled={deleteBusy}
+                      onPress={() => {
+                        setDeleteConfirmItem(null);
+                        setDeleteError(null);
+                      }}
+                      style={[
+                        styles.confirmBtn,
+                        { backgroundColor: palette.bgSecondary, borderColor: palette.borderSubtle },
+                      ]}
+                    >
+                      <Text style={[styles.confirmBtnText, { color: palette.textPrimary }]}>
+                        Cancel
+                      </Text>
+                    </Pressable>
+                  </View>
+                </GlassCard>
+              </Pressable>
+            );
+          })() : null}
+        </Pressable>
+      </Modal>
+
+      {copyToast ? (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.copyToastPill,
+            {
+              backgroundColor: copyToast.isError ? palette.error : 'rgba(15, 23, 42, 0.9)',
+            },
+          ]}
+        >
+          <Check size={14} color="#FFFFFF" />
+          <Text style={styles.copyToastText}>{copyToast.text}</Text>
+        </View>
+      ) : null}
 
       <SafetyVerificationModal
         visible={safetyModalOpen}
@@ -1651,6 +1841,7 @@ export const ChatThreadView: React.FC<{
       <MessageInfoModal
         visible={Boolean(infoMessageId)}
         messageId={infoMessageId}
+        conversationId={conversationId}
         onClose={() => setInfoMessageId(null)}
       />
 
@@ -1719,7 +1910,6 @@ const BubbleBody = memo<{
 
       {msg.decrypted?.text ? (
         <Text
-          selectable
           style={{
             fontSize: 15,
             lineHeight: 21,
@@ -1878,17 +2068,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 6,
     paddingVertical: 6,
-  },
-  talkSummaryBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    marginHorizontal: 14,
-    marginTop: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: RADII.pill,
-    borderWidth: 1,
   },
   searchBar: {
     flexDirection: 'row',
@@ -2053,5 +2232,48 @@ const styles = StyleSheet.create({
     padding: 24,
   },
   menuSheet: { padding: SPACING.md, gap: 4 },
+  menuPreviewBox: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+    marginBottom: 6,
+  },
+  menuDivider: { height: 1, marginVertical: 4 },
   menuRow: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12 },
+  confirmSheet: { padding: SPACING.lg, gap: 10 },
+  confirmTitle: { fontSize: 17, fontWeight: '800' },
+  confirmBody: { fontSize: 13.5, lineHeight: 19 },
+  confirmActions: { gap: 8, marginTop: 4 },
+  confirmDangerBtn: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 12,
+    borderRadius: RADII.md,
+  },
+  confirmBtn: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 12,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+  },
+  confirmBtnText: { fontSize: 14.5, fontWeight: '700' },
+  copyToastPill: {
+    position: 'absolute',
+    alignSelf: 'center',
+    bottom: 84,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: RADII.pill,
+    shadowColor: '#020617',
+    shadowOpacity: 0.22,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
+  },
+  copyToastText: { color: '#FFFFFF', fontSize: 12.5, fontWeight: '700' },
 });

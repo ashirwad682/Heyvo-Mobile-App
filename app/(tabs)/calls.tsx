@@ -16,7 +16,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import {
   Phone,
@@ -42,6 +42,7 @@ import {
   SecondaryButton,
 } from '../../src/components/GlassPrimitives';
 import { CallLogListSkeleton, SkeletonErrorState } from '../../src/components/SkeletonPrimitives';
+import { getFloatingTabBarBottomSpace } from '../../src/components/FloatingGlassTabBar';
 import { useCallLogStore } from '../../src/store/useCallLogStore';
 import { useCallStore } from '../../src/store/useCallStore';
 import { useThemeStore } from '../../src/store/useThemeStore';
@@ -54,6 +55,7 @@ const FILTERS: CallLogFilter[] = ['all', 'incoming', 'outgoing', 'missed', 'audi
 export default function CallsScreen() {
   const router = useRouter();
   const palette = useThemeStore((s) => s.palette);
+  const insets = useSafeAreaInsets();
   const layout = useResponsiveLayout();
   const {
     logs,
@@ -215,7 +217,7 @@ export default function CallsScreen() {
           initialNumToRender={14}
           maxToRenderPerBatch={10}
           windowSize={7}
-          removeClippedSubviews={Platform.OS === 'android'}
+          removeClippedSubviews={false}
           refreshing={loading}
           onRefresh={() => void loadCallLogs(true)}
           onEndReached={() => {
@@ -225,7 +227,7 @@ export default function CallsScreen() {
           contentContainerStyle={{
             paddingHorizontal: layout.horizontalPadding,
             paddingTop: 12,
-            paddingBottom: 32,
+            paddingBottom: getFloatingTabBarBottomSpace(insets.bottom),
             gap: 8,
           }}
           ListEmptyComponent={

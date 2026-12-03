@@ -13,13 +13,26 @@ HEYVO adheres strictly to [Semantic Versioning (SemVer 2.0.0)](https://semver.or
 
 | Platform | Latest Stable Version | Build Number / Version Code | Release Date | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **Android** | `2.1.0` | `9` | December 2, 2026 | Release Build (`debug.keystore` fallback unless CI secrets provided) |
-| **iOS** | `2.1.0` | `9` | December 2, 2026 | Unsigned `arm64` IPA / ZIP (Signed with Apple Secrets) |
+| **Android** | `2.2.0` | `10` | December 3, 2026 | Release Build (`debug.keystore` fallback unless CI secrets provided) |
+| **iOS** | `2.2.0` | `10` | December 3, 2026 | Unsigned `arm64` IPA / ZIP (Signed with Apple Secrets) |
 | **Website** | `1.2.2` | `7` | December 2, 2026 | Active Stable Production |
 
 ---
 
 ## Release Notes
+
+### [2.2.0] — 2026-12-03
+
+**Classification**: Minor Release (Full-Screen Video & `2×3` Audio Call Redesigns, Native Bluetooth Audio Router, Audio-to-Video Switching, Interactive PiP Swap & Home Chat Ambient UI)
+
+#### New Features & Enhancements
+- **Full-Screen WhatsApp-Style Video Call & `2×3` Audio Call UIs**: Edge-to-edge video capture layout with top/bottom gradient scrims, `contain` default uncropped scaling + Fit/Fill toggle, stacked top-right controls, borderless floating local PiP (`124×192`), and frosted `2×3` Audio Call dock (`Speaker`, `Video`, `Mute`, `More`, `End`, `Share`) over light/dark atmospheric `ChatDoodleBackground`.
+- **Consent-Based Audio-to-Video Switching & Screen Sharing**: Peer-consented real-time Audio-to-Video upgrade (`Accept` / `Decline` prompt in call screen & minimized banner) via glare-safe WebRTC renegotiation without interrupting audio/Bluetooth, plus Screen Share directly from Audio Calls.
+- **Interactive Video Swapping & Floating PiP Streamlining**: Tap-to-swap remote and local streams across both full-screen calls and minimized dual-video PiP (`ActiveCallBanner`) with clamped 4-corner drag snapping and removed redundant PiP bars.
+- **Native Bluetooth Audio Router**: Added `HeyvoAudioRouterPackage` (Android) and `HeyvoAudioRouter.swift` (iOS) for dynamic Bluetooth, wired headset, earpiece, and speaker detection & manual route switching.
+- **Home Chat Surface, Navigation Stability & Call Log Polish**: Applied `SettingsAmbientBackground` to `Chats`, hardened bottom navigation & `MessageInfoModal` (`Info`), improved `HeyvoIncomingCallPackage` / PushKit incoming delivery, removed `"0s talked"` labels from call logs in chats, and shifted minimized compact call banners in-flow.
+
+---
 
 ### [2.1.0] — 2026-12-02
 

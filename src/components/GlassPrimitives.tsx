@@ -417,10 +417,12 @@ export const AvatarBadge: React.FC<{
   size?: number;
   isOnline?: boolean;
   verified?: boolean;
-}> = ({ username, displayName, avatarUrl, size = 44, isOnline, verified }) => {
+  variant?: 'solid' | 'soft';
+}> = ({ username, displayName, avatarUrl, size = 44, isOnline, verified, variant = 'solid' }) => {
   const palette = useThemeStore((s) => s.palette);
   const initials = getAvatarInitials({ username, displayName });
   const dotSize = Math.max(10, Math.round(size * 0.26));
+  const isDark = palette.mode === 'dark';
 
   return (
     <View style={{ width: size, height: size, position: 'relative' }}>
@@ -434,6 +436,29 @@ export const AvatarBadge: React.FC<{
             backgroundColor: palette.bgSecondary,
           }}
         />
+      ) : variant === 'soft' ? (
+        <View
+          style={{
+            width: size,
+            height: size,
+            borderRadius: size / 2,
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: isDark ? 'rgba(43, 127, 255, 0.20)' : 'rgba(43, 127, 255, 0.13)',
+            borderWidth: 1,
+            borderColor: isDark ? 'rgba(96, 165, 250, 0.34)' : 'rgba(43, 127, 255, 0.32)',
+          }}
+        >
+          <Text
+            style={{
+              color: isDark ? '#93C5FD' : '#1A6AE5',
+              fontWeight: '700',
+              fontSize: Math.round(size * (initials.length > 1 ? 0.35 : 0.41)),
+            }}
+          >
+            {initials}
+          </Text>
+        </View>
       ) : (
         <LinearGradient
           colors={palette.outBubbleGradient}

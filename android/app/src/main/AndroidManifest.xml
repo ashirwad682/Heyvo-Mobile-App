@@ -48,6 +48,11 @@
         <action android:name="android.telecom.ConnectionService"/>
       </intent-filter>
     </service>
+    <receiver android:name=".HeyvoIncomingCallReceiver" android:exported="false">
+      <intent-filter>
+        <action android:name="com.heyvo.app.ACTION_DECLINE_CALL"/>
+      </intent-filter>
+    </receiver>
     <service android:name="expo.modules.audio.service.AudioControlsService" android:exported="false" android:foregroundServiceType="mediaPlayback">
       <intent-filter>
         <action android:name="androidx.media3.session.MediaSessionService"/>
@@ -64,13 +69,6 @@
         <category android:name="android.intent.category.BROWSABLE"/>
         <data android:scheme="heyvo"/>
         <data android:scheme="exp+heyvo"/>
-      </intent-filter>
-      <intent-filter data-generated="true">
-        <action android:name="android.intent.action.VIEW"/>
-        <data android:scheme="heyvo"/>
-        <data android:scheme="exp+heyvo"/>
-        <category android:name="android.intent.category.BROWSABLE"/>
-        <category android:name="android.intent.category.DEFAULT"/>
       </intent-filter>
     </activity>
   </application>

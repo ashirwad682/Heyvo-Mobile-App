@@ -16,6 +16,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
+import { StatusBar } from 'expo-status-bar';
 import { Phone, PhoneOff, ShieldCheck, Video } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import { useCallStore } from '../store/useCallStore';
@@ -98,10 +99,16 @@ export const IncomingCallOverlay: React.FC = () => {
     }
   };
 
+  const isLightAudio = palette.mode === 'light' && incomingCall.callType === 'audio';
+  const bgGradientColors = isLightAudio
+    ? palette.callBgGradient
+    : (['#060914', '#0F1B3D', '#090D1A'] as const);
+
   return (
     <Modal visible animationType="fade" transparent={false} onRequestClose={() => undefined}>
+      <StatusBar style={isLightAudio ? 'dark' : 'light'} />
       <LinearGradient
-        colors={palette.callBgGradient}
+        colors={bgGradientColors}
         style={[
           styles.container,
           {
@@ -113,9 +120,19 @@ export const IncomingCallOverlay: React.FC = () => {
         ]}
       >
         <View style={styles.topInfo}>
-          <View style={styles.encBadge}>
-            <ShieldCheck size={14} color="#60A5FA" />
-            <Text style={styles.encText}>End-to-End Encrypted {incomingCall.callType.toUpperCase()} Call</Text>
+          <View
+            style={[
+              styles.encBadge,
+              isLightAudio && {
+                backgroundColor: 'rgba(255, 255, 255, 0.88)',
+                borderColor: 'rgba(43, 127, 255, 0.24)',
+              },
+            ]}
+          >
+            <ShieldCheck size={14} color={isLightAudio ? '#2563EB' : '#60A5FA'} />
+            <Text style={[styles.encText, isLightAudio && { color: '#0F172A' }]}>
+              End-to-End Encrypted {incomingCall.callType.toUpperCase()} Call
+            </Text>
           </View>
         </View>
 
@@ -129,7 +146,7 @@ export const IncomingCallOverlay: React.FC = () => {
                 height: (layout.isLandscape || layout.isShortScreen ? 76 : 112) + 32,
                 borderRadius: 999,
                 borderWidth: 2,
-                borderColor: 'rgba(96, 165, 250, 0.55)',
+                borderColor: isLightAudio ? 'rgba(43, 127, 255, 0.40)' : 'rgba(96, 165, 250, 0.55)',
                 opacity: pulseAnim.interpolate({ inputRange: [0, 1], outputRange: [0.65, 0.1] }),
                 transform: [
                   {
@@ -145,11 +162,17 @@ export const IncomingCallOverlay: React.FC = () => {
               size={layout.isLandscape || layout.isShortScreen ? 76 : 112}
             />
           </View>
-          <Text style={styles.callerName}>{getPrimaryDisplayName(incomingCall.peer)}</Text>
+          <Text style={[styles.callerName, isLightAudio && { color: '#0B1220' }]}>
+            {getPrimaryDisplayName(incomingCall.peer)}
+          </Text>
           {incomingCall.peer.displayName ? (
-            <Text style={styles.callStatus}>{getAtHandle(incomingCall.peer)}</Text>
+            <Text style={[styles.callStatus, isLightAudio && { color: '#475569' }]}>
+              {getAtHandle(incomingCall.peer)}
+            </Text>
           ) : null}
-          <Text style={styles.callStatus}>Incoming HEYVO {incomingCall.callType} call…</Text>
+          <Text style={[styles.callStatus, isLightAudio && { color: '#475569' }]}>
+            Incoming HEYVO {incomingCall.callType} call…
+          </Text>
         </View>
 
         <View style={styles.actionsRow}>
@@ -166,7 +189,7 @@ export const IncomingCallOverlay: React.FC = () => {
                 <PhoneOff size={28} color="#FFFFFF" />
               )}
             </Pressable>
-            <Text style={styles.actionLabel}>Decline</Text>
+            <Text style={[styles.actionLabel, isLightAudio && { color: '#0F172A' }]}>Decline</Text>
           </View>
 
           <View style={styles.actionCol}>
@@ -184,7 +207,7 @@ export const IncomingCallOverlay: React.FC = () => {
                 <Phone size={28} color="#FFFFFF" />
               )}
             </Pressable>
-            <Text style={styles.actionLabel}>Accept</Text>
+            <Text style={[styles.actionLabel, isLightAudio && { color: '#0F172A' }]}>Accept</Text>
           </View>
         </View>
       </LinearGradient>

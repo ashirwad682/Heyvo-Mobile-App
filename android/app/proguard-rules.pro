@@ -17,5 +17,8 @@
 -keep class org.webrtc.** { *; }
 -keep class com.oney.WebRTCModule.** { *; }
 -keep class io.wazo.callkeep.** { *; }
+-keepclassmembers class * {
+  @com.facebook.react.bridge.ReactMethod <methods>;
+}
 
 # Add any project specific keep options here:

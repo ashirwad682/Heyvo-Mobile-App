@@ -180,23 +180,23 @@ Android and iOS metrics are tracked independently. Raw **GitHub Releases asset d
 
 | Metric | Value | Source & Verification |
 | :--- | :--- | :--- |
-| **Latest Android Version** | `2.1.0` (`versionCode 9`) | Verified (`package.json`, `android/app/build.gradle`) |
+| **Latest Android Version** | `2.2.0` (`versionCode 10`) | Verified (`package.json`, `android/app/build.gradle`) |
 | **Google Play Console Installs / Acquisitions** | `Statistics unavailable` | Google Play Console API / store listing not connected |
-| **GitHub `v2.1.0` Android Asset Downloads** | `0` (`APK: 0`, `AAB: 0`) | Live GitHub Releases API (New Release) |
-| **GitHub Historical Android Asset Downloads (`v1.0.0`–`v2.0.0`)** | `8` (`v2.0.0`: `0`, `v1.2.2`: `1`, `v1.2.1`: `1`, `v1.2.0`: `1`, `v1.1.1`: `1`, `v1.1.0`: `2`, `v1.0.0`: `2`) | Live GitHub Releases API (`.apk` binaries only; `.sha256` excluded) |
-| **Total GitHub Android Binary Downloads** | **`8`** | Raw binary downloads across `v1.0.0`–`v2.1.0` |
+| **GitHub `v2.2.0` Android Asset Downloads** | `0` (`APK: 0`, `AAB: 0`) | Live GitHub Releases API (New Release) |
+| **GitHub Historical Android Asset Downloads (`v1.0.0`–`v2.1.0`)** | `8` (`v2.1.0`: `0`, `v2.0.0`: `0`, `v1.2.2`: `1`, `v1.2.1`: `1`, `v1.2.0`: `1`, `v1.1.1`: `1`, `v1.1.0`: `2`, `v1.0.0`: `2`) | Live GitHub Releases API (`.apk` binaries only; `.sha256` excluded) |
+| **Total GitHub Android Binary Downloads** | **`8`** | Raw binary downloads across `v1.0.0`–`v2.2.0` |
 
 ### iOS Statistics (`com.heyvo.app`)
 
 | Metric | Value | Source & Verification |
 | :--- | :--- | :--- |
-| **Latest iOS Version** | `2.1.0` (`CFBundleVersion 9`) | Verified (`package.json`, `ios/HEYVO/Info.plist`) |
+| **Latest iOS Version** | `2.2.0` (`CFBundleVersion 10`) | Verified (`package.json`, `ios/HEYVO/Info.plist`) |
 | **App Store Connect / First-Time Downloads** | `Statistics unavailable` | App Store Connect API / TestFlight listing not connected |
-| **GitHub `v2.1.0` iOS Asset Downloads** | `0` (`Unsigned IPA: 0`, `ZIP: 0`) | Live GitHub Releases API (New Release) |
-| **GitHub Historical iOS Asset Downloads (`v1.0.0`–`v2.0.0`)** | `4` (`v2.0.0`: `0`, `v1.2.2` IPA+ZIP: `2`, `v1.1.0` ZIP: `1`, `v1.0.0` IPA: `1`) | Live GitHub Releases API (`.ipa`/`.zip` binaries only; `.sha256` excluded) |
-| **Total GitHub iOS Binary Downloads** | **`4`** | Raw binary downloads across `v1.0.0`–`v2.1.0` |
+| **GitHub `v2.2.0` iOS Asset Downloads** | `0` (`Unsigned IPA: 0`, `ZIP: 0`) | Live GitHub Releases API (New Release) |
+| **GitHub Historical iOS Asset Downloads (`v1.0.0`–`v2.1.0`)** | `4` (`v2.1.0`: `0`, `v2.0.0`: `0`, `v1.2.2` IPA+ZIP: `2`, `v1.1.0` ZIP: `1`, `v1.0.0` IPA: `1`) | Live GitHub Releases API (`.ipa`/`.zip` binaries only; `.sha256` excluded) |
+| **Total GitHub iOS Binary Downloads** | **`4`** | Raw binary downloads across `v1.0.0`–`v2.2.0` |
 
-**Last Statistics Update:** `2026-12-02T16:05:19Z` (`2026-12-02 21:42 IST`) via `gh api repos/ashirwad682/Heyvo-Mobile-App/releases`.
+**Last Statistics Update:** `2026-12-03T17:50:00Z` (`2026-12-03 23:20 IST`) via `gh api repos/ashirwad682/Heyvo-Mobile-App/releases`.
 
 *Connecting verified store analytics:* To enable Play Store or App Store statistics later without exposing credentials, add read-only Google Play Reporting / App Store Connect API credentials strictly inside private server-side reporting or encrypted CI secrets and publish aggregated summaries here.
 
@@ -204,9 +204,9 @@ Android and iOS metrics are tracked independently. Raw **GitHub Releases asset d
 
 ## Releases & Known Limitations
 
-- **Latest Release (`v2.1.0` · Build `9` · December 2, 2026):** Floating dual-video PiP calls during chat navigation + Android native OS Picture-in-Picture (`API 26+`/`31+`), encrypted screen sharing (`MediaProjection` on Android & `ReplayKit` `HEYVOBroadcastExtension` on iOS), server-authoritative Calling/Ringing/Busy & ICE-restart calling reliability, in-chat Total Talk Time summary & call durations, and animated SVG doodle conversation UI with translucent controls. See [`RELEASE_NOTES_v2.1.0.md`](RELEASE_NOTES_v2.1.0.md) and [`RELEASES.md`](RELEASES.md) for full details.
+- **Latest Release (`v2.2.0` · Build `10` · December 3, 2026):** Full-screen WhatsApp-style Video Call layout + borderless PiP, redesigned frosted `2×3` Audio Call interface, consent-based Audio-to-Video switching, native Bluetooth audio routing (`HeyvoAudioRouter`), interactive full-screen & PiP video swapping, `SettingsAmbientBackground` on Home Chats, and navigation/call-stability fixes. See [`RELEASE_NOTES_v2.2.0.md`](RELEASE_NOTES_v2.2.0.md) and [`RELEASES.md`](RELEASES.md) for full details.
 - **Known Limitations & Platform Differences:**
-  - **iOS Distribution:** `v2.1.0` is currently distributed as an unsigned `.ipa` / `.zip` on GitHub Releases until an Apple Distribution certificate and provisioning profiles for `com.heyvo.app` and `com.heyvo.app.BroadcastExtension` are connected; iOS OS background PiP is limited by Apple's dual-camera multitasking restrictions (full floating PiP works across all in-app HEYVO screens).
+  - **iOS Distribution:** `v2.2.0` is currently distributed as an unsigned `.ipa` / `.zip` on GitHub Releases until an Apple Distribution certificate and provisioning profiles for `com.heyvo.app` and `com.heyvo.app.BroadcastExtension` are connected; iOS OS background PiP is limited by Apple's dual-camera multitasking restrictions (full floating PiP works across all in-app HEYVO screens).
   - **Android Signing:** Community release builds fall back to `debug.keystore` unless a production `release.keystore` is configured in CI secrets; devices without Google Play Services rely on active WebSocket foreground delivery rather than FCM push wakeups.
   - **Package Workspace Dependency:** [`package.json`](package.json) declares `@aevra/shared` as `workspace:*` when built inside the HEYVO monorepo.
 

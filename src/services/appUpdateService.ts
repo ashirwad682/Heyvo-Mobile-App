@@ -205,15 +205,14 @@ function buildUpdateFromGitHub(dto: GitHubReleaseDto, installed: InstalledVersio
 }
 
 async function fetchFromBackend(installed: InstalledVersionInfo): Promise<AvailableAppUpdate | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
     const res = await fetch(`${getApiBaseUrl()}/public/mobile-update`, {
       method: 'GET',
       headers: { Accept: 'application/json' },
       signal: controller.signal,
     });
-    clearTimeout(timer);
     if (!res.ok) return null;
     const dto = (await res.json()) as BackendUpdateDto;
     if (!dto?.latestVersion || !parseSemver(dto.latestVersion)) return null;
@@ -265,6 +264,8 @@ async function fetchFromBackend(installed: InstalledVersionInfo): Promise<Availa
     };
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -290,14 +291,13 @@ async function fetchFromGitHub(installed: InstalledVersionInfo): Promise<Availab
 
 async function fetchIosAppStoreTrackUrl(): Promise<{ version?: string; trackViewUrl?: string } | null> {
   if (Platform.OS !== 'ios') return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
     const res = await fetch(
       `https://itunes.apple.com/lookup?bundleId=${encodeURIComponent(IOS_BUNDLE_ID)}`,
       { signal: controller.signal },
     );
-    clearTimeout(timer);
     if (!res.ok) return null;
     const json = (await res.json()) as {
       resultCount?: number;
@@ -308,6 +308,8 @@ async function fetchIosAppStoreTrackUrl(): Promise<{ version?: string; trackView
     return item;
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -355,8 +357,17 @@ export async function checkForAppUpdate(options?: {
     }
   }
 
-  // Throttle automatic background/foreground checks cleanly
-  if (!force && lastCheck > 0 && now - lastCheck < AUTO_CHECK_THROTTLE_MS && cached) {
+  // Throttle automatic background/foreground checks cleanly even if no release was cached yet
+  if (!force && lastCheck > 0 && now - lastCheck < AUTO_CHECK_THROTTLE_MS) {
+    if (!cached) {
+      return {
+        updateAvailable: false,
+        update: null,
+        installed,
+        fromCache: true,
+        dismissed: false,
+      };
+    }
     const hasUpdate = isNewerVersion(cached.latestVersion, installed.version);
     const mandatory = cached.isMandatory || isVersionBelowMinimum(installed.version, cached.minSupportedVersion);
     return {

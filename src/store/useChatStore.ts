@@ -43,6 +43,7 @@ import {
 import { setActiveConversationForPushSuppression } from '../services/pushNotifications';
 import { emitSocketWithAck, getSocket } from '../services/socket';
 import { canEditMessage } from '../utils/time';
+import { registerMobileSessionCleanup } from '../services/sessionCleanup';
 import { useAuthStore } from './useAuthStore';
 import { useNetworkStore } from './useNetworkStore';
 
@@ -132,6 +133,7 @@ interface ChatStoreState {
     messageId: string;
     conversationId: string;
     senderId: string;
+    senderDeviceId?: string;
     isEdited: boolean;
     editedAt: string;
     editCount: number;
@@ -151,7 +153,9 @@ interface ChatStoreState {
   }) => void;
   handleMessageExpired: (payload: { messageId: string; conversationId: string }) => Promise<void>;
   handleSyncDeletions: (payload: {
-    expiredMessages: Array<{ messageId: string; conversationId: string }>;
+    expiredMessages?: Array<{ messageId: string; conversationId: string }>;
+    deletedForMeMessages?: Array<{ messageId: string; conversationId: string; deletedAt?: string }>;
+    deletedForEveryoneMessages?: Array<{ messageId: string; conversationId: string; deletedAt?: string }>;
   }) => Promise<void>;
   handleDisappearingUpdated: (payload: {
     conversationId: string;
@@ -305,6 +309,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
     set({ loadingConversations: true, conversationsError: null });
     try {
       const res = await api.get<{ conversations: ConversationSummary[] }>('/conversations');
+      if (!useAuthStore.getState().isAuthenticated) return;
       const myUserId = useAuthStore.getState().user?.id;
       const previews: Record<string, string> = {};
       const presenceUpdates: Record<string, { isOnline: boolean; lastSeenAt: string | null }> = {
@@ -483,13 +488,25 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
         messages: EncryptedMessageRecord[];
         systemEvents?: DisappearingSystemEvent[];
         expiredMessageIds?: string[];
+        deletedForMeIds?: string[];
+        deletedForEveryoneIds?: string[];
       }>(`/messages/${conversationId}?limit=50`);
+      if (!useAuthStore.getState().isAuthenticated) return;
 
-      if (res.expiredMessageIds && res.expiredMessageIds.length > 0) {
-        await purgeExpiredCachedMessages(res.expiredMessageIds);
-        await deleteCachedMessagesByIds(res.expiredMessageIds);
+      const purgeIds = [
+        ...(res.expiredMessageIds ?? []),
+        ...(res.deletedForMeIds ?? []),
+      ];
+      if (purgeIds.length > 0) {
+        await purgeExpiredCachedMessages(purgeIds);
+        await deleteCachedMessagesByIds(purgeIds);
+      }
+      if (res.deletedForEveryoneIds && res.deletedForEveryoneIds.length > 0) {
+        await purgeExpiredCachedMessages(res.deletedForEveryoneIds);
       }
       const expiredSet = new Set(res.expiredMessageIds ?? []);
+      const deletedForMeSet = new Set(res.deletedForMeIds ?? []);
+      const deletedForEveryoneSet = new Set(res.deletedForEveryoneIds ?? []);
 
       const existing = get().messagesByConversation[conversationId] ?? [];
       const existingMap = new Map<string, ChatMessageItem>();
@@ -502,7 +519,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       const newAlerts: IdentityChangeAlert[] = [];
 
       for (const msg of res.messages) {
-        if (expiredSet.has(msg.id)) continue;
+        if (expiredSet.has(msg.id) || deletedForMeSet.has(msg.id)) continue;
         const earlyReceipt = pendingReceiptsByMsgId.get(msg.id);
         let finalMsg = msg;
         if (earlyReceipt && statusRank(earlyReceipt.deliveryStatus) > statusRank(msg.deliveryStatus)) {
@@ -537,12 +554,31 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
 
       // Preserve older already-loaded server messages if there is no sequence gap
       const minFetchedSeq = items.length > 0 ? Math.min(...items.map((i) => i.record.sequenceNumber)) : 0;
-      const existingServerMsgs = existing.filter(
-        (m) =>
-          !isLocalOptimisticId(m.record.id) &&
-          !expiredSet.has(m.record.id) &&
-          m.record.expirationStatus !== 'expired',
-      );
+      const existingServerMsgs = existing
+        .filter(
+          (m) =>
+            !isLocalOptimisticId(m.record.id) &&
+            !expiredSet.has(m.record.id) &&
+            !deletedForMeSet.has(m.record.id) &&
+            m.record.expirationStatus !== 'expired',
+        )
+        .map((m) =>
+          deletedForEveryoneSet.has(m.record.id)
+            ? {
+                ...m,
+                decrypted: null,
+                record: {
+                  ...m.record,
+                  envelope: null,
+                  deletedAt: m.record.deletedAt ?? new Date().toISOString(),
+                  messageMetadata: {
+                    ...m.record.messageMetadata,
+                    isDeletedForEveryone: true,
+                  },
+                },
+              }
+            : m,
+        );
       const maxExistingServerSeq =
         existingServerMsgs.length > 0
           ? Math.max(...existingServerMsgs.map((m) => m.record.sequenceNumber))
@@ -714,9 +750,19 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
     }));
 
     try {
-      const res = await api.get<{ messages: EncryptedMessageRecord[] }>(
+      const res = await api.get<{
+        messages: EncryptedMessageRecord[];
+        expiredMessageIds?: string[];
+        deletedForMeIds?: string[];
+      }>(
         `/messages/${conversationId}?beforeSeq=${earliestSeq}&limit=50`,
       );
+      const skipIds = [...(res.expiredMessageIds ?? []), ...(res.deletedForMeIds ?? [])];
+      if (skipIds.length > 0) {
+        await purgeExpiredCachedMessages(skipIds);
+        await deleteCachedMessagesByIds(skipIds);
+      }
+      const skipSet = new Set(skipIds);
       const myUserId = useAuthStore.getState().user?.id;
       const currentMap = new Map<string, ChatMessageItem>();
       for (const cur of current) {
@@ -724,6 +770,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       }
       const older: ChatMessageItem[] = [];
       for (const m of res.messages) {
+        if (skipSet.has(m.id)) continue;
         const existing = currentMap.get(m.id);
         if (existing?.decrypted && !m.editedAt) {
           older.push({ record: m, decrypted: existing.decrypted, decryptError: undefined });
@@ -746,7 +793,9 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
           ...s.messagesByConversation,
           [conversationId]: sortMessageItems([
             ...dedupedOlder,
-            ...(s.messagesByConversation[conversationId] ?? []),
+            ...(s.messagesByConversation[conversationId] ?? []).filter(
+              (m) => !skipSet.has(m.record.id),
+            ),
           ]),
         },
         hasMoreByConversation: {
@@ -1219,45 +1268,78 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
   },
 
   deleteMessageForMe: async (conversationId, messageId) => {
-    await api.delete(`/messages/${messageId}`);
-    await deleteCachedDecryptedMessage(messageId);
+    const isLocalMsg = isLocalOptimisticId(messageId);
+    const current = get().messagesByConversation[conversationId] ?? [];
+    const targetMsg = current.find((m) => m.record.id === messageId);
+
+    if (!isLocalMsg) {
+      await api.delete(`/messages/${messageId}`);
+      await deleteCachedDecryptedMessage(messageId);
+    } else if (targetMsg?.record.clientMessageId) {
+      await removeOfflineQueuedMessage(targetMsg.record.clientMessageId);
+    }
     await deleteCachedMessagesByIds([messageId]);
-    set((s) => ({
-      messagesByConversation: {
-        ...s.messagesByConversation,
-        [conversationId]: (s.messagesByConversation[conversationId] ?? []).filter(
-          (m) => m.record.id !== messageId,
-        ),
-      },
-    }));
+
+    set((s) => {
+      const remaining = (s.messagesByConversation[conversationId] ?? []).filter(
+        (m) => m.record.id !== messageId,
+      );
+      const last = remaining[remaining.length - 1] ?? null;
+      return {
+        messagesByConversation: {
+          ...s.messagesByConversation,
+          [conversationId]: remaining,
+        },
+        conversationPreviews: {
+          ...s.conversationPreviews,
+          [conversationId]: last ? summarizePreview(last.decrypted, last.record) : 'No messages yet',
+        },
+      };
+    });
   },
 
   deleteMessageForEveryone: async (conversationId, messageId) => {
     await api.post(`/messages/${messageId}/delete-for-everyone`);
     await deleteCachedDecryptedMessage(messageId);
     const nowIso = new Date().toISOString();
-    set((s) => ({
-      messagesByConversation: {
-        ...s.messagesByConversation,
-        [conversationId]: (s.messagesByConversation[conversationId] ?? []).map((m) =>
-          m.record.id === messageId
-            ? {
-                ...m,
-                decrypted: null,
-                record: {
-                  ...m.record,
-                  envelope: null,
-                  deletedAt: nowIso,
-                  messageMetadata: {
-                    ...m.record.messageMetadata,
-                    isDeletedForEveryone: true,
-                  },
-                },
-              }
-            : m,
-        ),
-      },
-    }));
+    let updatedTombstoneItem: ChatMessageItem | null = null;
+    set((s) => {
+      const nextList = (s.messagesByConversation[conversationId] ?? []).map((m) => {
+        if (m.record.id !== messageId) return m;
+        updatedTombstoneItem = {
+          ...m,
+          decrypted: null,
+          record: {
+            ...m.record,
+            envelope: null,
+            deletedAt: nowIso,
+            messageMetadata: {
+              ...m.record.messageMetadata,
+              isDeletedForEveryone: true,
+            },
+          },
+        };
+        return updatedTombstoneItem;
+      });
+      const last = nextList[nextList.length - 1] ?? null;
+      return {
+        messagesByConversation: {
+          ...s.messagesByConversation,
+          [conversationId]: nextList,
+        },
+        ...(last?.record.id === messageId
+          ? {
+              conversationPreviews: {
+                ...s.conversationPreviews,
+                [conversationId]: 'Message deleted',
+              },
+            }
+          : {}),
+      };
+    });
+    if (updatedTombstoneItem) {
+      await upsertCachedMessages(conversationId, [updatedTombstoneItem]);
+    }
   },
 
   updateDisappearingSettings: async (conversationId, mode, customHours) => {
@@ -1737,10 +1819,18 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
     const existing = list.find((m) => m.record.id === payload.messageId);
     if (!existing) return;
 
-    await deleteCachedDecryptedMessage(payload.messageId);
+    const targetEnvelope = myDeviceId ? (payload.envelopesByDevice[myDeviceId] ?? null) : null;
+    const isFromOtherDevice =
+      Boolean(targetEnvelope) &&
+      (!payload.senderDeviceId || payload.senderDeviceId !== myDeviceId);
+
+    if (isFromOtherDevice) {
+      await deleteCachedDecryptedMessage(payload.messageId);
+    }
+
     const updatedRecord: EncryptedMessageRecord = {
       ...existing.record,
-      envelope: myDeviceId ? (payload.envelopesByDevice[myDeviceId] ?? existing.record.envelope) : existing.record.envelope,
+      envelope: targetEnvelope ?? existing.record.envelope,
       isEdited: true,
       editedAt: payload.editedAt,
       editCount: payload.editCount,
@@ -1755,7 +1845,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
     let nextDecrypted = existing.decrypted;
     let nextErr = existing.decryptError;
 
-    if (payload.senderId !== myUserId && updatedRecord.envelope) {
+    if (isFromOtherDevice && updatedRecord.envelope) {
       const dec = await decryptIncomingMessage(updatedRecord, myUserId);
       nextDecrypted = dec.content;
       nextErr = dec.error;
@@ -1770,52 +1860,88 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
     };
     await upsertCachedMessages(payload.conversationId, [updatedItem]);
 
-    set((s) => ({
-      messagesByConversation: {
-        ...s.messagesByConversation,
-        [payload.conversationId]: (s.messagesByConversation[payload.conversationId] ?? []).map((m) =>
-          m.record.id === payload.messageId ? updatedItem : m,
-        ),
-      },
-    }));
+    set((s) => {
+      const nextList = (s.messagesByConversation[payload.conversationId] ?? []).map((m) =>
+        m.record.id === payload.messageId ? updatedItem : m,
+      );
+      const isLatest = nextList[nextList.length - 1]?.record.id === payload.messageId;
+      return {
+        messagesByConversation: {
+          ...s.messagesByConversation,
+          [payload.conversationId]: nextList,
+        },
+        ...(isLatest
+          ? {
+              conversationPreviews: {
+                ...s.conversationPreviews,
+                [payload.conversationId]: summarizePreview(updatedItem.decrypted, updatedItem.record),
+              },
+            }
+          : {}),
+      };
+    });
   },
 
   handleMessageDeleted: async ({ messageId, conversationId, deletedAt, scope }) => {
     await deleteCachedDecryptedMessage(messageId);
     if (scope === 'me') {
       await deleteCachedMessagesByIds([messageId]);
-      set((s) => ({
-        messagesByConversation: {
-          ...s.messagesByConversation,
-          [conversationId]: (s.messagesByConversation[conversationId] ?? []).filter(
-            (m) => m.record.id !== messageId,
-          ),
-        },
-      }));
+      set((s) => {
+        const remaining = (s.messagesByConversation[conversationId] ?? []).filter(
+          (m) => m.record.id !== messageId,
+        );
+        const last = remaining[remaining.length - 1] ?? null;
+        return {
+          messagesByConversation: {
+            ...s.messagesByConversation,
+            [conversationId]: remaining,
+          },
+          conversationPreviews: {
+            ...s.conversationPreviews,
+            [conversationId]: last ? summarizePreview(last.decrypted, last.record) : 'No messages yet',
+          },
+        };
+      });
       return;
     }
-    set((s) => ({
-      messagesByConversation: {
-        ...s.messagesByConversation,
-        [conversationId]: (s.messagesByConversation[conversationId] ?? []).map((m) =>
-          m.record.id === messageId
-            ? {
-                ...m,
-                decrypted: null,
-                record: {
-                  ...m.record,
-                  envelope: null,
-                  deletedAt,
-                  messageMetadata: {
-                    ...m.record.messageMetadata,
-                    isDeletedForEveryone: true,
-                  },
-                },
-              }
-            : m,
-        ),
-      },
-    }));
+    let updatedTombstoneItem: ChatMessageItem | null = null;
+    set((s) => {
+      const nextList = (s.messagesByConversation[conversationId] ?? []).map((m) => {
+        if (m.record.id !== messageId) return m;
+        updatedTombstoneItem = {
+          ...m,
+          decrypted: null,
+          record: {
+            ...m.record,
+            envelope: null,
+            deletedAt,
+            messageMetadata: {
+              ...m.record.messageMetadata,
+              isDeletedForEveryone: true,
+            },
+          },
+        };
+        return updatedTombstoneItem;
+      });
+      const isLatest = nextList[nextList.length - 1]?.record.id === messageId;
+      return {
+        messagesByConversation: {
+          ...s.messagesByConversation,
+          [conversationId]: nextList,
+        },
+        ...(isLatest
+          ? {
+              conversationPreviews: {
+                ...s.conversationPreviews,
+                [conversationId]: 'Message deleted',
+              },
+            }
+          : {}),
+      };
+    });
+    if (updatedTombstoneItem) {
+      await upsertCachedMessages(conversationId, [updatedTombstoneItem]);
+    }
   },
 
   handleMessageExpirationStarted: ({ messageId, conversationId, firstViewedAt, expiresAt }) => {
@@ -1852,19 +1978,65 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
     }));
   },
 
-  handleSyncDeletions: async ({ expiredMessages }) => {
-    const ids = expiredMessages.map((e) => e.messageId);
-    if (ids.length === 0) return;
-    await purgeExpiredCachedMessages(ids);
-    await deleteCachedMessagesByIds(ids);
-    const idSet = new Set(ids);
+  handleSyncDeletions: async ({
+    expiredMessages = [],
+    deletedForMeMessages = [],
+    deletedForEveryoneMessages = [],
+  }) => {
+    const removeIds = [
+      ...expiredMessages.map((e) => e.messageId),
+      ...deletedForMeMessages.map((e) => e.messageId),
+    ];
+    const everyoneIds = deletedForEveryoneMessages.map((e) => e.messageId);
+    const allPurgeIds = [...removeIds, ...everyoneIds];
+    if (allPurgeIds.length === 0) return;
+
+    await purgeExpiredCachedMessages(allPurgeIds);
+    if (removeIds.length > 0) {
+      await deleteCachedMessagesByIds(removeIds);
+    }
+
+    const removeSet = new Set(removeIds);
+    const everyoneMap = new Map(
+      deletedForEveryoneMessages.map((e) => [e.messageId, e.deletedAt ?? new Date().toISOString()]),
+    );
+
+    const updatedTombstones: Array<{ convId: string; item: ChatMessageItem }> = [];
     set((s) => {
       const next: Record<string, ChatMessageItem[]> = {};
+      const nextPreviews = { ...s.conversationPreviews };
       for (const [convId, items] of Object.entries(s.messagesByConversation)) {
-        next[convId] = items.filter((m) => !idSet.has(m.record.id));
+        const filtered = items
+          .filter((m) => !removeSet.has(m.record.id))
+          .map((m) => {
+            const delAt = everyoneMap.get(m.record.id);
+            if (!delAt) return m;
+            const tombItem: ChatMessageItem = {
+              ...m,
+              decrypted: null,
+              record: {
+                ...m.record,
+                envelope: null,
+                deletedAt: delAt,
+                messageMetadata: {
+                  ...m.record.messageMetadata,
+                  isDeletedForEveryone: true,
+                },
+              },
+            };
+            updatedTombstones.push({ convId, item: tombItem });
+            return tombItem;
+          });
+        next[convId] = filtered;
+        const last = filtered[filtered.length - 1] ?? null;
+        nextPreviews[convId] = last ? summarizePreview(last.decrypted, last.record) : 'No messages yet';
       }
-      return { messagesByConversation: next };
+      return { messagesByConversation: next, conversationPreviews: nextPreviews };
     });
+
+    for (const entry of updatedTombstones) {
+      await upsertCachedMessages(entry.convId, [entry.item]);
+    }
   },
 
   handleDisappearingUpdated: ({ conversationId, settings, systemEvent }) => {
@@ -1980,3 +2152,24 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
     }));
   },
 }));
+
+registerMobileSessionCleanup(() => {
+  for (const timer of typingExpiryTimers.values()) {
+    clearTimeout(timer);
+  }
+  typingExpiryTimers.clear();
+  useChatStore.setState({
+    conversations: [],
+    conversationPreviews: {},
+    activeConversationId: null,
+    messagesByConversation: {},
+    systemEventsByConversation: {},
+    hasMoreByConversation: {},
+    loadingMessagesByConversation: {},
+    messagesErrorByConversation: {},
+    typingByConversation: {},
+    presenceByUser: {},
+    identityAlerts: [],
+    offlineQueueCount: 0,
+  });
+});

@@ -56,8 +56,11 @@ module.exports = function withHeyvoNativeCalling(config, options = {}) {
   });
 
   config = withEntitlementsPlist(config, (cfg) => {
-    if (!cfg.modResults['aps-environment']) {
-      cfg.modResults['aps-environment'] = options.apnsEnvironment || 'development';
+    const requestedEnv = options.apnsEnvironment || process.env.EXPO_PUBLIC_APNS_ENV;
+    if (requestedEnv === 'production' || requestedEnv === 'development') {
+      cfg.modResults['aps-environment'] = requestedEnv;
+    } else if (!cfg.modResults['aps-environment']) {
+      cfg.modResults['aps-environment'] = 'development';
     }
     const groups = new Set(cfg.modResults['com.apple.security.application-groups'] || []);
     groups.add('group.com.heyvo.app');
@@ -136,7 +139,8 @@ module.exports = function withHeyvoNativeCalling(config, options = {}) {
       return
     }
     let data = payload.dictionaryPayload
-    let callUUID = (data["callId"] as? String) ?? UUID().uuidString
+    let rawCallId = data["callId"] as? String
+    let callUUID = rawCallId.flatMap { UUID(uuidString: $0)?.uuidString.lowercased() } ?? UUID().uuidString.lowercased()
     let callerName = (data["callerUsername"] as? String) ?? "HEYVO Caller"
     let callType = (data["callType"] as? String) ?? "audio"
     RNCallKeep.reportNewIncomingCall(

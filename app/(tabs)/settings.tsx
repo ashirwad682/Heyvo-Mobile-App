@@ -4,7 +4,7 @@
  */
 import React from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import {
   Activity,
@@ -24,6 +24,7 @@ import {
   GlassCard,
   SettingsAmbientBackground,
 } from '../../src/components/GlassPrimitives';
+import { getFloatingTabBarBottomSpace } from '../../src/components/FloatingGlassTabBar';
 import { useAuthStore } from '../../src/store/useAuthStore';
 import { useThemeStore } from '../../src/store/useThemeStore';
 import { useResponsiveLayout } from '../../src/theme/responsive';
@@ -99,6 +100,7 @@ const SECTIONS = [
 export default function SettingsHubScreen() {
   const router = useRouter();
   const palette = useThemeStore((s) => s.palette);
+  const insets = useSafeAreaInsets();
   const layout = useResponsiveLayout();
   const user = useAuthStore((s) => s.user);
   const deviceId = useAuthStore((s) => s.deviceId);
@@ -109,7 +111,11 @@ export default function SettingsHubScreen() {
         <ScrollView
           contentContainerStyle={[
             styles.scroll,
-            { paddingHorizontal: layout.horizontalPadding, alignItems: 'center' },
+            {
+              paddingHorizontal: layout.horizontalPadding,
+              paddingBottom: getFloatingTabBarBottomSpace(insets.bottom),
+              alignItems: 'center',
+            },
           ]}
         >
           <View style={[styles.container, { maxWidth: 680 }]}>

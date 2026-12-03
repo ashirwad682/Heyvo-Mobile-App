@@ -2,12 +2,13 @@
  * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
  * Proprietary Software — HEYVO Mobile Application.
  */
-import { Platform } from 'react-native';
+import { NativeEventEmitter, NativeModules, Platform } from 'react-native';
 import type { CallStateCheckResponse } from '@aevra/shared';
 import { api } from './api';
 import {
   classifyAudioRouteType,
   normalizeAudioRoutes,
+  toNativeAudioRouteType,
   type AudioOutputRoute,
 } from './callMediaUtils';
 
@@ -15,6 +16,14 @@ let callKeepConfigured = false;
 let callKeepListenersBound = false;
 let activeNativeAudioCallId: string | null = null;
 let lastAudioSpeakerRoute = false;
+
+function getHeyvoAudioRouter(): any {
+  try {
+    return NativeModules?.HeyvoAudioRouter ?? null;
+  } catch {
+    return null;
+  }
+}
 
 function getCallKeep(): any {
   try {
@@ -73,14 +82,31 @@ export async function resetMobileAudioMode(): Promise<void> {
   }
 }
 
-export async function verifyIncomingCallIsActive(callId: string): Promise<CallStateCheckResponse | null> {
+export type CallSessionVerification =
+  | { status: 'active'; data: CallStateCheckResponse }
+  | { status: 'inactive' }
+  | { status: 'error' };
+
+export async function checkCallSessionState(callId: string): Promise<CallSessionVerification> {
   try {
     const res = await api.get<CallStateCheckResponse>(`/calls/${callId}`);
-    if (!res.isActive) return null;
-    return res;
-  } catch {
-    return null;
+    if (!res.isActive) return { status: 'inactive' };
+    return { status: 'active', data: res };
+  } catch (err: any) {
+    if (err?.status === 404 || err?.status === 410) {
+      return { status: 'inactive' };
+    }
+    return { status: 'error' };
   }
+}
+
+export async function verifyIncomingCallIsActive(callId: string): Promise<CallStateCheckResponse | null> {
+  const result = await checkCallSessionState(callId);
+  return result.status === 'active' ? result.data : null;
+}
+
+function normalizeCallUuid(raw: string): string {
+  return String(raw || '').trim().toLowerCase();
 }
 
 export async function setupNativeCallKeep(handlers: {
@@ -88,6 +114,7 @@ export async function setupNativeCallKeep(handlers: {
   onEndCall: (callId: string) => void;
   onToggleMute: (callId: string, muted: boolean) => void;
   onAudioRouteChange?: (output: string, routeType: AudioOutputRoute['type'], callUUID?: string) => void;
+  onShowIncomingCallUi?: (params: { callUUID: string; handle?: string; name?: string }) => void;
 }): Promise<boolean> {
   if (callKeepConfigured) return true;
   const CallKeep = getCallKeep();
@@ -101,6 +128,10 @@ export async function setupNativeCallKeep(handlers: {
         maximumCallGroups: '1',
         maximumCallsPerCallGroup: '1',
         includesCallsInRecents: false,
+        audioSession: {
+          categoryOptions: 0x24,
+          mode: 'AVAudioSessionModeVoiceChat',
+        },
       },
       android: {
         alertTitle: 'Phone Account Permission Required',
@@ -110,20 +141,36 @@ export async function setupNativeCallKeep(handlers: {
         okButton: 'Allow',
         additionalPermissions: [],
         selfManaged: true,
+        foregroundService: {
+          channelId: 'com.heyvo.app.active_call',
+          channelName: 'HEYVO Active Call',
+          notificationTitle: 'HEYVO call in progress',
+          notificationIcon: 'notification_icon',
+        },
       },
     });
 
     if (!callKeepListenersBound && typeof CallKeep.addEventListener === 'function') {
       CallKeep.addEventListener('answerCall', ({ callUUID }: { callUUID: string }) => {
-        handlers.onAnswerCall(callUUID);
+        handlers.onAnswerCall(normalizeCallUuid(callUUID));
       });
       CallKeep.addEventListener('endCall', ({ callUUID }: { callUUID: string }) => {
-        handlers.onEndCall(callUUID);
+        handlers.onEndCall(normalizeCallUuid(callUUID));
       });
       CallKeep.addEventListener(
         'didPerformSetMutedCallAction',
         ({ callUUID, muted }: { callUUID: string; muted: boolean }) => {
-          handlers.onToggleMute(callUUID, muted);
+          handlers.onToggleMute(normalizeCallUuid(callUUID), muted);
+        },
+      );
+      CallKeep.addEventListener(
+        'showIncomingCallUi',
+        ({ callUUID, handle, name }: { callUUID: string; handle?: string; name?: string }) => {
+          handlers.onShowIncomingCallUi?.({
+            callUUID: normalizeCallUuid(callUUID),
+            handle,
+            name,
+          });
         },
       );
       CallKeep.addEventListener(
@@ -131,7 +178,7 @@ export async function setupNativeCallKeep(handlers: {
         ({ output, callUUID }: { output: string; callUUID?: string }) => {
           const routeType = classifyAudioRouteType(undefined, output);
           lastAudioSpeakerRoute = routeType === 'speaker';
-          handlers.onAudioRouteChange?.(output, routeType, callUUID);
+          handlers.onAudioRouteChange?.(output, routeType, callUUID ? normalizeCallUuid(callUUID) : undefined);
         },
       );
       CallKeep.addEventListener('didActivateAudioSession', () => {
@@ -147,6 +194,65 @@ export async function setupNativeCallKeep(handlers: {
       CallKeep.setAvailable(true);
     }
 
+    // Handle cold-start answer/end actions queued before JS mounted (CallKit / Telecom)
+    if (typeof CallKeep.getInitialEvents === 'function') {
+      void Promise.resolve(CallKeep.getInitialEvents())
+        .then((events: Array<{ name?: string; data?: { callUUID?: string } }>) => {
+          if (!Array.isArray(events)) return;
+          for (const evt of events) {
+            const uuid = evt?.data?.callUUID ? normalizeCallUuid(evt.data.callUUID) : '';
+            if (!uuid) continue;
+            if (evt.name === 'RNCallKeepPerformAnswerCallAction') {
+              handlers.onAnswerCall(uuid);
+            } else if (evt.name === 'RNCallKeepPerformEndCallAction') {
+              handlers.onEndCall(uuid);
+            } else if (evt.name === 'RNCallKeepDidDisplayIncomingCall') {
+              handlers.onShowIncomingCallUi?.({ callUUID: uuid });
+            }
+          }
+        })
+        .catch(() => undefined);
+    }
+
+    // Android full-screen incoming call notification action listener + cold-start queue
+    if (Platform.OS === 'android') {
+      const incomingMod = NativeModules?.HeyvoIncomingCall;
+      if (incomingMod) {
+        try {
+          const emitter = new NativeEventEmitter(incomingMod);
+          emitter.addListener(
+            'HeyvoIncomingCallAction',
+            (evt: { action?: string; callId?: string }) => {
+              const uuid = evt?.callId ? normalizeCallUuid(evt.callId) : '';
+              if (!uuid) return;
+              if (evt.action === 'answer') {
+                handlers.onAnswerCall(uuid);
+              } else if (evt.action === 'decline') {
+                handlers.onEndCall(uuid);
+              } else if (evt.action === 'open') {
+                handlers.onShowIncomingCallUi?.({ callUUID: uuid });
+              }
+            },
+          );
+        } catch {}
+        if (typeof incomingMod.consumeInitialCallAction === 'function') {
+          void Promise.resolve(incomingMod.consumeInitialCallAction())
+            .then((evt: { action?: string; callId?: string } | null) => {
+              const uuid = evt?.callId ? normalizeCallUuid(evt.callId) : '';
+              if (!uuid) return;
+              if (evt?.action === 'answer') {
+                handlers.onAnswerCall(uuid);
+              } else if (evt?.action === 'decline') {
+                handlers.onEndCall(uuid);
+              } else if (evt?.action === 'open') {
+                handlers.onShowIncomingCallUi?.({ callUUID: uuid });
+              }
+            })
+            .catch(() => undefined);
+        }
+      }
+    }
+
     callKeepConfigured = true;
     return true;
   } catch {
@@ -160,20 +266,32 @@ export function displayNativeIncomingCall(params: {
   callType: 'audio' | 'video';
 }): void {
   const CallKeep = getCallKeep();
-  if (!CallKeep || typeof CallKeep.displayIncomingCall !== 'function') return;
+  const uuid = normalizeCallUuid(params.callId);
+  if (!uuid) return;
   try {
     // Enforce single authoritative active audio/UI call ID
-    if (activeNativeAudioCallId && activeNativeAudioCallId !== params.callId) {
+    if (activeNativeAudioCallId && activeNativeAudioCallId !== uuid) {
       endNativeCallUi(activeNativeAudioCallId);
     }
-    activeNativeAudioCallId = params.callId;
-    CallKeep.displayIncomingCall(
-      params.callId,
-      params.callerName,
-      params.callerName,
-      'generic',
-      params.callType === 'video',
-    );
+    activeNativeAudioCallId = uuid;
+
+    if (Platform.OS === 'android') {
+      NativeModules?.HeyvoIncomingCall?.showIncomingCallNotification?.(
+        uuid,
+        params.callerName,
+        params.callType,
+      );
+    }
+
+    if (CallKeep && typeof CallKeep.displayIncomingCall === 'function') {
+      CallKeep.displayIncomingCall(
+        uuid,
+        params.callerName,
+        params.callerName,
+        'generic',
+        params.callType === 'video',
+      );
+    }
   } catch {
     // Fallback gracefully to in-app overlay
   }
@@ -186,13 +304,14 @@ export function reportNativeOutgoingCall(params: {
   hasVideo: boolean;
 }): void {
   const CallKeep = getCallKeep();
-  if (!CallKeep || typeof CallKeep.startCall !== 'function') return;
+  const uuid = normalizeCallUuid(params.callId);
+  if (!CallKeep || typeof CallKeep.startCall !== 'function' || !uuid) return;
   try {
-    if (activeNativeAudioCallId && activeNativeAudioCallId !== params.callId) {
+    if (activeNativeAudioCallId && activeNativeAudioCallId !== uuid) {
       endNativeCallUi(activeNativeAudioCallId);
     }
-    activeNativeAudioCallId = params.callId;
-    CallKeep.startCall(params.callId, params.handle, params.calleeName, 'generic', params.hasVideo);
+    activeNativeAudioCallId = uuid;
+    CallKeep.startCall(uuid, params.handle, params.calleeName, 'generic', params.hasVideo);
   } catch {
     // Ignore when native phone account isn't active on simulator
   }
@@ -200,10 +319,17 @@ export function reportNativeOutgoingCall(params: {
 
 export function reportNativeCallConnected(callId: string): void {
   const CallKeep = getCallKeep();
+  const uuid = normalizeCallUuid(callId);
+  if (!uuid) return;
+  if (Platform.OS === 'android') {
+    try {
+      NativeModules?.HeyvoIncomingCall?.cancelIncomingCallNotification?.(uuid);
+    } catch {}
+  }
   if (!CallKeep || typeof CallKeep.setCurrentCallActive !== 'function') return;
   try {
-    activeNativeAudioCallId = callId;
-    CallKeep.setCurrentCallActive(callId);
+    activeNativeAudioCallId = uuid;
+    CallKeep.setCurrentCallActive(uuid);
   } catch {
     // Ignore
   }
@@ -211,20 +337,109 @@ export function reportNativeCallConnected(callId: string): void {
 
 export function endNativeCallUi(callId: string): void {
   const CallKeep = getCallKeep();
-  if (activeNativeAudioCallId === callId) {
+  const uuid = normalizeCallUuid(callId);
+  if (activeNativeAudioCallId === uuid) {
     activeNativeAudioCallId = null;
+  }
+  if (!uuid) return;
+  if (Platform.OS === 'android') {
+    try {
+      NativeModules?.HeyvoIncomingCall?.cancelIncomingCallNotification?.(uuid);
+    } catch {}
   }
   if (!CallKeep) return;
   try {
     if (typeof CallKeep.endCall === 'function') {
-      CallKeep.endCall(callId);
+      CallKeep.endCall(uuid);
     }
   } catch {
     // Ignore
   }
 }
 
+export async function startNativeCallAudioSession(options: {
+  preferSpeaker: boolean;
+  isVideo: boolean;
+}): Promise<AudioOutputRoute[]> {
+  const router = getHeyvoAudioRouter();
+  if (router && typeof router.startAudioSession === 'function') {
+    try {
+      const payload = await router.startAudioSession(options.preferSpeaker, options.isVideo);
+      if (Array.isArray(payload?.routes)) {
+        const routes = normalizeAudioRoutes(payload.routes, options.preferSpeaker);
+        const selected = routes.find((r) => r.selected);
+        lastAudioSpeakerRoute = selected ? selected.type === 'speaker' : options.preferSpeaker;
+        return routes;
+      }
+    } catch {
+      // Fall through to expo-audio fallback
+    }
+  }
+  await applyMobileAudioMode(options.preferSpeaker);
+  return getAvailableAudioRoutes(options.preferSpeaker);
+}
+
+export async function stopNativeCallAudioSession(): Promise<void> {
+  const router = getHeyvoAudioRouter();
+  if (router && typeof router.stopAudioSession === 'function') {
+    try {
+      await router.stopAudioSession();
+    } catch {
+      // Best-effort native audio release
+    }
+  }
+  await resetMobileAudioMode();
+}
+
+export function subscribeNativeAudioRoutes(
+  callback: (payload: {
+    activeType: AudioOutputRoute['type'];
+    activeName: string;
+    routes: AudioOutputRoute[];
+  }) => void,
+): () => void {
+  const router = getHeyvoAudioRouter();
+  if (!router) return () => {};
+  try {
+    const emitter = new NativeEventEmitter(router);
+    const sub = emitter.addListener('HeyvoAudioRoutesChanged', (raw: any) => {
+      const activeType = classifyAudioRouteType(raw?.activeType, raw?.activeName);
+      const routes = Array.isArray(raw?.routes)
+        ? normalizeAudioRoutes(raw.routes, activeType === 'speaker')
+        : [];
+      const selected = routes.find((r) => r.selected);
+      const resolvedType = selected?.type ?? activeType;
+      const resolvedName = raw?.activeName ?? selected?.name ?? 'Phone Earpiece';
+      lastAudioSpeakerRoute = resolvedType === 'speaker';
+      callback({
+        activeType: resolvedType,
+        activeName: resolvedName,
+        routes,
+      });
+    });
+    return () => {
+      try {
+        sub.remove();
+      } catch {}
+    };
+  } catch {
+    return () => {};
+  }
+}
+
 export async function getAvailableAudioRoutes(speakerFallback = false): Promise<AudioOutputRoute[]> {
+  const router = getHeyvoAudioRouter();
+  if (router && typeof router.getAudioRoutes === 'function') {
+    try {
+      const payload = await router.getAudioRoutes();
+      if (Array.isArray(payload?.routes)) {
+        return normalizeAudioRoutes(payload.routes, speakerFallback);
+      }
+    } catch {
+      // Fall through to CallKeep / software descriptors
+    }
+  }
+
   const CallKeep = getCallKeep();
   if (CallKeep && typeof CallKeep.getAudioRoutes === 'function') {
     try {
@@ -244,17 +459,40 @@ export async function setNativeCallAudioRoute(
   route: AudioOutputRoute | string,
 ): Promise<boolean> {
   const targetName = typeof route === 'string' ? route : route.name;
+  const targetId = typeof route === 'string' ? undefined : route.id;
   const targetType =
     typeof route === 'string' ? classifyAudioRouteType(undefined, route) : route.type;
   const speakerOn = targetType === 'speaker';
+  lastAudioSpeakerRoute = speakerOn;
 
-  await applyMobileAudioMode(speakerOn);
+  const router = getHeyvoAudioRouter();
+  if (router && typeof router.selectAudioRoute === 'function') {
+    try {
+      const nativeType = toNativeAudioRouteType(targetType);
+      const res = await router.selectAudioRoute(nativeType, targetId ?? null);
+      if (res?.selected !== false) {
+        return true;
+      }
+    } catch {
+      // Fall through to legacy CallKeep/expo-audio fallback
+    }
+  }
+
+  if (targetType === 'speaker' || targetType === 'earpiece') {
+    await applyMobileAudioMode(speakerOn);
+  }
 
   const CallKeep = getCallKeep();
   if (!CallKeep) return true;
   try {
     if (typeof CallKeep.setAudioRoute === 'function' && targetName) {
-      await CallKeep.setAudioRoute(callId, targetName);
+      const callKeepName =
+        targetType === 'speaker'
+          ? 'Speaker'
+          : targetType === 'bluetooth'
+            ? 'Bluetooth'
+            : targetName;
+      await CallKeep.setAudioRoute(callId, callKeepName);
       return true;
     }
   } catch {
@@ -273,6 +511,13 @@ export async function setNativeCallAudioRoute(
 }
 
 export function setNativeCallAudioRouteSpeaker(callId: string, speakerOn: boolean): void {
+  lastAudioSpeakerRoute = speakerOn;
+  const router = getHeyvoAudioRouter();
+  if (router && typeof router.selectAudioRoute === 'function') {
+    void router.selectAudioRoute(speakerOn ? 'Speaker' : 'Phone', null).catch(() => undefined);
+    return;
+  }
+
   void applyMobileAudioMode(speakerOn);
   const CallKeep = getCallKeep();
   if (!CallKeep || typeof CallKeep.toggleAudioRouteSpeaker !== 'function') return;

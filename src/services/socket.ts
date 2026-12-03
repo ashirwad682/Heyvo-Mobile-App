@@ -17,9 +17,14 @@ let refreshingSocketAuth = false;
 let onReconnectCallback: (() => void) | null = null;
 let onSocketCreatedCallback: ((sock: Socket) => void) | null = null;
 let onForegroundResumeCallback: (() => void) | null = null;
+let onSessionRevokedCallback: ((reason: string) => void) | null = null;
 
 export function setSocketReconnectHandler(cb: (() => void) | null): void {
   onReconnectCallback = cb;
+}
+
+export function setSessionRevokedHandler(cb: ((reason: string) => void) | null): void {
+  onSessionRevokedCallback = cb;
 }
 
 export function setOnSocketCreatedHandler(cb: ((sock: Socket) => void) | null): void {
@@ -48,7 +53,7 @@ export function connectSocket(accessToken: string): Socket {
 
   const url = getSocketBaseUrl();
   const nextSocket = io(url, {
-    transports: ['polling', 'websocket'],
+    transports: ['websocket', 'polling'],
     auth: { token: accessToken },
     reconnection: true,
     reconnectionAttempts: Infinity,
@@ -62,8 +67,19 @@ export function connectSocket(accessToken: string): Socket {
     onReconnectCallback?.();
   });
 
+  nextSocket.on('auth:revoked', (payload?: { reason?: string }) => {
+    disconnectSocket();
+    onSessionRevokedCallback?.(payload?.reason ?? 'session_revoked');
+  });
+
   nextSocket.on('connect_error', async (err) => {
     const msg = err?.message ?? '';
+    if (msg === 'SESSION_REVOKED') {
+      disconnectSocket();
+      onSessionRevokedCallback?.('session_revoked');
+      return;
+    }
+
     if (
       !refreshingSocketAuth &&
       (msg === 'UNAUTHENTICATED' || msg === 'SESSION_INVALID' || msg === 'AUTH_FAILED')
@@ -89,7 +105,8 @@ export function connectSocket(accessToken: string): Socket {
 
   if (!appStateSub) {
     appStateSub = AppState.addEventListener('change', (state: AppStateStatus) => {
-      const isCallActive = Boolean(useCallStore.getState().activeCall);
+      const callStoreState = useCallStore.getState();
+      const isCallActive = Boolean(callStoreState.activeCall || callStoreState.incomingCall);
       const isOnline = useNetworkStore.getState().isConnected;
 
       if (state === 'active') {
@@ -105,8 +122,6 @@ export function connectSocket(accessToken: string): Socket {
           }
           if (!socket.connected) {
             socket.connect();
-          } else {
-            socket.emit('user:presence', { userIds: [] });
           }
         }
         onForegroundResumeCallback?.();
@@ -116,7 +131,8 @@ export function connectSocket(accessToken: string): Socket {
         if (!isCallActive && !backgroundDisconnectTimer) {
           backgroundDisconnectTimer = setTimeout(() => {
             backgroundDisconnectTimer = null;
-            const callNow = Boolean(useCallStore.getState().activeCall);
+            const currentCallState = useCallStore.getState();
+            const callNow = Boolean(currentCallState.activeCall || currentCallState.incomingCall);
             if (!callNow && AppState.currentState === 'background' && socket?.connected) {
               try {
                 socket.disconnect();

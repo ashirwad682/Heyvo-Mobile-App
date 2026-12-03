@@ -18,6 +18,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { usePathname } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { BlurView } from 'expo-blur';
 import * as Haptics from 'expo-haptics';
@@ -68,6 +69,7 @@ const KEYPAD_ROWS: Array<Array<{ digit: string; sub: string }>> = [
 ];
 
 export function AppLockOverlay() {
+  const pathname = usePathname();
   const palette = useThemeStore((s) => s.palette);
   const layout = useResponsiveLayout();
   const user = useAuthStore((s) => s.user);
@@ -116,7 +118,7 @@ export function AppLockOverlay() {
     if (!isLocked || !isAuthenticated || !isSetupComplete) return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => true);
     return () => sub.remove();
-  }, [isLocked, isAuthenticated, isSetupComplete]);
+  }, [isLocked, isAuthenticated, isSetupComplete, pathname]);
 
   useEffect(() => {
     void hasAppLockPin().then(setHasPinConfigured);

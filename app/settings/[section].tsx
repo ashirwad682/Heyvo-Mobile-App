@@ -19,7 +19,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
 import {
   Activity,
   ArrowLeft,
@@ -109,6 +109,8 @@ const TABLET_SECTION_TABS = [
 export default function SettingsSectionScreen() {
   const { section } = useLocalSearchParams<{ section: string }>();
   const router = useRouter();
+  const isHydrated = useAuthStore((s) => s.isHydrated);
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const palette = useThemeStore((s) => s.palette);
   const layout = useResponsiveLayout();
 
@@ -123,6 +125,9 @@ export default function SettingsSectionScreen() {
     });
     return () => sub.remove();
   }, [router]);
+
+  if (!isHydrated) return null;
+  if (!isAuthenticated) return <Redirect href="/(auth)/welcome" />;
 
   return (
     <SettingsAmbientBackground>

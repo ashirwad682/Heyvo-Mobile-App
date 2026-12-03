@@ -12,6 +12,7 @@ import type {
 } from '@aevra/shared';
 import { create } from 'zustand';
 import { api } from '../services/api';
+import { registerMobileSessionCleanup } from '../services/sessionCleanup';
 
 const EMPTY_COUNTS: CallLogCounts = {
   all: 0,
@@ -169,10 +170,9 @@ export const useCallLogStore = create<CallLogState>((set, get) => ({
     }));
   },
 
-  bulkDeleteLogs: async (filter, search) => {
+  bulkDeleteLogs: async (filter, _search) => {
     const res = await api.post<BulkDeleteCallLogsResponse>('/call-logs/bulk-delete', {
       filter,
-      ...(search?.trim() ? { search: search.trim() } : {}),
     });
     const deletedSet = new Set(res.deletedIds);
     set((state) => ({
@@ -227,3 +227,15 @@ export const useCallLogStore = create<CallLogState>((set, get) => ({
     }));
   },
 }));
+
+registerMobileSessionCleanup(() => {
+  useCallLogStore.setState({
+    logs: [],
+    counts: EMPTY_COUNTS,
+    missedCount: 0,
+    total: 0,
+    hasMore: false,
+    loading: false,
+    error: null,
+  });
+});

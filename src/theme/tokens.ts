@@ -77,7 +77,7 @@ export const LIGHT_PALETTE: HeyvoPalette = {
   accentIndigo: '#4F46E5',
   focusRing: 'rgba(43, 127, 255, 0.24)',
   outBubbleGradient: ['#2563EB', '#4F46E5'],
-  callBgGradient: ['#060914', '#0F1B3D', '#090D1A'],
+  callBgGradient: ['#F7FAFF', '#F2F7FE', '#EBF3FD'],
   vaultBgGradient: ['#050814', '#0C1636', '#0A1024'],
   bgGradient: ['#F8FAFC', '#F1F5FB', '#EAEFF8'],
   statusBarStyle: 'dark',

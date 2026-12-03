@@ -18,6 +18,8 @@
 		BB2F792D24A3F905000567C9 /* Expo.plist in Resources */ = {isa = PBXBuildFile; fileRef = BB2F792C24A3F905000567C9 /* Expo.plist */; };
 		F11748422D0307B40044C1D9 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11748412D0307B40044C1D9 /* AppDelegate.swift */; };
 		F11748442D0307B40044C1D9 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11748432D0307B40044C1D9 /* SceneDelegate.swift */; };
+		A9C010022D0400010044C1D9 /* HeyvoAudioRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9C010012D0400010044C1D9 /* HeyvoAudioRouter.swift */; };
+		A9C010042D0400010044C1D9 /* HeyvoAudioRouterBridge.m in Sources */ = {isa = PBXBuildFile; fileRef = A9C010032D0400010044C1D9 /* HeyvoAudioRouterBridge.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -64,6 +66,8 @@
 		F11748412D0307B40044C1D9 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppDelegate.swift; path = HEYVO/AppDelegate.swift; sourceTree = "<group>"; };
 		F11748432D0307B40044C1D9 /* SceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SceneDelegate.swift; path = HEYVO/SceneDelegate.swift; sourceTree = "<group>"; };
 		F11748442D0722820044C1D9 /* HEYVO-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = "HEYVO-Bridging-Header.h"; path = "HEYVO/HEYVO-Bridging-Header.h"; sourceTree = "<group>"; };
+		A9C010012D0400010044C1D9 /* HeyvoAudioRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = HeyvoAudioRouter.swift; path = HEYVO/HeyvoAudioRouter.swift; sourceTree = "<group>"; };
+		A9C010032D0400010044C1D9 /* HeyvoAudioRouterBridge.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = HeyvoAudioRouterBridge.m; path = HEYVO/HeyvoAudioRouterBridge.m; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -92,6 +96,8 @@
 				F11748412D0307B40044C1D9 /* AppDelegate.swift */,
 				F11748432D0307B40044C1D9 /* SceneDelegate.swift */,
 				F11748442D0722820044C1D9 /* HEYVO-Bridging-Header.h */,
+				A9C010012D0400010044C1D9 /* HeyvoAudioRouter.swift */,
+				A9C010032D0400010044C1D9 /* HeyvoAudioRouterBridge.m */,
 				BB2F792B24A3F905000567C9 /* Supporting */,
 				13B07FB51A68108700A75B9A /* Images.xcassets */,
 				13B07FB61A68108700A75B9A /* Info.plist */,
@@ -469,6 +475,8 @@
 			files = (
 				F11748422D0307B40044C1D9 /* AppDelegate.swift in Sources */,
 				F11748442D0307B40044C1D9 /* SceneDelegate.swift in Sources */,
+				A9C010022D0400010044C1D9 /* HeyvoAudioRouter.swift in Sources */,
+				A9C010042D0400010044C1D9 /* HeyvoAudioRouterBridge.m in Sources */,
 				AF0F04AAA5E1A54718D82CC8 /* ExpoModulesProvider.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -500,7 +508,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_ENTITLEMENTS = HEYVO/HEYVO.entitlements;
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				ENABLE_BITCODE = NO;
 				INFOPLIST_FILE = HEYVO/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
@@ -509,7 +517,7 @@
 					"@executable_path/Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 13.4;
-				MARKETING_VERSION = 2.1.0;
+				MARKETING_VERSION = 2.2.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-ObjC",
@@ -533,7 +541,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_ENTITLEMENTS = HEYVO/HEYVO.entitlements;
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				ENABLE_BITCODE = NO;
 				INFOPLIST_FILE = HEYVO/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
@@ -542,7 +550,7 @@
 					"@executable_path/Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 13.4;
-				MARKETING_VERSION = 2.1.0;
+				MARKETING_VERSION = 2.2.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-ObjC",
@@ -564,11 +572,11 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_ENTITLEMENTS = HEYVOBroadcastExtension/HEYVOBroadcastExtension.entitlements;
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = HEYVOBroadcastExtension/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
-				MARKETING_VERSION = 2.1.0;
+				MARKETING_VERSION = 2.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.heyvo.app.BroadcastExtension;
 				PRODUCT_MODULE_NAME = HEYVOBroadcastExtension;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -720,11 +728,11 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_ENTITLEMENTS = HEYVOBroadcastExtension/HEYVOBroadcastExtension.entitlements;
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = HEYVOBroadcastExtension/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
-				MARKETING_VERSION = 2.1.0;
+				MARKETING_VERSION = 2.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.heyvo.app.BroadcastExtension;
 				PRODUCT_MODULE_NAME = HEYVOBroadcastExtension;
 				PRODUCT_NAME = "$(TARGET_NAME)";

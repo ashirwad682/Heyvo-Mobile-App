@@ -11,9 +11,12 @@ import {
   getSocket,
   setOnForegroundResumeHandler,
   setOnSocketCreatedHandler,
+  setSessionRevokedHandler,
   setSocketReconnectHandler,
   updateSocketAuthToken,
 } from './socket';
+
+let activeNavigateHandler: ((href: string) => void) | null = null;
 import { setupNativeCallKeep } from './nativeCallBridge';
 import {
   syncPendingIosVoipToken,
@@ -68,6 +71,8 @@ const REALTIME_SOCKET_EVENTS = [
   'call:peer_muted',
   'call:mute_synced',
   'call:peer_screen_share',
+  'call:video_upgrade_requested',
+  'call:video_upgrade_responded',
   'webrtc:offer',
   'webrtc:answer',
   'webrtc:ice-candidate',
@@ -82,10 +87,11 @@ let netInfoUnsub: (() => void) | null = null;
 let notifTapSub: Notifications.EventSubscription | null = null;
 let notifRecvSub: Notifications.EventSubscription | null = null;
 let lastSyncTriggerAt = 0;
+let lastOnlineState: boolean | null = null;
 
 function performRealtimeSync(force = false): void {
   const now = Date.now();
-  if (!force && now - lastSyncTriggerAt < 900) return;
+  if (!force && now - lastSyncTriggerAt < 2500) return;
   lastSyncTriggerAt = now;
 
   if (!useAuthStore.getState().isAuthenticated) return;
@@ -262,6 +268,12 @@ function attachSocketListeners(sock: Socket): void {
   sock.on('call:peer_screen_share', (data) => {
     useCallStore.getState().handlePeerScreenShareEvent(data);
   });
+  sock.on('call:video_upgrade_requested', (data) => {
+    useCallStore.getState().handleVideoUpgradeRequested(data);
+  });
+  sock.on('call:video_upgrade_responded', (data) => {
+    void useCallStore.getState().handleVideoUpgradeResponded(data);
+  });
   sock.on('webrtc:offer', (data) => {
     void useCallStore.getState().handleRemoteOffer(data);
   });
@@ -285,8 +297,13 @@ function attachSocketListeners(sock: Socket): void {
 }
 
 export function bindRealtimeEvents(onNavigate: (href: string) => void): () => void {
+  activeNavigateHandler = onNavigate;
   setOnTokensRefreshedHandler((freshToken) => {
     updateSocketAuthToken(freshToken);
+  });
+
+  setSessionRevokedHandler((reason) => {
+    void useAuthStore.getState().forceClearSession(reason);
   });
 
   setOnSocketCreatedHandler((sock) => {
@@ -302,6 +319,7 @@ export function bindRealtimeEvents(onNavigate: (href: string) => void): () => vo
 
   setSocketReconnectHandler(() => {
     performRealtimeSync(true);
+    void useCallStore.getState().recoverActiveCall();
   });
 
   setOnForegroundResumeHandler(() => {
@@ -316,7 +334,7 @@ export function bindRealtimeEvents(onNavigate: (href: string) => void): () => vo
         void useCallStore.getState().acceptIncomingCall(callId).then(() => {
           const active = useCallStore.getState().activeCall;
           if (active) {
-            onNavigate(`/call/${active.callType}/${active.callId}`);
+            activeNavigateHandler?.(`/call/${active.callType}/${active.callId}`);
           }
         });
       },
@@ -337,11 +355,16 @@ export function bindRealtimeEvents(onNavigate: (href: string) => void): () => vo
       onAudioRouteChange: (output, routeType) => {
         useCallStore.getState().handleAudioRouteChanged(output, routeType);
       },
+      onShowIncomingCallUi: ({ callUUID }) => {
+        void useCallStore.getState().handlePushIncomingCall(callUUID);
+      },
     });
 
     netInfoUnsub = NetInfo.addEventListener((state) => {
       const online = Boolean(state.isConnected && state.isInternetReachable !== false);
-      if (online) {
+      const transitionedOnline = lastOnlineState === false && online;
+      lastOnlineState = online;
+      if (transitionedOnline) {
         performRealtimeSync(false);
       }
     });

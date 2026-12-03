@@ -3,13 +3,17 @@
  * Proprietary Software — HEYVO Mobile Application.
  */
 import 'react-native-get-random-values';
-import React, { useEffect } from 'react';
-import { Appearance, AppState } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { Appearance, AppState, View } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import {
+  SafeAreaInsetsContext,
+  SafeAreaProvider,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
 import { ActiveCallBanner } from '../src/components/ActiveCallBanner';
 import { AppLockOverlay } from '../src/components/AppLockOverlay';
 import { AppUpdateModal } from '../src/components/AppUpdateModal';
@@ -128,30 +132,52 @@ export default function RootLayout() {
     <GestureHandlerRootView style={{ flex: 1, backgroundColor: palette.bgPrimary }}>
       <SafeAreaProvider>
         <StatusBar style={palette.statusBarStyle} />
-        <ActiveCallBanner />
-        <Stack
-          screenOptions={{
-            headerShown: false,
-            gestureEnabled: true,
-            contentStyle: { backgroundColor: palette.bgPrimary },
-          }}
-        >
-          <Stack.Screen name="index" />
-          <Stack.Screen name="(auth)" />
-          <Stack.Screen name="(tabs)" />
-          <Stack.Screen name="chat/[conversationId]" />
-          <Stack.Screen name="call/[type]/[callId]" options={{ presentation: 'fullScreenModal' }} />
-          <Stack.Screen name="calls/[callLogId]" />
-          <Stack.Screen name="account" />
-          <Stack.Screen name="help" />
-          <Stack.Screen name="settings/[section]" />
-        </Stack>
-        <IncomingCallOverlay />
-        <AppUpdateModal />
-        <PrivacyCurtainOverlay />
-        <AppLockOverlay />
-        <FirstTimeSecuritySetupModal />
+        <RootShellContainer />
       </SafeAreaProvider>
     </GestureHandlerRootView>
+  );
+}
+
+function RootShellContainer() {
+  const palette = useThemeStore((s) => s.palette);
+  const insets = useSafeAreaInsets();
+  const [compactBannerReserved, setCompactBannerReserved] = useState(false);
+
+  return (
+    <View style={{ flex: 1 }}>
+      <ActiveCallBanner onCompactLayoutChange={setCompactBannerReserved} />
+      <SafeAreaInsetsContext.Provider
+        value={{
+          ...insets,
+          top: compactBannerReserved ? 4 : insets.top,
+        }}
+      >
+        <View style={{ flex: 1 }}>
+          <Stack
+            screenOptions={{
+              headerShown: false,
+              gestureEnabled: true,
+              contentStyle: { backgroundColor: palette.bgPrimary },
+            }}
+          >
+            <Stack.Screen name="index" />
+            <Stack.Screen name="(auth)" />
+            <Stack.Screen name="(tabs)" />
+            <Stack.Screen name="chat/[conversationId]" />
+            <Stack.Screen name="call/[type]/[callId]" options={{ presentation: 'fullScreenModal' }} />
+            <Stack.Screen name="calls/[callLogId]" />
+            <Stack.Screen name="account" />
+            <Stack.Screen name="contacts" />
+            <Stack.Screen name="help" />
+            <Stack.Screen name="settings/[section]" />
+          </Stack>
+        </View>
+      </SafeAreaInsetsContext.Provider>
+      <IncomingCallOverlay />
+      <AppUpdateModal />
+      <PrivacyCurtainOverlay />
+      <AppLockOverlay />
+      <FirstTimeSecuritySetupModal />
+    </View>
   );
 }

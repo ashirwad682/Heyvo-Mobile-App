@@ -26,6 +26,8 @@ class MainApplication : Application(), ReactApplication {
           // add(MyReactNativePackage())
           add(HeyvoAppUpdatePackage())
           add(HeyvoPictureInPicturePackage())
+          add(HeyvoIncomingCallPackage())
+          add(HeyvoAudioRouterPackage())
         }
     )
   }

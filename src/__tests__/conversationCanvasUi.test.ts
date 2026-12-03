@@ -42,4 +42,27 @@ describe('Mobile Conversation Page Animated Doodle Wallpaper & Translucent Contr
     expect(threadSrc).toContain("rgba(136, 179, 250, 0.52)");
     expect(threadSrc).toContain('Send or long press for voice note');
   });
+
+  it('matches website Chats list UI colors, frosted transparency, badges, and pastel soft avatars', () => {
+    const chatsSrc = fs.readFileSync(
+      path.join(MOBILE_ROOT, 'app/(tabs)/chats.tsx'),
+      'utf8',
+    );
+    const glassSrc = fs.readFileSync(
+      path.join(MOBILE_ROOT, 'src/components/GlassPrimitives.tsx'),
+      'utf8',
+    );
+
+    expect(chatsSrc).toContain('Chats');
+    expect(chatsSrc).toContain('countPill');
+    expect(chatsSrc).toContain('Search chats or find @username / phone…');
+    expect(chatsSrc).toContain('All (${conversations.length})');
+    expect(chatsSrc).toContain('Start encrypted conversation');
+    expect(chatsSrc).toContain('Delete all conversations');
+    expect(chatsSrc).toContain('variant="soft"');
+    expect(chatsSrc).toContain('SettingsAmbientBackground');
+    expect(glassSrc).toContain('SettingsAmbientBackground');
+    expect(glassSrc).toContain('ambientGlowBottom');
+    expect(glassSrc).toContain("variant = 'solid'");
+  });
 });

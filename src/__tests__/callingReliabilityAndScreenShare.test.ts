@@ -201,6 +201,46 @@ describe('Calling Reliability, Ringing State Machine & Screen Sharing', () => {
     expect(rtcSrc).toContain('stopScreenShare');
     expect(realtimeSrc).toContain("'call:ringing'");
     expect(realtimeSrc).toContain("'call:peer_screen_share'");
+    expect(realtimeSrc).toContain("'call:video_upgrade_requested'");
+    expect(realtimeSrc).toContain("'call:video_upgrade_responded'");
+    expect(rtcSrc).toContain('upgradeAudioToVideo');
     expect(webStore).toContain('getDisplayMedia');
+    expect(webStore).toContain('requestVideoUpgrade');
+    expect(webStore).toContain('acceptVideoUpgrade');
+    expect(webStore).toContain('declineVideoUpgrade');
+  });
+
+  it('wires backend video upgrade signaling and session callType promotion across socket + REST', () => {
+    const serverSrc = fs.readFileSync(
+      path.join(repoRoot, 'server/src/sockets/socketServer.ts'),
+      'utf8',
+    );
+    const controllerSrc = fs.readFileSync(
+      path.join(repoRoot, 'server/src/controllers/calls.controller.ts'),
+      'utf8',
+    );
+    const routesSrc = fs.readFileSync(
+      path.join(repoRoot, 'server/src/routes/calls.routes.ts'),
+      'utf8',
+    );
+    const sessionSrc = fs.readFileSync(
+      path.join(repoRoot, 'server/src/services/callSession.service.ts'),
+      'utf8',
+    );
+    const coordinatorSrc = fs.readFileSync(
+      path.join(repoRoot, 'client/src/components/calls/CallRouteCoordinator.tsx'),
+      'utf8',
+    );
+
+    expect(sessionSrc).toContain('export async function upgradeCallToVideo');
+    expect(serverSrc).toContain("socket.on('call:video_upgrade_request'");
+    expect(serverSrc).toContain("socket.on('call:video_upgrade_response'");
+    expect(serverSrc).toContain("'call:video_upgrade_requested'");
+    expect(serverSrc).toContain("'call:video_upgrade_responded'");
+    expect(controllerSrc).toContain('postVideoUpgradeRequest');
+    expect(controllerSrc).toContain('postVideoUpgradeRespond');
+    expect(routesSrc).toContain("'/video-upgrade/request'");
+    expect(routesSrc).toContain("'/video-upgrade/respond'");
+    expect(coordinatorSrc).toContain('upgradedAudioToVideoOnCallScreen');
   });
 });

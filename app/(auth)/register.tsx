@@ -292,7 +292,15 @@ export default function RegisterScreen() {
             <View style={[styles.container, { maxWidth: layout.maxFormWidth }]}>
               {step < 3 ? (
                 <Pressable
-                  onPress={() => (step === 2 ? setStep(1) : router.back())}
+                  onPress={() => {
+                    if (step === 2) {
+                      setStep(1);
+                    } else if (router.canGoBack()) {
+                      router.back();
+                    } else {
+                      router.replace('/(auth)/welcome');
+                    }
+                  }}
                   style={({ pressed }) => [styles.backRow, { opacity: pressed ? 0.72 : 1 }]}
                   hitSlop={8}
                 >

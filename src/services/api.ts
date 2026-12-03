@@ -21,9 +21,14 @@ export class ApiError extends Error {
 
 let inMemoryAccessToken: string | null = null;
 let inMemoryRefreshToken: string | null = null;
-let refreshPromise: Promise<boolean> | null = null;
+let refreshPromise: Promise<'refreshed' | 'revoked' | 'transient'> | null = null;
+let mobileAuthEpoch = 0;
 let onUnauthorizedCallback: ((reason: string) => void) | null = null;
 let onTokensRefreshedCallback: ((accessToken: string) => void) | null = null;
+
+export function bumpMobileAuthEpoch(): void {
+  mobileAuthEpoch++;
+}
 
 export function setApiUnauthorizedHandler(cb: ((reason: string) => void) | null): void {
   onUnauthorizedCallback = cb;
@@ -47,6 +52,7 @@ export async function hydrateAuthTokens(): Promise<{
 }
 
 export async function persistAuthTokens(accessToken: string, refreshToken: string): Promise<void> {
+  mobileAuthEpoch++;
   inMemoryAccessToken = accessToken;
   inMemoryRefreshToken = refreshToken;
   await Promise.all([
@@ -56,6 +62,7 @@ export async function persistAuthTokens(accessToken: string, refreshToken: strin
 }
 
 export async function clearPersistedAuthTokens(): Promise<void> {
+  mobileAuthEpoch++;
   inMemoryAccessToken = null;
   inMemoryRefreshToken = null;
   await Promise.all([
@@ -120,43 +127,58 @@ async function fetchWithTimeout(url: string, init: RequestInit, retries = 2): Pr
   }
 }
 
-async function refreshTokensInternal(): Promise<boolean> {
+async function refreshTokensInternal(): Promise<'refreshed' | 'revoked' | 'transient'> {
   if (refreshPromise) return refreshPromise;
 
+  const startEpoch = mobileAuthEpoch;
   refreshPromise = (async () => {
     try {
       const rt = inMemoryRefreshToken ?? (await secureStore.getItem(REFRESH_TOKEN_KEY));
-      if (!rt) return false;
+      if (!rt) return 'revoked';
 
-      const res = await fetchWithTimeout(`${getApiBaseUrl()}/auth/refresh`, {
-        method: 'POST',
-        credentials: 'omit',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
+      // Never auto-retry refresh token rotation inside fetchWithTimeout
+      const res = await fetchWithTimeout(
+        `${getApiBaseUrl()}/auth/refresh`,
+        {
+          method: 'POST',
+          credentials: 'omit',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({ refreshToken: rt }),
         },
-        body: JSON.stringify({ refreshToken: rt }),
-      });
+        0,
+      );
+
+      if (startEpoch !== mobileAuthEpoch) {
+        return 'transient';
+      }
 
       if (!res.ok) {
         // Only clear tokens if the server explicitly rejected the credentials with 401/403 (revoked/invalid)
         // If the server responded with 5xx or transient error, NEVER wipe persistent credentials
         if (res.status === 401 || res.status === 403) {
           await clearPersistedAuthTokens();
+          return 'revoked';
         }
-        return false;
+        return 'transient';
       }
 
       const data = (await res.json()) as { accessToken?: string; refreshToken?: string };
       if (!data.accessToken || !data.refreshToken) {
-        return false;
+        return 'transient';
+      }
+
+      if (startEpoch !== mobileAuthEpoch) {
+        return 'transient';
       }
 
       await persistAuthTokens(data.accessToken, data.refreshToken);
       onTokensRefreshedCallback?.(data.accessToken);
-      return true;
+      return 'refreshed';
     } catch {
-      return false;
+      return 'transient';
     } finally {
       refreshPromise = null;
     }
@@ -166,7 +188,11 @@ async function refreshTokensInternal(): Promise<boolean> {
 }
 
 export async function refreshAuthSession(): Promise<boolean> {
-  return refreshTokensInternal();
+  return (await refreshTokensInternal()) === 'refreshed';
+}
+
+function generateIdempotencyKey(): string {
+  return `m_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
 async function request<T>(
@@ -174,6 +200,7 @@ async function request<T>(
   init: RequestInit & { auth?: boolean; skipRefresh?: boolean } = {},
 ): Promise<T> {
   const { auth = true, skipRefresh = false, headers: customHeaders, ...rest } = init;
+  const method = (rest.method ?? 'GET').toUpperCase();
   const headers: Record<string, string> = {
     Accept: 'application/json',
     ...(!(rest.body instanceof Uint8Array || rest.body instanceof ArrayBuffer)
@@ -182,10 +209,15 @@ async function request<T>(
     ...(customHeaders as Record<string, string> | undefined),
   };
 
+  if (['POST', 'PATCH', 'DELETE'].includes(method) && !headers['X-Idempotency-Key']) {
+    headers['X-Idempotency-Key'] = generateIdempotencyKey();
+  }
+
   if (auth && inMemoryAccessToken) {
     headers.Authorization = `Bearer ${inMemoryAccessToken}`;
   }
 
+  const reqEpoch = mobileAuthEpoch;
   const response = await fetchWithTimeout(`${getApiBaseUrl()}${path}`, {
     ...rest,
     credentials: 'omit',
@@ -193,11 +225,13 @@ async function request<T>(
   });
 
   if (response.status === 401 && auth && !skipRefresh) {
-    const refreshed = await refreshTokensInternal();
-    if (refreshed) {
+    const outcome = await refreshTokensInternal();
+    if (outcome === 'refreshed') {
       return request<T>(path, { ...init, skipRefresh: true });
     }
-    onUnauthorizedCallback?.('session_expired');
+    if (outcome === 'revoked' && reqEpoch === mobileAuthEpoch) {
+      onUnauthorizedCallback?.('session_expired');
+    }
   }
 
   const contentType = response.headers.get('content-type') ?? '';

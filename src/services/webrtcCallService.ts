@@ -31,6 +31,7 @@ interface WebRtcModuleShape {
   }) => any;
   RTCSessionDescription: new (init: { type: string; sdp?: string }) => any;
   RTCIceCandidate: new (init: Record<string, unknown>) => any;
+  MediaStream: new (tracks?: any[]) => any;
   mediaDevices: {
     getUserMedia(constraints: unknown): Promise<any>;
     getDisplayMedia?(constraints: unknown): Promise<any>;
@@ -69,6 +70,13 @@ export async function requestCallMediaPermissions(callType: CallType): Promise<v
     > = [PermissionsAndroid.PERMISSIONS.RECORD_AUDIO];
     if (callType === 'video') {
       permissions.push(PermissionsAndroid.PERMISSIONS.CAMERA);
+    }
+    if (
+      typeof Platform.Version === 'number' &&
+      Platform.Version >= 31 &&
+      PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT
+    ) {
+      permissions.push(PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT);
     }
     const results = await PermissionsAndroid.requestMultiple(permissions);
     const micGranted =
@@ -144,6 +152,7 @@ export class HeyvoWebRtcController {
   private isScreenSharing = false;
   private cameraTrackWasEnabled = true;
   private disconnectedRestartTimer: ReturnType<typeof setTimeout> | null = null;
+  private iceRestartCooldownUntil = 0;
   private prevRtpSample: PreviousRtpSample | null = null;
   private currentAdaptiveTier: CallQualityTier | null = null;
   private lowBandwidthMode = false;
@@ -159,6 +168,10 @@ export class HeyvoWebRtcController {
 
   getRemoteStream(): any {
     return this.remoteStream;
+  }
+
+  getLocalStream(): any {
+    return this.localStream;
   }
 
   getScreenStream(): any {
@@ -177,17 +190,17 @@ export class HeyvoWebRtcController {
     return Boolean(this.pc?.remoteDescription);
   }
 
-  async startLocalMedia(callType: CallType): Promise<any> {
-    await requestCallMediaPermissions(callType);
-    const { mediaDevices } = loadWebRtc();
-
-    // Adaptive initial video profile: check thermal state & network generation
+  private async resolveAdaptiveVideoProfile(): Promise<{
+    width: number;
+    height: number;
+    frameRate: number;
+  }> {
     const thermalThrottled = useThermalStore.getState().shouldThrottleMedia();
     let videoProfile: { width: number; height: number; frameRate: number } = thermalThrottled
       ? { width: 640, height: 480, frameRate: 20 }
       : { width: 1280, height: 720, frameRate: 30 };
 
-    if (callType === 'video' && !thermalThrottled) {
+    if (!thermalThrottled) {
       try {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const NetInfo = require('@react-native-community/netinfo')?.default ?? require('@react-native-community/netinfo');
@@ -204,6 +217,17 @@ export class HeyvoWebRtcController {
         // Default to 720p30 when NetInfo is unavailable
       }
     }
+    return videoProfile;
+  }
+
+  async startLocalMedia(callType: CallType): Promise<any> {
+    await requestCallMediaPermissions(callType);
+    const { mediaDevices } = loadWebRtc();
+
+    const videoProfile =
+      callType === 'video'
+        ? await this.resolveAdaptiveVideoProfile()
+        : { width: 1280, height: 720, frameRate: 30 };
 
     const audioConstraints = {
       echoCancellation: true,
@@ -356,61 +380,71 @@ export class HeyvoWebRtcController {
       }
     };
 
-    // Single authoritative remote audio/video stream attachment (prevents duplicate audio playback)
+    // Single authoritative remote audio/video stream attachment (prevents duplicate audio playback
+    // and preserves audio tracks when video/screen-share tracks arrive via renegotiation)
     pc.ontrack = (event: any) => {
       const incomingStream = event.streams?.[0] ?? null;
       const track = event.track;
-      if (track && this.remoteTrackIds.has(track.id)) {
-        return;
+      const { MediaStream } = loadWebRtc();
+
+      if (!this.remoteStream) {
+        this.remoteStream = new MediaStream();
       }
-      if (track) {
-        this.remoteTrackIds.add(track.id);
-        track.enabled = true;
+
+      const attachTrackListeners = (t: any) => {
+        if (!t || this.remoteTrackIds.has(t.id)) return;
+        this.remoteTrackIds.add(t.id);
+        t.enabled = true;
+        try {
+          if (!this.remoteStream.getTracks?.().some((existing: any) => existing.id === t.id)) {
+            this.remoteStream.addTrack(t);
+          }
+        } catch {
+          // Ignore duplicate add
+        }
         const notifyTrackRefresh = () => {
+          if (t.readyState === 'ended') {
+            try {
+              this.remoteStream?.removeTrack?.(t);
+              this.remoteTrackIds.delete(t.id);
+            } catch {}
+          }
           if (this.remoteStream) {
+            this.remoteStream = new MediaStream(this.remoteStream.getTracks?.() ?? []);
             this.callbacks.onRemoteTrackStateChange?.(this.remoteStream);
           }
         };
-        if (typeof track.addEventListener === 'function') {
-          track.addEventListener('mute', notifyTrackRefresh);
-          track.addEventListener('unmute', notifyTrackRefresh);
-          track.addEventListener('ended', notifyTrackRefresh);
+        if (typeof t.addEventListener === 'function') {
+          t.addEventListener('mute', notifyTrackRefresh);
+          t.addEventListener('unmute', notifyTrackRefresh);
+          t.addEventListener('ended', notifyTrackRefresh);
         } else {
-          track.onmute = notifyTrackRefresh;
-          track.onunmute = notifyTrackRefresh;
-          track.onended = notifyTrackRefresh;
+          t.onmute = notifyTrackRefresh;
+          t.onunmute = notifyTrackRefresh;
+          t.onended = notifyTrackRefresh;
         }
+      };
+
+      if (incomingStream && typeof incomingStream.getTracks === 'function') {
+        for (const streamTrack of incomingStream.getTracks()) {
+          attachTrackListeners(streamTrack);
+        }
+      }
+      if (track) {
+        attachTrackListeners(track);
       }
 
-      if (incomingStream) {
-        this.remoteStream = incomingStream;
-        opts.onRemoteStream(incomingStream);
-      } else if (track) {
-        if (!this.remoteStream) {
-          // eslint-disable-next-line @typescript-eslint/no-require-imports
-          const { MediaStream } = require('react-native-webrtc');
-          this.remoteStream = new MediaStream([track]);
-        } else {
-          try {
-            this.remoteStream.addTrack(track);
-          } catch {
-            // Already attached
-          }
-        }
-        opts.onRemoteStream(this.remoteStream);
-      }
+      this.remoteStream = new MediaStream(this.remoteStream.getTracks?.() ?? []);
+      opts.onRemoteStream(this.remoteStream);
       checkMediaConnected();
     };
 
     const checkMediaConnected = () => {
+      // Wait for real ICE/DTLS transport establishment rather than SDP-only track events
       const isConnected =
         pc.connectionState === 'connected' ||
         pc.iceConnectionState === 'connected' ||
-        pc.iceConnectionState === 'completed' ||
-        (this.remoteStream &&
-          typeof this.remoteStream.getTracks === 'function' &&
-          this.remoteStream.getTracks().length > 0 &&
-          this.remoteStream.getTracks().some((t: any) => t.readyState === 'live'));
+        pc.iceConnectionState === 'completed';
 
       if (isConnected && !this.mediaConnectedFired) {
         this.mediaConnectedFired = true;
@@ -426,18 +460,20 @@ export class HeyvoWebRtcController {
       opts.onConnectionStateChange(state);
       checkMediaConnected();
       if (state === 'disconnected') {
+        this.mediaConnectedFired = false;
         if (!this.disconnectedRestartTimer) {
           this.disconnectedRestartTimer = setTimeout(() => {
             this.disconnectedRestartTimer = null;
-            void this.restartIceAndOffer();
+            void this.restartIceAndOffer(false);
           }, 1800);
         }
       } else if (state === 'failed') {
+        this.mediaConnectedFired = false;
         if (this.disconnectedRestartTimer) {
           clearTimeout(this.disconnectedRestartTimer);
           this.disconnectedRestartTimer = null;
         }
-        void this.restartIceAndOffer();
+        void this.restartIceAndOffer(true);
       }
     };
 
@@ -482,7 +518,7 @@ export class HeyvoWebRtcController {
     }
   }
 
-  async restartIceAndOffer(): Promise<{
+  async restartIceAndOffer(forceRefreshIce = false): Promise<{
     sdp: { type: 'offer'; sdp: string };
     fingerprint: string | null;
   } | null> {
@@ -491,7 +527,23 @@ export class HeyvoWebRtcController {
       this.pendingIceRestart = true;
       return null;
     }
+    const now = Date.now();
+    if (now < this.iceRestartCooldownUntil) {
+      return null;
+    }
+    this.iceRestartCooldownUntil = now + 2500;
     try {
+      if (forceRefreshIce) {
+        const freshIce = await getCachedIceServers(true).catch(() => null);
+        if (freshIce?.length && typeof this.pc.setConfiguration === 'function') {
+          try {
+            const currentCfg = typeof this.pc.getConfiguration === 'function' ? this.pc.getConfiguration() : {};
+            this.pc.setConfiguration({ ...currentCfg, iceServers: freshIce });
+          } catch {
+            // Ignore unsupported live ICE configuration updates
+          }
+        }
+      }
       if (typeof this.pc.restartIce === 'function') {
         this.pc.restartIce();
       }
@@ -617,6 +669,117 @@ export class HeyvoWebRtcController {
     this.facingMode = this.facingMode === 'user' ? 'environment' : 'user';
   }
 
+  /**
+   * Seamlessly attaches a live camera video track to an active audio-only session
+   * and triggers glare-safe WebRTC renegotiation without interrupting audio or Bluetooth.
+   */
+  async upgradeAudioToVideo(): Promise<any> {
+    await requestCallMediaPermissions('video');
+    const { mediaDevices, MediaStream } = loadWebRtc();
+
+    const existingCam = this.localStream?.getVideoTracks?.()?.find(
+      (t: any) => t && t.readyState !== 'ended',
+    );
+    if (existingCam) {
+      existingCam.enabled = true;
+      this.cameraTrackWasEnabled = true;
+      return this.localStream;
+    }
+
+    const videoProfile = await this.resolveAdaptiveVideoProfile();
+    let camStream: any;
+    try {
+      camStream = await mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          facingMode: this.facingMode,
+          width: { ideal: videoProfile.width },
+          height: { ideal: videoProfile.height },
+          frameRate: { ideal: videoProfile.frameRate, max: videoProfile.frameRate },
+        },
+      });
+    } catch {
+      camStream = await mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: this.facingMode },
+      });
+    }
+
+    const videoTrack = camStream?.getVideoTracks?.()?.[0];
+    if (!videoTrack || videoTrack.readyState === 'ended') {
+      try {
+        camStream?.getTracks?.().forEach((t: any) => t.stop?.());
+        camStream?.release?.();
+      } catch {}
+      throw new Error('Could not acquire camera video stream.');
+    }
+
+    videoTrack.enabled = true;
+    this.cameraTrackWasEnabled = true;
+
+    if (!this.localStream) {
+      this.localStream = camStream;
+    } else {
+      try {
+        for (const stale of this.localStream.getVideoTracks?.() ?? []) {
+          try {
+            this.localStream.removeTrack?.(stale);
+            stale.stop?.();
+          } catch {}
+        }
+        if (typeof this.localStream.addTrack === 'function') {
+          this.localStream.addTrack(videoTrack);
+        } else {
+          this.localStream = new MediaStream([
+            ...(this.localStream.getAudioTracks?.() ?? []),
+            videoTrack,
+          ]);
+        }
+      } catch {
+        // Fallback when addTrack is unavailable on mock stream
+      }
+    }
+
+    if (this.pc && !this.isScreenSharing) {
+      const senders: any[] = typeof this.pc.getSenders === 'function' ? this.pc.getSenders() : [];
+      const transceivers: any[] =
+        typeof this.pc.getTransceivers === 'function' ? this.pc.getTransceivers() : [];
+      const videoTransceiver = transceivers.find(
+        (t) =>
+          t?.sender === this.cameraSender ||
+          t?.sender === this.screenSender ||
+          t?.receiver?.track?.kind === 'video' ||
+          t?.mid === 'video',
+      );
+      const existingVideoSender =
+        this.cameraSender ??
+        this.screenSender ??
+        videoTransceiver?.sender ??
+        senders.find((s) => s?.track?.kind === 'video');
+
+      if (existingVideoSender && typeof existingVideoSender.replaceTrack === 'function') {
+        await existingVideoSender.replaceTrack(videoTrack);
+        this.cameraSender = existingVideoSender;
+        if (
+          videoTransceiver &&
+          (videoTransceiver.direction === 'inactive' || videoTransceiver.direction === 'recvonly')
+        ) {
+          try {
+            videoTransceiver.direction = 'sendrecv';
+          } catch {}
+        }
+        await this.configureSenderParameters(existingVideoSender, 'video');
+        await this.createOffer();
+      } else {
+        this.cameraSender = this.pc.addTrack(videoTrack, this.localStream);
+        await this.configureSenderParameters(this.cameraSender, 'video');
+        await this.createOffer();
+      }
+    }
+
+    return this.localStream;
+  }
+
   async startScreenShare(onBeforePicker?: () => void): Promise<any> {
     if (this.isScreenSharing && this.screenStream) {
       return this.screenStream;
@@ -632,14 +795,14 @@ export class HeyvoWebRtcController {
 
     const stream = await mediaDevices.getDisplayMedia({ video: true });
     const screenTrack = stream?.getVideoTracks?.()?.[0];
-    if (!screenTrack) {
+    if (!screenTrack || screenTrack.readyState === 'ended') {
       try {
         stream?.getTracks?.().forEach((t: any) => t.stop?.());
         stream?.release?.();
       } catch {
         // Ignore
       }
-      throw new Error('Screen sharing permission was declined or unavailable.');
+      throw new Error('Screen sharing permission was declined or cancelled.');
     }
 
     this.screenStream = stream;
@@ -658,13 +821,26 @@ export class HeyvoWebRtcController {
 
     if (this.pc) {
       const senders: any[] = typeof this.pc.getSenders === 'function' ? this.pc.getSenders() : [];
+      const transceivers: any[] =
+        typeof this.pc.getTransceivers === 'function' ? this.pc.getTransceivers() : [];
+      const videoTransceiver = transceivers.find(
+        (t) => t?.sender === this.screenSender || t?.sender === this.cameraSender || t?.receiver?.track?.kind === 'video',
+      );
       const existingVideoSender =
+        this.screenSender ??
         this.cameraSender ??
+        videoTransceiver?.sender ??
         senders.find((s) => s?.track?.kind === 'video');
 
       if (existingVideoSender && typeof existingVideoSender.replaceTrack === 'function') {
         await existingVideoSender.replaceTrack(screenTrack);
         this.screenSender = existingVideoSender;
+        if (videoTransceiver && (videoTransceiver.direction === 'inactive' || videoTransceiver.direction === 'recvonly')) {
+          try {
+            videoTransceiver.direction = 'sendrecv';
+          } catch {}
+          await this.createOffer();
+        }
       } else {
         this.screenSender = this.pc.addTrack(screenTrack, stream);
         await this.createOffer();
@@ -716,12 +892,9 @@ export class HeyvoWebRtcController {
           await this.screenSender.replaceTrack(cameraTrack);
           await this.configureSenderParameters(this.screenSender, 'video');
         } else {
+          // Preserve the video transceiver slot via replaceTrack(null) so audio continuity and
+          // subsequent screen shares remain glare-free without leaking dead video m-lines.
           await this.screenSender.replaceTrack?.(null);
-          if (typeof this.pc.removeTrack === 'function') {
-            this.pc.removeTrack(this.screenSender);
-            await this.createOffer();
-          }
-          this.screenSender = null;
         }
       } catch {
         // Non-fatal during teardown

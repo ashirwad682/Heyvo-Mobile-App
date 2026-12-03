@@ -218,7 +218,8 @@ export const useAppLockStore = create<AppLockState>((set, get) => ({
 
   handleAppStateChange: async (nextState) => {
     const { isSetupComplete, timeoutPolicy, lastActiveTimestamp } = get();
-    const isCallActive = Boolean(useCallStore.getState().activeCall);
+    const callState = useCallStore.getState();
+    const isCallActive = Boolean(callState.activeCall || callState.incomingCall);
 
     if (nextState === 'background' || nextState === 'inactive') {
       // Show privacy screen in application switcher

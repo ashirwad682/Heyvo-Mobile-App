@@ -151,7 +151,7 @@ export function FirstTimeSecuritySetupModal() {
   };
 
   return (
-    <Modal visible animationType="fade" transparent={false}>
+    <Modal visible animationType="fade" transparent={false} onRequestClose={() => {}}>
       <SafeAreaView style={[styles.safeArea, { backgroundColor: palette.bgPrimary }]}>
         <ScrollView contentContainerStyle={styles.scrollContent}>
           <View style={styles.header}>

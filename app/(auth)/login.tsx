@@ -129,7 +129,13 @@ export default function LoginScreen() {
           >
             <View style={[styles.container, { maxWidth: layout.maxFormWidth }]}>
               <Pressable
-                onPress={() => router.back()}
+                onPress={() => {
+                  if (router.canGoBack()) {
+                    router.back();
+                  } else {
+                    router.replace('/(auth)/welcome');
+                  }
+                }}
                 style={({ pressed }) => [
                   styles.backRow,
                   { opacity: pressed ? 0.72 : 1 },

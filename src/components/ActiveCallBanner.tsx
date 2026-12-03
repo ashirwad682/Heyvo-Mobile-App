@@ -16,30 +16,24 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { usePathname, useRouter } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
-  Expand,
-  Maximize2,
   MessageSquare,
   Mic,
   MicOff,
-  Minimize2,
-  MonitorUp,
   Phone,
   PhoneOff,
   PictureInPicture2,
-  RefreshCw,
   Video,
   VideoOff,
 } from 'lucide-react-native';
 import { useCallStore } from '../store/useCallStore';
 import { useThemeStore } from '../store/useThemeStore';
 import {
+  clampMobilePipPoint,
   cornerToMobilePoint,
   getMobilePipDimensions,
   hasLiveRtcVideoTrack,
-  nextMobilePipSize,
   snapMobilePipCorner,
   type MobilePipCorner,
-  type MobilePipSize,
 } from '../services/floatingPipUtils';
 import { getPrimaryDisplayName } from '../utils/profile';
 import { formatDurationClock } from '../utils/time';
@@ -59,7 +53,11 @@ function getRtcViewComponent(): React.ComponentType<{
   }
 }
 
-export const ActiveCallBanner: React.FC = () => {
+export interface ActiveCallBannerProps {
+  onCompactLayoutChange?: (reserved: boolean) => void;
+}
+
+export const ActiveCallBanner: React.FC<ActiveCallBannerProps> = ({ onCompactLayoutChange }) => {
   const router = useRouter();
   const pathname = usePathname();
   const insets = useSafeAreaInsets();
@@ -68,23 +66,27 @@ export const ActiveCallBanner: React.FC = () => {
 
   const activeCall = useCallStore((s) => s.activeCall);
   const inSystemPip = useCallStore((s) => s.inSystemPip);
+  const pendingVideoUpgrade = useCallStore((s) => s.pendingVideoUpgrade);
+  const videoViewSwapped = useCallStore((s) => s.videoViewSwapped);
+  const toggleVideoViewSwap = useCallStore((s) => s.toggleVideoViewSwap);
   const toggleMute = useCallStore((s) => s.toggleMute);
-  const toggleCamera = useCallStore((s) => s.toggleCamera);
-  const switchCamera = useCallStore((s) => s.switchCamera);
   const endActiveCall = useCallStore((s) => s.endActiveCall);
+  const acceptVideoUpgrade = useCallStore((s) => s.acceptVideoUpgrade);
+  const declineVideoUpgrade = useCallStore((s) => s.declineVideoUpgrade);
 
   const [elapsedSec, setElapsedSec] = useState(0);
   const [ending, setEnding] = useState(false);
   const [minimized, setMinimized] = useState(false);
-  const [pipSize, setPipSize] = useState<MobilePipSize>('standard');
   const [corner, setCorner] = useState<MobilePipCorner>('bottom-right');
-  const [isFrontCamera, setIsFrontCamera] = useState(true);
+  const swapAnim = useRef(new Animated.Value(1)).current;
+  const tapSwapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastSurfaceTapAtRef = useRef(0);
 
   const RtcView = useMemo(() => getRtcViewComponent(), []);
 
   const pipDims = useMemo(
-    () => getMobilePipDimensions(pipSize, windowWidth, windowHeight),
-    [pipSize, windowWidth, windowHeight],
+    () => getMobilePipDimensions('standard', windowWidth, windowHeight),
+    [windowWidth, windowHeight],
   );
 
   const safeInsets = useMemo(
@@ -106,7 +108,6 @@ export const ActiveCallBanner: React.FC = () => {
     cornerToMobilePoint('bottom-right', pipDims.width, pipDims.height, windowWidth, windowHeight, safeInsets),
   );
   const dragOriginRef = useRef(currentPosRef.current);
-  const lastTapRef = useRef(0);
   const pipContextRef = useRef({
     pipWidth: pipDims.width,
     pipHeight: pipDims.height,
@@ -127,14 +128,19 @@ export const ActiveCallBanner: React.FC = () => {
     const id = pan.addListener((val) => {
       currentPosRef.current = { x: val.x, y: val.y };
     });
-    return () => pan.removeListener(id);
+    return () => {
+      pan.removeListener(id);
+      if (tapSwapTimerRef.current) {
+        clearTimeout(tapSwapTimerRef.current);
+        tapSwapTimerRef.current = null;
+      }
+    };
   }, [pan]);
 
   // Reset UI toggles when a new call session begins
   useEffect(() => {
     setMinimized(false);
     setEnding(false);
-    setIsFrontCamera(true);
   }, [activeCall?.callId]);
 
   // Keep anchored corner pinned smoothly on size/orientation changes
@@ -179,9 +185,17 @@ export const ActiveCallBanner: React.FC = () => {
           dragOriginRef.current = { ...currentPosRef.current };
         },
         onPanResponderMove: (_evt, gs) => {
-          const nextX = dragOriginRef.current.x + gs.dx;
-          const nextY = dragOriginRef.current.y + gs.dy;
-          pan.setValue({ x: nextX, y: nextY });
+          const ctx = pipContextRef.current;
+          const clamped = clampMobilePipPoint(
+            dragOriginRef.current.x + gs.dx,
+            dragOriginRef.current.y + gs.dy,
+            ctx.pipWidth,
+            ctx.pipHeight,
+            ctx.windowWidth,
+            ctx.windowHeight,
+            ctx.safeInsets,
+          );
+          pan.setValue(clamped);
         },
         onPanResponderRelease: (_evt, gs) => {
           const ctx = pipContextRef.current;
@@ -227,16 +241,28 @@ export const ActiveCallBanner: React.FC = () => {
     [pan],
   );
 
+  const isOnFullCallRoute = pathname.startsWith('/call/');
+  const isVideoMode = Boolean(
+    activeCall &&
+      (activeCall.callType === 'video' ||
+        activeCall.screenSharing ||
+        activeCall.peerScreenSharing),
+  );
+  const isCompactTopBannerVisible = Boolean(
+    activeCall && !inSystemPip && !isOnFullCallRoute && (!isVideoMode || minimized),
+  );
+
+  useEffect(() => {
+    onCompactLayoutChange?.(isCompactTopBannerVisible);
+    return () => {
+      onCompactLayoutChange?.(false);
+    };
+  }, [isCompactTopBannerVisible, onCompactLayoutChange]);
+
   if (!activeCall) return null;
 
-  const isOnFullCallRoute = pathname.startsWith('/call/');
   // When in full call screen outside system OS PiP, the call screen itself renders full UI
   if (isOnFullCallRoute && !inSystemPip) return null;
-
-  const isVideoMode =
-    activeCall.callType === 'video' ||
-    Boolean(activeCall.screenSharing) ||
-    Boolean(activeCall.peerScreenSharing);
 
   // When in full call screen inside system OS PiP, let full call screen render system PiP
   if (isOnFullCallRoute && inSystemPip) return null;
@@ -278,20 +304,39 @@ export const ActiveCallBanner: React.FC = () => {
     hasLiveRtcVideoTrack(localPreviewStream);
 
   const openFullCall = () => {
+    if (tapSwapTimerRef.current) {
+      clearTimeout(tapSwapTimerRef.current);
+      tapSwapTimerRef.current = null;
+    }
     router.push(`/call/${activeCall.callType}/${activeCall.callId}`);
   };
 
-  const handleVideoSurfaceTap = () => {
-    const now = Date.now();
-    if (now - lastTapRef.current < 320) {
-      openFullCall();
-    }
-    lastTapRef.current = now;
+  const handleSwapParticipants = () => {
+    toggleVideoViewSwap();
+    swapAnim.setValue(0.92);
+    Animated.spring(swapAnim, {
+      toValue: 1,
+      useNativeDriver: false,
+      friction: 8,
+      tension: 120,
+    }).start();
   };
 
-  const handleFlipCamera = () => {
-    setIsFrontCamera((prev) => !prev);
-    switchCamera();
+  const handleFloatingSurfacePress = () => {
+    const now = Date.now();
+    if (now - lastSurfaceTapAtRef.current < 260) {
+      lastSurfaceTapAtRef.current = 0;
+      openFullCall();
+      return;
+    }
+    lastSurfaceTapAtRef.current = now;
+    if (tapSwapTimerRef.current) {
+      clearTimeout(tapSwapTimerRef.current);
+    }
+    tapSwapTimerRef.current = setTimeout(() => {
+      tapSwapTimerRef.current = null;
+      handleSwapParticipants();
+    }, 240);
   };
 
   const handleEnd = () => {
@@ -303,17 +348,36 @@ export const ActiveCallBanner: React.FC = () => {
   const isViewingPeerChat = pathname === `/chat/${activeCall.conversationId}`;
 
   // When Android system OS Picture-in-Picture shrinks the activity while user was browsing chat,
-  // fill the small OS PiP window cleanly with remote + compact local video so UI chrome never clips.
+  // fill the small OS PiP window cleanly with prominent + compact participant video matching swap state.
   if (inSystemPip) {
+    const sysMainIsLocal = videoViewSwapped;
     return (
       <View
         style={[StyleSheet.absoluteFill, styles.systemPipOverlay]}
         pointerEvents="none"
         testID="system-pip-video-surface"
       >
-        {hasRemoteVideo && RtcView ? (
+        {sysMainIsLocal ? (
+          hasLocalVideo && RtcView ? (
+            <RtcView
+              key={`sys-pip-local-main-${activeCall.callId}-${activeCall.screenSharing ? 'scr' : 'cam'}`}
+              streamURL={localPreviewStream.toURL()}
+              objectFit={activeCall.screenSharing ? 'contain' : 'cover'}
+              mirror={!Boolean(activeCall.screenSharing)}
+              zOrder={0}
+              style={StyleSheet.absoluteFill}
+            />
+          ) : (
+            <LinearGradient colors={['#09142B', '#112246']} style={styles.systemPipFallback}>
+              <VideoOff size={20} color="rgba(255,255,255,0.75)" />
+              <Text style={styles.systemPipName} numberOfLines={1}>
+                Camera off
+              </Text>
+            </LinearGradient>
+          )
+        ) : hasRemoteVideo && RtcView ? (
           <RtcView
-            key={`sys-pip-remote-${activeCall.callId}-${remoteRev}-${activeCall.peerScreenSharing ? 'contain' : 'cover'}`}
+            key={`sys-pip-remote-main-${activeCall.callId}-${remoteRev}-${activeCall.peerScreenSharing ? 'contain' : 'cover'}`}
             streamURL={activeCall.remoteStream.toURL()}
             objectFit={activeCall.peerScreenSharing ? 'contain' : 'cover'}
             zOrder={0}
@@ -334,13 +398,34 @@ export const ActiveCallBanner: React.FC = () => {
           </LinearGradient>
         )}
 
-        {hasLocalVideo && RtcView ? (
+        {sysMainIsLocal ? (
+          <View style={styles.systemPipLocalBox}>
+            {hasRemoteVideo && RtcView ? (
+              <RtcView
+                key={`sys-pip-remote-inset-${activeCall.callId}-${remoteRev}-${activeCall.peerScreenSharing ? 'contain' : 'cover'}`}
+                streamURL={activeCall.remoteStream.toURL()}
+                objectFit={activeCall.peerScreenSharing ? 'contain' : 'cover'}
+                zOrder={1}
+                style={StyleSheet.absoluteFill}
+              />
+            ) : (
+              <View style={[styles.pipLocalOff, { padding: 4 }]}>
+                <AvatarBadge
+                  username={activeCall.peer.username}
+                  displayName={activeCall.peer.displayName}
+                  avatarUrl={activeCall.peer.avatarUrl}
+                  size={24}
+                />
+              </View>
+            )}
+          </View>
+        ) : hasLocalVideo && RtcView ? (
           <View style={styles.systemPipLocalBox}>
             <RtcView
-              key={`sys-pip-local-${activeCall.callId}-${activeCall.screenSharing ? 'scr' : 'cam'}-${isFrontCamera ? 'f' : 'b'}`}
+              key={`sys-pip-local-inset-${activeCall.callId}-${activeCall.screenSharing ? 'scr' : 'cam'}`}
               streamURL={localPreviewStream.toURL()}
               objectFit={activeCall.screenSharing ? 'contain' : 'cover'}
-              mirror={!Boolean(activeCall.screenSharing) && isFrontCamera}
+              mirror={!Boolean(activeCall.screenSharing)}
               zOrder={1}
               style={StyleSheet.absoluteFill}
             />
@@ -350,11 +435,18 @@ export const ActiveCallBanner: React.FC = () => {
     );
   }
 
-  // Compact HUD Pill Mode: Used for audio calls OR minimized floating video PiP
+  // Compact HUD Pill Mode: Renders in-flow above app routes so chat headers stay visible and tappable
   if (!isVideoMode || minimized) {
     return (
       <View
-        style={[styles.wrapper, { paddingTop: insets.top + 8 }]}
+        style={[
+          styles.wrapper,
+          {
+            paddingTop: insets.top + 6,
+            paddingBottom: 6,
+            backgroundColor: palette.bgPrimary,
+          },
+        ]}
         pointerEvents="box-none"
       >
         <Pressable
@@ -525,18 +617,48 @@ export const ActiveCallBanner: React.FC = () => {
             </Pressable>
           </View>
         </Pressable>
+
+        {pendingVideoUpgrade?.direction === 'incoming' &&
+        pendingVideoUpgrade.callId === activeCall.callId ? (
+          <View
+            style={[
+              styles.upgradeConsentRow,
+              {
+                backgroundColor:
+                  palette.mode === 'dark'
+                    ? 'rgba(15, 23, 42, 0.96)'
+                    : 'rgba(255, 255, 255, 0.96)',
+                borderColor: palette.glassAccentBorder,
+              },
+            ]}
+          >
+            <Video size={14} color={palette.primary} />
+            <Text style={[styles.upgradeConsentText, { color: palette.textPrimary }]} numberOfLines={1}>
+              {peerName} invites you to video
+            </Text>
+            <Pressable
+              onPress={() => void declineVideoUpgrade()}
+              style={[styles.upgradeDeclineChip, { backgroundColor: palette.errorSoft }]}
+              accessibilityRole="button"
+              accessibilityLabel="Decline video upgrade"
+            >
+              <Text style={[styles.upgradeChipText, { color: palette.error }]}>Decline</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => void acceptVideoUpgrade()}
+              style={[styles.upgradeAcceptChip, { backgroundColor: palette.primary }]}
+              accessibilityRole="button"
+              accessibilityLabel="Accept video upgrade"
+            >
+              <Text style={[styles.upgradeChipText, { color: '#FFFFFF' }]}>Accept</Text>
+            </Pressable>
+          </View>
+        ) : null}
       </View>
     );
   }
 
-  // Floating Dual-Video PiP Window (draggable, edge/corner snapping, resizable, Sapphire Glass)
-  const localTileStyle =
-    pipSize === 'compact'
-      ? { width: 42, height: 58 }
-      : pipSize === 'large'
-        ? { width: 62, height: 86 }
-        : { width: 52, height: 72 };
-
+  // Floating Dual-Video PiP Window (tap either participant video to swap, drag corners, double-tap to expand)
   return (
     <Animated.View
       {...panResponder.panHandlers}
@@ -545,7 +667,7 @@ export const ActiveCallBanner: React.FC = () => {
         {
           width: pipDims.width,
           height: pipDims.height,
-          transform: [{ translateX: pan.x }, { translateY: pan.y }],
+          transform: [{ translateX: pan.x }, { translateY: pan.y }, { scale: swapAnim }],
           borderColor: isReconnecting
             ? 'rgba(245, 158, 11, 0.55)'
             : 'rgba(255, 255, 255, 0.24)',
@@ -554,17 +676,39 @@ export const ActiveCallBanner: React.FC = () => {
       testID="mobile-floating-video-pip"
     >
       <Pressable
-        onPress={handleVideoSurfaceTap}
+        onPress={handleFloatingSurfacePress}
         style={styles.pipTouchSurface}
         accessibilityRole="button"
-        accessibilityLabel={`Floating video call with ${peerName}, ${statusText}. Drag to move or double tap to expand.`}
+        accessibilityLabel={`Floating video call with ${peerName}. Tap either video to swap, drag to move, or double tap to return to full screen.`}
+        testID="mobile-pip-main-surface"
       >
-        {/* Remote Video or Sapphire Glass Fallback */}
-        {hasRemoteVideo && RtcView ? (
+        {/* Prominent Video Layer (Remote by default, Local when swapped) */}
+        {videoViewSwapped ? (
+          hasLocalVideo && RtcView ? (
+            <RtcView
+              key={`pip-local-main-${activeCall.callId}-${activeCall.screenSharing ? 'scr' : 'cam'}`}
+              streamURL={localPreviewStream.toURL()}
+              objectFit="contain"
+              mirror={!Boolean(activeCall.screenSharing)}
+              zOrder={0}
+              style={StyleSheet.absoluteFill}
+            />
+          ) : (
+            <LinearGradient
+              colors={['#0A152C', '#112244', '#081022']}
+              style={styles.pipFallback}
+            >
+              <VideoOff size={22} color="rgba(255,255,255,0.75)" />
+              <Text style={styles.pipFallbackStatus} numberOfLines={1}>
+                Camera off
+              </Text>
+            </LinearGradient>
+          )
+        ) : hasRemoteVideo && RtcView ? (
           <RtcView
-            key={`pip-remote-${activeCall.callId}-${remoteRev}-${activeCall.peerScreenSharing ? 'contain' : 'cover'}`}
+            key={`pip-remote-main-${activeCall.callId}-${remoteRev}`}
             streamURL={activeCall.remoteStream.toURL()}
-            objectFit={activeCall.peerScreenSharing ? 'contain' : 'cover'}
+            objectFit="contain"
             zOrder={0}
             style={StyleSheet.absoluteFill}
           />
@@ -577,86 +721,60 @@ export const ActiveCallBanner: React.FC = () => {
               username={activeCall.peer.username}
               displayName={activeCall.peer.displayName}
               avatarUrl={activeCall.peer.avatarUrl}
-              size={pipSize === 'compact' ? 38 : 48}
+              size={48}
             />
             <Text style={styles.pipFallbackStatus} numberOfLines={1}>
-              {activeCall.connectedAt ? 'Camera off' : statusText}
+              {peerName}
             </Text>
           </LinearGradient>
         )}
 
-        {/* Top Translucent Status + Window Controls */}
-        <LinearGradient
-          colors={['rgba(3, 8, 22, 0.84)', 'rgba(3, 8, 22, 0.0)']}
-          style={styles.pipTopBar}
+        {/* Smaller Interactive Inset Tile (Local by default, Remote when swapped) */}
+        <Pressable
+          onPress={(e) => {
+            e.stopPropagation();
+            if (tapSwapTimerRef.current) {
+              clearTimeout(tapSwapTimerRef.current);
+              tapSwapTimerRef.current = null;
+            }
+            handleSwapParticipants();
+          }}
+          style={[styles.pipLocalTile, { width: 52, height: 72 }]}
+          accessibilityRole="button"
+          accessibilityLabel="Swap main and small video views in floating PiP"
+          testID="mobile-pip-swap-tile-btn"
         >
-          <View style={styles.pipIdentityPill}>
-            <View style={[styles.pipLiveDot, { backgroundColor: qualityDotColor }]} />
-            <Text style={styles.pipPeerText} numberOfLines={1}>
-              {peerName}
-            </Text>
-            <Text style={styles.pipTimerText} numberOfLines={1}>
-              {statusText}
-            </Text>
-            {activeCall.peerScreenSharing ? (
-              <MonitorUp size={10} color="#38BDF8" />
-            ) : null}
-            {activeCall.peerMuted ? (
-              <MicOff size={10} color="#F87171" />
-            ) : null}
-          </View>
-
-          <View style={styles.pipTopActions}>
-            <Pressable
-              onPress={(e) => {
-                e.stopPropagation();
-                setPipSize((prev) => nextMobilePipSize(prev));
-              }}
-              hitSlop={6}
-              style={styles.pipMiniBtn}
-              accessibilityRole="button"
-              accessibilityLabel={`Resize floating window (${pipSize})`}
-              testID="mobile-pip-resize-btn"
-            >
-              <Expand size={11} color="#FFFFFF" />
-            </Pressable>
-            <Pressable
-              onPress={(e) => {
-                e.stopPropagation();
-                setMinimized(true);
-              }}
-              hitSlop={6}
-              style={styles.pipMiniBtn}
-              accessibilityRole="button"
-              accessibilityLabel="Minimize floating video window"
-              testID="mobile-pip-minimize-btn"
-            >
-              <Minimize2 size={11} color="#FFFFFF" />
-            </Pressable>
-            <Pressable
-              onPress={(e) => {
-                e.stopPropagation();
-                openFullCall();
-              }}
-              hitSlop={6}
-              style={[styles.pipMiniBtn, styles.pipExpandBtn]}
-              accessibilityRole="button"
-              accessibilityLabel="Expand video call to full screen"
-              testID="mobile-pip-expand-btn"
-            >
-              <Maximize2 size={11} color="#FFFFFF" />
-            </Pressable>
-          </View>
-        </LinearGradient>
-
-        {/* Local Self-View Camera / Screen-Share PiP Tile */}
-        <View style={[styles.pipLocalTile, localTileStyle]} testID="mobile-pip-local-tile">
-          {hasLocalVideo && RtcView ? (
+          {videoViewSwapped ? (
+            hasRemoteVideo && RtcView ? (
+              <RtcView
+                key={`pip-remote-inset-${activeCall.callId}-${remoteRev}`}
+                streamURL={activeCall.remoteStream.toURL()}
+                objectFit="contain"
+                zOrder={1}
+                style={StyleSheet.absoluteFill}
+              />
+            ) : (
+              <View style={[styles.pipLocalOff, { paddingHorizontal: 4 }]}>
+                <AvatarBadge
+                  username={activeCall.peer.username}
+                  displayName={activeCall.peer.displayName}
+                  avatarUrl={activeCall.peer.avatarUrl}
+                  size={28}
+                />
+                <Text
+                  numberOfLines={1}
+                  style={{ color: '#E2E8F0', fontSize: 9, fontWeight: '600', marginTop: 3 }}
+                >
+                  {peerName}
+                </Text>
+              </View>
+            )
+          ) : hasLocalVideo && RtcView ? (
             <RtcView
-              key={`pip-local-${activeCall.callId}-${activeCall.screenSharing ? 'scr' : 'cam'}-${isFrontCamera ? 'f' : 'b'}`}
+              key={`pip-local-inset-${activeCall.callId}-${activeCall.screenSharing ? 'scr' : 'cam'}`}
               streamURL={localPreviewStream.toURL()}
-              objectFit={activeCall.screenSharing ? 'contain' : 'cover'}
-              mirror={!Boolean(activeCall.screenSharing) && isFrontCamera}
+              objectFit="contain"
+              mirror={!Boolean(activeCall.screenSharing)}
               zOrder={1}
               style={StyleSheet.absoluteFill}
             />
@@ -665,100 +783,7 @@ export const ActiveCallBanner: React.FC = () => {
               <VideoOff size={12} color="rgba(255,255,255,0.68)" />
             </View>
           )}
-        </View>
-
-        {/* Bottom Glass Controls Dock */}
-        <LinearGradient
-          colors={['rgba(3, 8, 22, 0.0)', 'rgba(3, 8, 22, 0.88)']}
-          style={styles.pipBottomDock}
-        >
-          <Pressable
-            onPress={(e) => {
-              e.stopPropagation();
-              toggleMute();
-            }}
-            hitSlop={5}
-            style={[
-              styles.pipControlBtn,
-              activeCall.muted && styles.pipControlBtnAlert,
-            ]}
-            accessibilityRole="button"
-            accessibilityLabel={activeCall.muted ? 'Unmute microphone' : 'Mute microphone'}
-            testID="mobile-pip-mute-btn"
-          >
-            {activeCall.muted ? (
-              <MicOff size={13} color="#FFFFFF" />
-            ) : (
-              <Mic size={13} color="#FFFFFF" />
-            )}
-          </Pressable>
-
-          <Pressable
-            onPress={(e) => {
-              e.stopPropagation();
-              toggleCamera();
-            }}
-            hitSlop={5}
-            style={[
-              styles.pipControlBtn,
-              !activeCall.cameraEnabled && styles.pipControlBtnAlert,
-            ]}
-            accessibilityRole="button"
-            accessibilityLabel={activeCall.cameraEnabled ? 'Turn off camera' : 'Turn on camera'}
-            testID="mobile-pip-camera-btn"
-          >
-            {activeCall.cameraEnabled ? (
-              <Video size={13} color="#FFFFFF" />
-            ) : (
-              <VideoOff size={13} color="#FFFFFF" />
-            )}
-          </Pressable>
-
-          <Pressable
-            onPress={(e) => {
-              e.stopPropagation();
-              handleFlipCamera();
-            }}
-            hitSlop={5}
-            style={styles.pipControlBtn}
-            accessibilityRole="button"
-            accessibilityLabel="Switch front or rear camera"
-            testID="mobile-pip-flip-btn"
-          >
-            <RefreshCw size={13} color="#FFFFFF" />
-          </Pressable>
-
-          {!isViewingPeerChat ? (
-            <Pressable
-              onPress={(e) => {
-                e.stopPropagation();
-                router.push(`/chat/${activeCall.conversationId}`);
-              }}
-              hitSlop={5}
-              style={styles.pipControlBtn}
-              accessibilityRole="button"
-              accessibilityLabel="Open chat conversation"
-              testID="mobile-pip-chat-btn"
-            >
-              <MessageSquare size={13} color="#FFFFFF" />
-            </Pressable>
-          ) : null}
-
-          <Pressable
-            onPress={(e) => {
-              e.stopPropagation();
-              handleEnd();
-            }}
-            hitSlop={5}
-            disabled={ending}
-            style={[styles.pipControlBtn, styles.pipEndControlBtn]}
-            accessibilityRole="button"
-            accessibilityLabel="End call"
-            testID="mobile-pip-end-btn"
-          >
-            <PhoneOff size={13} color="#FFFFFF" />
-          </Pressable>
-        </LinearGradient>
+        </Pressable>
       </Pressable>
     </Animated.View>
   );
@@ -766,10 +791,8 @@ export const ActiveCallBanner: React.FC = () => {
 
 const styles = StyleSheet.create({
   wrapper: {
-    position: 'absolute',
-    top: 0,
-    left: 12,
-    right: 12,
+    width: '100%',
+    paddingHorizontal: 12,
     zIndex: 900,
     alignItems: 'center',
   },
@@ -886,78 +909,16 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 6,
     paddingHorizontal: 10,
-    paddingBottom: 24,
   },
   pipFallbackStatus: {
     color: 'rgba(255,255,255,0.86)',
-    fontSize: 11,
+    fontSize: 11.5,
     fontWeight: '600',
-  },
-  pipTopBar: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    paddingTop: 6,
-    paddingBottom: 10,
-    paddingHorizontal: 6,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 4,
-  },
-  pipIdentityPill: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: 'rgba(10, 18, 38, 0.56)',
-    borderRadius: 999,
-    paddingHorizontal: 6,
-    paddingVertical: 3,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.12)',
-  },
-  pipLiveDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  pipPeerText: {
-    color: '#FFFFFF',
-    fontSize: 10.5,
-    fontWeight: '700',
-    flexShrink: 1,
-  },
-  pipTimerText: {
-    color: 'rgba(255,255,255,0.78)',
-    fontSize: 9.5,
-    fontWeight: '600',
-  },
-  pipTopActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-  },
-  pipMiniBtn: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    backgroundColor: 'rgba(10, 18, 38, 0.65)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.18)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  pipExpandBtn: {
-    backgroundColor: 'rgba(59, 130, 246, 0.78)',
-    borderColor: 'rgba(255,255,255,0.28)',
   },
   pipLocalTile: {
     position: 'absolute',
-    right: 7,
-    bottom: 42,
+    right: 8,
+    bottom: 8,
     borderRadius: 10,
     borderWidth: 1.5,
     borderColor: 'rgba(255,255,255,0.28)',
@@ -970,38 +931,6 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  pipBottomDock: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
-    paddingTop: 10,
-    paddingBottom: 6,
-    paddingHorizontal: 6,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-  },
-  pipControlBtn: {
-    width: 26,
-    height: 26,
-    borderRadius: 13,
-    backgroundColor: 'rgba(255,255,255,0.18)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.2)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  pipControlBtnAlert: {
-    backgroundColor: 'rgba(239, 68, 68, 0.85)',
-    borderColor: 'rgba(252, 165, 165, 0.55)',
-  },
-  pipEndControlBtn: {
-    width: 30,
-    backgroundColor: '#C93B3B',
-    borderColor: 'rgba(255,255,255,0.22)',
   },
   systemPipOverlay: {
     zIndex: 1200,
@@ -1035,5 +964,34 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255,255,255,0.3)',
     overflow: 'hidden',
     backgroundColor: '#0D1B38',
+  },
+  upgradeConsentRow: {
+    marginTop: 6,
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  upgradeConsentText: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  upgradeDeclineChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  upgradeAcceptChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  upgradeChipText: {
+    fontSize: 12,
+    fontWeight: '700',
   },
 });
