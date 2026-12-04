@@ -452,3 +452,100 @@ export function snapPipPosition(
   }
   return { x: snappedX, y: snappedY };
 }
+
+export type NormalizedCallStatus =
+  | 'initiating'
+  | 'ringing'
+  | 'accepted'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'declined'
+  | 'rejected'
+  | 'missed'
+  | 'busy'
+  | 'cancelled'
+  | 'ended'
+  | 'failed';
+
+export function normalizeCallStatus(raw?: string | null): NormalizedCallStatus {
+  const lowered = String(raw ?? '').trim().toLowerCase();
+  switch (lowered) {
+    case 'initiating':
+    case 'ringing':
+    case 'accepted':
+    case 'connecting':
+    case 'connected':
+    case 'reconnecting':
+    case 'declined':
+    case 'rejected':
+    case 'missed':
+    case 'busy':
+    case 'cancelled':
+    case 'ended':
+    case 'failed':
+      return lowered;
+    default:
+      return 'initiating';
+  }
+}
+
+export function computeServerClockOffsetMs(
+  serverTimeIso?: string | null,
+  nowMs = Date.now(),
+): number | null {
+  if (!serverTimeIso) return null;
+  const serverMs = Date.parse(serverTimeIso);
+  if (!Number.isFinite(serverMs)) return null;
+  return serverMs - nowMs;
+}
+
+export function computeSyncedElapsedSeconds(
+  connectedAtIso: string | null | undefined,
+  serverClockOffsetMs = 0,
+  nowMs = Date.now(),
+): number {
+  if (!connectedAtIso) return 0;
+  const connectedMs = Date.parse(connectedAtIso);
+  if (!Number.isFinite(connectedMs)) return 0;
+  const syncedNowMs = nowMs + (Number.isFinite(serverClockOffsetMs) ? serverClockOffsetMs : 0);
+  return Math.max(0, Math.floor((syncedNowMs - connectedMs) / 1000));
+}
+
+export function formatCallDisplayStatus(params: {
+  direction?: 'outgoing' | 'incoming';
+  status?: string | null;
+  connectedAt?: string | null;
+  elapsedClock?: string;
+  peerReconnecting?: boolean;
+  recoveringConnection?: boolean;
+}): string {
+  const {
+    direction = 'outgoing',
+    status,
+    connectedAt,
+    elapsedClock = '00:00',
+    peerReconnecting,
+    recoveringConnection,
+  } = params;
+
+  const normalized = normalizeCallStatus(status);
+  if (peerReconnecting) return 'Peer reconnecting (15s grace)…';
+  if (normalized === 'reconnecting' || recoveringConnection) return 'Reconnecting media…';
+  if (normalized === 'connected' && connectedAt) return elapsedClock;
+  if (normalized === 'accepted' || normalized === 'connecting' || normalized === 'connected') {
+    return 'Connecting…';
+  }
+  if (normalized === 'ringing') {
+    return direction === 'incoming' ? 'Incoming call…' : 'Ringing…';
+  }
+  if (normalized === 'initiating') {
+    return direction === 'incoming' ? 'Incoming call…' : 'Calling…';
+  }
+  if (normalized === 'declined' || normalized === 'rejected') return 'Declined';
+  if (normalized === 'missed') return 'Missed';
+  if (normalized === 'busy') return 'Busy';
+  if (normalized === 'cancelled') return 'Cancelled';
+  if (normalized === 'failed') return 'Call Failed';
+  return 'Call Ended';
+}

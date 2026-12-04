@@ -63,6 +63,19 @@ export function isValid10DigitPhone(value: string): boolean {
   return /^\d{10}$/.test(value.replace(/\D/g, ''));
 }
 
+export function getDefaultCountryCodeFromPhone(phoneNumber?: string | null): string {
+  const raw = phoneNumber?.trim();
+  if (!raw) return '+91';
+  const parsed = parsePhoneNumberFromString(raw.startsWith('+') ? raw : `+${raw}`);
+  if (parsed?.countryCallingCode) {
+    return `+${parsed.countryCallingCode}`;
+  }
+  const matched = COUNTRY_CODES.slice()
+    .sort((a, b) => b.code.length - a.code.length)
+    .find((entry) => raw.startsWith(entry.code));
+  return matched?.code ?? '+91';
+}
+
 export function resolvePhoneInput(
   currentCountryCode: string,
   rawValue: string,

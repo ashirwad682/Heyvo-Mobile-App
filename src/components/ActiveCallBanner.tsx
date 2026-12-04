@@ -65,6 +65,7 @@ export const ActiveCallBanner: React.FC<ActiveCallBannerProps> = ({ onCompactLay
   const palette = useThemeStore((s) => s.palette);
 
   const activeCall = useCallStore((s) => s.activeCall);
+  const serverClockOffsetMs = useCallStore((s) => s.serverClockOffsetMs);
   const inSystemPip = useCallStore((s) => s.inSystemPip);
   const pendingVideoUpgrade = useCallStore((s) => s.pendingVideoUpgrade);
   const videoViewSwapped = useCallStore((s) => s.videoViewSwapped);
@@ -163,16 +164,24 @@ export const ActiveCallBanner: React.FC<ActiveCallBannerProps> = ({ onCompactLay
   }, [corner, pipDims.width, pipDims.height, windowWidth, windowHeight, safeInsets, pan]);
 
   useEffect(() => {
-    if (!activeCall?.connectedAt) {
+    if (
+      !activeCall?.connectedAt ||
+      (activeCall.status !== 'connected' && activeCall.status !== 'reconnecting')
+    ) {
       setElapsedSec(0);
       return;
     }
-    const base = new Date(activeCall.connectedAt).getTime();
-    const tick = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - base) / 1000)));
+    const base = Date.parse(activeCall.connectedAt);
+    if (!Number.isFinite(base)) {
+      setElapsedSec(0);
+      return;
+    }
+    const tick = () =>
+      setElapsedSec(Math.max(0, Math.floor((Date.now() + serverClockOffsetMs - base) / 1000)));
     tick();
     const id = setInterval(tick, 1000);
     return () => clearInterval(id);
-  }, [activeCall?.connectedAt]);
+  }, [activeCall?.connectedAt, activeCall?.status, serverClockOffsetMs]);
 
   const panResponder = useMemo(
     () =>
@@ -274,13 +283,16 @@ export const ActiveCallBanner: React.FC<ActiveCallBannerProps> = ({ onCompactLay
 
   const statusText = isReconnecting
     ? 'Reconnecting…'
-    : activeCall.connectedAt
+    : activeCall.status === 'connected' && activeCall.connectedAt
       ? formatDurationClock(elapsedSec)
-      : activeCall.status === 'ringing'
-        ? 'Ringing…'
-        : activeCall.status === 'initiating'
-          ? 'Calling…'
-          : 'Connecting…';
+      : activeCall.direction === 'incoming' &&
+          (activeCall.status === 'initiating' || activeCall.status === 'ringing')
+        ? 'Incoming call…'
+        : activeCall.status === 'ringing'
+          ? 'Ringing…'
+          : activeCall.status === 'initiating'
+            ? 'Calling…'
+            : 'Connecting…';
 
   const qualityDotColor = isReconnecting
     ? '#F59E0B'

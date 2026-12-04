@@ -50,13 +50,32 @@ export function FirstTimeSecuritySetupModal() {
   const capabilities = useAppLockStore((s) => s.capabilities);
   const setupMethod = useAppLockStore((s) => s.setupMethod);
 
-  const [selectedMethod, setSelectedMethod] = useState<AppLockMethod>('biometric');
+  const getDefaultMethod = (): AppLockMethod => {
+    if (capabilities?.isEnrolled) return 'biometric';
+    if (capabilities?.supportsDeviceCredentials) return 'device_credential';
+    return 'pin';
+  };
+
+  const [selectedMethod, setSelectedMethod] = useState<AppLockMethod>(getDefaultMethod);
   const [selectedPinLength, setSelectedPinLength] = useState<4 | 6>(6);
   const [pinStep, setPinStep] = useState<'initial' | 'confirm'>('initial');
   const [firstPin, setFirstPin] = useState('');
   const [confirmPin, setConfirmPin] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  React.useEffect(() => {
+    if (!capabilities) return;
+    setSelectedMethod((current) => {
+      if (current === 'biometric' && !capabilities.isEnrolled) {
+        return capabilities.supportsDeviceCredentials ? 'device_credential' : 'pin';
+      }
+      if (current === 'device_credential' && !capabilities.supportsDeviceCredentials) {
+        return capabilities.isEnrolled ? 'biometric' : 'pin';
+      }
+      return current;
+    });
+  }, [capabilities]);
 
   // Intercept back button so setup cannot be cancelled or bypassed
   React.useEffect(() => {
@@ -103,20 +122,21 @@ export function FirstTimeSecuritySetupModal() {
   const handleProceedWithMethod = async () => {
     setErrorMessage(null);
     if (selectedMethod === 'biometric' || selectedMethod === 'device_credential') {
+      const methodLabel = selectedMethod === 'device_credential' ? 'Device Passcode' : biometricName;
       setIsSubmitting(true);
       try {
         const testRes = await authenticateNativeBiometric({
-          promptMessage: `Verify ${biometricName} for HEYVO`,
+          promptMessage: `Verify ${methodLabel} for HEYVO`,
           fallbackLabel: 'Use Device Passcode',
         });
         if (testRes.success) {
           await setupMethod(selectedMethod);
-          Alert.alert('App Lock Configured', `${biometricName} is now active as your mandatory lock method.`);
+          Alert.alert('App Lock Configured', `${methodLabel} is now active as your mandatory lock method.`);
         } else {
-          setErrorMessage(testRes.error ?? 'Biometric verification failed. Please try again or choose an App PIN.');
+          setErrorMessage(testRes.error ?? `${methodLabel} verification failed. Please try again or choose an App PIN.`);
         }
       } catch (err) {
-        setErrorMessage(err instanceof Error ? err.message : 'Biometric setup failed.');
+        setErrorMessage(err instanceof Error ? err.message : `${methodLabel} setup failed.`);
       } finally {
         setIsSubmitting(false);
       }
@@ -445,7 +465,9 @@ export function FirstTimeSecuritySetupModal() {
                     ? pinStep === 'initial'
                       ? 'Continue with PIN'
                       : 'Confirm & Enable App Lock'
-                    : `Enable & Verify ${biometricName}`
+                    : selectedMethod === 'device_credential'
+                      ? 'Enable & Verify Device Passcode'
+                      : `Enable & Verify ${biometricName}`
               }
               onPress={handleProceedWithMethod}
               disabled={

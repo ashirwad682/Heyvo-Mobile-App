@@ -104,14 +104,16 @@ export async function bindDeviceIdToLocalState(deviceId: string, ownerUserId?: s
     }
     await setMeta('owner_user_id', ownerUserId);
   }
-  const state = await getLocalDeviceState();
-  if (!state) return;
-  await saveLocalDeviceState({ ...state, deviceId });
+  await withSessionLock('local_device_state', async () => {
+    const state = await getLocalDeviceState();
+    if (!state) return;
+    await saveLocalDeviceState({ ...state, deviceId });
+  });
 }
 
 export async function checkAndReplenishPreKeys(): Promise<void> {
-  let state = await getLocalDeviceState();
-  if (!state || !state.deviceId) return;
+  const initialState = await getLocalDeviceState();
+  if (!initialState || !initialState.deviceId) return;
 
   try {
     let res: { ok: boolean; remainingOneTimePreKeys: number };
@@ -125,8 +127,8 @@ export async function checkAndReplenishPreKeys(): Promise<void> {
       return;
     }
 
-    const spkAge = state.signedPreKey.createdAt
-      ? Date.now() - new Date(state.signedPreKey.createdAt).getTime()
+    const spkAge = initialState.signedPreKey.createdAt
+      ? Date.now() - new Date(initialState.signedPreKey.createdAt).getTime()
       : SIGNED_PREKEY_MAX_AGE_MS + 1;
     const needsSpkRotate = spkAge > SIGNED_PREKEY_MAX_AGE_MS;
     const needsOpks = res.remainingOneTimePreKeys < 8;
@@ -136,20 +138,27 @@ export async function checkAndReplenishPreKeys(): Promise<void> {
     let publicSignedPreKey: { keyId: number; publicKey: string; signature: string } | undefined;
     let publicPreKeys: Array<{ keyId: number; publicKey: string }> | undefined;
 
-    if (needsSpkRotate) {
-      const rotated = rotateSignedPreKey(state);
-      state = rotated.updatedState;
-      publicSignedPreKey = rotated.publicSignedPreKey;
-    }
+    await withSessionLock('local_device_state', async () => {
+      let state = await getLocalDeviceState();
+      if (!state || !state.deviceId) return;
 
-    if (needsOpks) {
-      const batch = generateBatchOneTimePreKeys(state, 20);
-      state = batch.updatedState;
-      publicPreKeys = batch.publicPreKeys;
-    }
+      if (needsSpkRotate) {
+        const rotated = rotateSignedPreKey(state);
+        state = rotated.updatedState;
+        publicSignedPreKey = rotated.publicSignedPreKey;
+      }
 
-    // Save local state before uploading, so keys are never lost even if the upload fails
-    await saveLocalDeviceState(state);
+      if (needsOpks) {
+        const batch = generateBatchOneTimePreKeys(state, 20);
+        state = batch.updatedState;
+        publicPreKeys = batch.publicPreKeys;
+      }
+
+      // Save local state before uploading, so keys are never lost even if the upload fails
+      await saveLocalDeviceState(state);
+    });
+
+    if (!publicSignedPreKey && !publicPreKeys) return;
     try {
       await api.post('/keys/upload-prekeys', {
         ...(publicSignedPreKey ? { signedPreKey: publicSignedPreKey } : {}),
@@ -487,13 +496,16 @@ export async function decryptIncomingMessage(
         envelope,
       });
       await putEncryptedSecret(sessionKey, nextSession);
-      if (
-        envelope.usedOneTimePreKeyId !== undefined &&
-        local.oneTimePreKeys[envelope.usedOneTimePreKeyId]
-      ) {
-        const nextOneTime = { ...local.oneTimePreKeys };
-        delete nextOneTime[envelope.usedOneTimePreKeyId];
-        await saveLocalDeviceState({ ...local, oneTimePreKeys: nextOneTime });
+      if (envelope.usedOneTimePreKeyId !== undefined) {
+        const consumedId = envelope.usedOneTimePreKeyId;
+        await withSessionLock('local_device_state', async () => {
+          const latestLocal = await getLocalDeviceState();
+          if (latestLocal && latestLocal.oneTimePreKeys[consumedId]) {
+            const nextOneTime = { ...latestLocal.oneTimePreKeys };
+            delete nextOneTime[consumedId];
+            await saveLocalDeviceState({ ...latestLocal, oneTimePreKeys: nextOneTime });
+          }
+        });
       }
       const parsed = JSON.parse(plaintext) as DecryptedMessageContent;
       await cacheDecryptedMessage(record.id, parsed, recordEditedAt);

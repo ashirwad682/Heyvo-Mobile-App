@@ -2,10 +2,12 @@
  * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
  * Proprietary Software — HEYVO Mobile Application.
  */
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Alert,
   FlatList,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -33,13 +35,19 @@ import { useCallStore } from '../src/store/useCallStore';
 import { useChatStore } from '../src/store/useChatStore';
 import { useThemeStore } from '../src/store/useThemeStore';
 import { useResponsiveLayout } from '../src/theme/responsive';
-import { COUNTRY_CODES, resolvePhoneInput, sanitizeNationalDigits } from '../src/utils/phone';
+import {
+  COUNTRY_CODES,
+  getDefaultCountryCodeFromPhone,
+  resolvePhoneInput,
+  sanitizeNationalDigits,
+} from '../src/utils/phone';
 import { RADII, SPACING } from '../src/theme/tokens';
 
 export default function ContactsScreen() {
   const router = useRouter();
   const isHydrated = useAuthStore((s) => s.isHydrated);
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const me = useAuthStore((s) => s.user);
   const palette = useThemeStore((s) => s.palette);
   const layout = useResponsiveLayout();
   const openOrCreateConversation = useChatStore((s) => s.openOrCreateConversation);
@@ -47,14 +55,25 @@ export default function ContactsScreen() {
 
   const [mode, setMode] = useState<'username' | 'phone'>('username');
   const [usernameInput, setUsernameInput] = useState('');
-  const [countryCode, setCountryCode] = useState('+91');
+  const [countryCode, setCountryCode] = useState(() =>
+    getDefaultCountryCodeFromPhone(me?.phoneNumber),
+  );
   const [phoneInput, setPhoneInput] = useState('');
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [foundContact, setFoundContact] = useState<UserPublicProfile | null>(null);
   const [localContacts, setLocalContacts] = useState<Array<{ id: string; name: string; phone: string }>>([]);
+  const [localFilter, setLocalFilter] = useState('');
   const [actionBusy, setActionBusy] = useState<'message' | 'audio' | 'video' | null>(null);
   const [browsingContacts, setBrowsingContacts] = useState(false);
+
+  const filteredLocalContacts = useMemo(() => {
+    const q = localFilter.trim().toLowerCase();
+    if (!q) return localContacts;
+    return localContacts.filter(
+      (c) => c.name.toLowerCase().includes(q) || c.phone.toLowerCase().includes(q),
+    );
+  }, [localContacts, localFilter]);
 
   if (!isHydrated) return null;
   if (!isAuthenticated) return <Redirect href="/(auth)/welcome" />;
@@ -153,26 +172,41 @@ export default function ContactsScreen() {
         );
         return;
       }
-      const res = await Contacts.getContactsAsync({
-        fields: [Contacts.Fields.PhoneNumbers, Contacts.Fields.Name],
-        pageSize: 30,
-      });
-      const list = res.data
-        .filter((c) => c.phoneNumbers && c.phoneNumbers.length > 0)
-        .map((c) => {
-          const raw = (c.phoneNumbers![0].number || '').trim();
+      const collected: Array<{ id: string; name: string; phone: string }> = [];
+      const seenPhones = new Set<string>();
+      const MAX_CONTACTS = 2000;
+      let pageOffset = 0;
+      let hasNextPage = true;
+
+      while (hasNextPage && collected.length < MAX_CONTACTS) {
+        const res = await Contacts.getContactsAsync({
+          fields: [Contacts.Fields.PhoneNumbers, Contacts.Fields.Name],
+          pageSize: 250,
+          pageOffset,
+        });
+        for (const c of res.data) {
+          if (!c.phoneNumbers || c.phoneNumbers.length === 0) continue;
+          const raw = (c.phoneNumbers[0].number || '').trim();
           const resolved = resolvePhoneInput(countryCode, raw);
-          return {
-            id: c.id || String(Math.random()),
+          const phone = raw.startsWith('+')
+            ? `${resolved.countryCode}${resolved.nationalDigits}`
+            : sanitizeNationalDigits(raw);
+          if (phone.length < 7 || seenPhones.has(phone)) continue;
+          seenPhones.add(phone);
+          collected.push({
+            id: c.id || `${phone}-${collected.length}`,
             name: c.name || 'Contact',
-            phone: raw.startsWith('+')
-              ? `${resolved.countryCode}${resolved.nationalDigits}`
-              : sanitizeNationalDigits(raw),
-          };
-        })
-        .filter((c) => c.phone.length >= 7);
-      setLocalContacts(list);
-      if (list.length === 0) {
+            phone,
+          });
+          if (collected.length >= MAX_CONTACTS) break;
+        }
+        hasNextPage = Boolean(res.hasNextPage) && res.data.length > 0;
+        pageOffset += res.data.length;
+      }
+
+      collected.sort((a, b) => a.name.localeCompare(b.name));
+      setLocalContacts(collected);
+      if (collected.length === 0) {
         Alert.alert('No Contacts Found', 'No contacts with phone numbers were found on this device.');
       }
     } catch (err) {
@@ -193,6 +227,10 @@ export default function ContactsScreen() {
           subtitle="Start an encrypted chat"
           onBack={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)/chats'))}
         />
+        <KeyboardAvoidingView
+          style={{ flex: 1 }}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
         <ScrollView
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={[
@@ -389,30 +427,45 @@ export default function ContactsScreen() {
               />
 
               {localContacts.length > 0 ? (
-                <FlatList
-                  data={localContacts}
-                  scrollEnabled={false}
-                  keyExtractor={(c) => c.id}
-                  renderItem={({ item }) => (
-                    <Pressable
-                      onPress={() => {
-                        setMode('phone');
-                        setPhoneInput(item.phone);
-                        void handleLookup(undefined, item.phone);
-                      }}
-                      style={[styles.localRow, { borderColor: palette.borderSubtle }]}
-                    >
-                      <Text style={{ fontWeight: '600', color: palette.textPrimary, flex: 1 }}>
-                        {item.name}
-                      </Text>
-                      <Text style={{ fontSize: 12.5, color: palette.primary }}>{item.phone}</Text>
-                    </Pressable>
-                  )}
-                />
+                <>
+                  {localContacts.length > 12 ? (
+                    <GlassInput
+                      label={`Filter ${localContacts.length} Contacts`}
+                      value={localFilter}
+                      onChangeText={setLocalFilter}
+                      placeholder="Type name or phone…"
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                    />
+                  ) : null}
+                  <FlatList
+                    data={filteredLocalContacts}
+                    scrollEnabled={false}
+                    keyExtractor={(c) => c.id}
+                    initialNumToRender={25}
+                    maxToRenderPerBatch={25}
+                    renderItem={({ item }) => (
+                      <Pressable
+                        onPress={() => {
+                          setMode('phone');
+                          setPhoneInput(item.phone);
+                          void handleLookup(undefined, item.phone);
+                        }}
+                        style={[styles.localRow, { borderColor: palette.borderSubtle }]}
+                      >
+                        <Text style={{ fontWeight: '600', color: palette.textPrimary, flex: 1 }}>
+                          {item.name}
+                        </Text>
+                        <Text style={{ fontSize: 12.5, color: palette.primary }}>{item.phone}</Text>
+                      </Pressable>
+                    )}
+                  />
+                </>
               ) : null}
             </GlassCard>
           </View>
         </ScrollView>
+        </KeyboardAvoidingView>
       </SafeAreaView>
     </GlassBackground>
   );

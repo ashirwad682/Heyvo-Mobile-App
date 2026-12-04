@@ -13,13 +13,38 @@ HEYVO adheres strictly to [Semantic Versioning (SemVer 2.0.0)](https://semver.or
 
 | Platform | Latest Stable Version | Build Number / Version Code | Release Date | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **Android** | `2.2.0` | `10` | December 3, 2026 | Release Build (`debug.keystore` fallback unless CI secrets provided) |
-| **iOS** | `2.2.0` | `10` | December 3, 2026 | Unsigned `arm64` IPA / ZIP (Signed with Apple Secrets) |
+| **Android** | `2.3.0` | `11` | December 4, 2026 | Release Build (`debug.keystore` fallback unless CI secrets provided) |
+| **iOS** | `2.3.0` | `11` | December 4, 2026 | Unsigned `arm64` IPA / ZIP (Signed with Apple Secrets) |
 | **Website** | `1.2.2` | `7` | December 2, 2026 | Active Stable Production |
 
 ---
 
 ## Release Notes
+
+### [2.3.0] — 2026-12-04
+
+**Classification**: Minor Release (Incoming Call State & Timer Synchronization, Native FCM Calling Delivery, 60 FPS Thread Architecture, E2EE/SQLite Transactions & Stability Overhaul)
+
+#### New Features & Enhancements
+- **Incoming Call Status, Acceptance & Synchronized Call Timer Overhaul**:
+  - Added `HeyvoFirebaseMessagingService` and hardened native Android/iOS (`HeyvoIncomingCallPackage`, `MainActivity`, CallKeep/PushKit) incoming-call wakeups and overlays so incoming calls display accurate caller metadata, Accept/Decline controls, and never show `"Calling..."` on the receiver device.
+  - Enforced monotonic backend-synchronized call states (`INITIATING` → `RINGING` → `ACCEPTED` → `CONNECTING` → `CONNECTED` → terminal states) preventing stale events and duplicate acceptance races.
+  - Added server-authoritative `connectedAt` timer synchronization with clock-offset compensation (`serverClockOffsetMs`), ensuring caller and receiver timers start only after media connection succeeds and remain accurate across screen locks/navigation.
+- **Video Call UI, PiP Swap, Bluetooth Routing & Screen Sharing Refinements**:
+  - Preserved and hardened the full-screen video call UI redesign, `2×3` audio call dock, tap-to-swap primary/PiP streams, 4-corner corner-snapping floating video window (`ActiveCallBanner`), native Bluetooth/wired/speaker audio routing (`HeyvoAudioRouter`), and Android/iOS screen sharing (`MediaProjection` / `ReplayKit`).
+- **60 FPS Thread Performance & Real-Time Messaging Reliability**:
+  - Isolated `ChatComposer`, `ExpiryCountdownBadge`, and memoized `TimelineRowItem` from `ChatThreadView` `FlatList`, keeping typing and live voice-note recording metering (250ms) off the message list render path.
+  - Added request token guards (`openConvRequestTokens`) for stale `openConversationMessages` loads, fixed non-local `beforeSeq` pagination, guarded empty `clientMessageId` deduplication, synchronized `conversations[i].lastMessage` on edits/deletions/expiries, wrapped SQLite batch operations in transactions (`localCache.ts`), and added `local_device_state` locking in `e2eeManager.ts`.
+  - Skipped offline retry backoff sleeps in `api.ts` and debounced foreground push-triggered resyncs in `realtimeSync.ts`.
+- **Navigation, Auth & Contacts Stability**:
+  - Added root `RootErrorBoundary` in `_layout.tsx` and guarded post-call redirects.
+  - Fixed capability-aware default auth method selection in `FirstTimeSecuritySetupModal`, added scrollable KeyboardAvoiding recovery in `AppLockOverlay`, fixed phone split-pane row highlight and dynamic phone country defaults in `chats.tsx`, converted `calls.tsx` to granular Zustand selectors, and added paginated searchable device contact lookup (up to 2,000 contacts) in `contacts.tsx`.
+
+#### Known Issues
+- **Android Keystore Signing**: Local release builds use `debug.keystore` fallback unless production `ANDROID_KEYSTORE_*` secrets are supplied.
+- **iOS Code Signing**: Local/CI builds without an `Apple Distribution` certificate and matching `com.heyvo.app` provisioning profile produce an unsigned `arm64` IPA requiring signing before device sideload/TestFlight distribution.
+
+---
 
 ### [2.2.0] — 2026-12-03
 

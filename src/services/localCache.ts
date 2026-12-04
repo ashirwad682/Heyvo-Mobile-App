@@ -31,6 +31,36 @@ interface SqliteDbLike {
   runAsync(source: string, ...params: unknown[]): Promise<unknown>;
   getFirstAsync<T>(source: string, ...params: unknown[]): Promise<T | null>;
   getAllAsync<T>(source: string, ...params: unknown[]): Promise<T[]>;
+  withTransactionAsync?(task: () => Promise<void>): Promise<void>;
+}
+
+async function runInSqliteTransaction(db: SqliteDbLike, task: () => Promise<void>): Promise<void> {
+  if (typeof db.withTransactionAsync === 'function') {
+    await db.withTransactionAsync(task);
+    return;
+  }
+  await db.execAsync('BEGIN IMMEDIATE;');
+  try {
+    await task();
+    await db.execAsync('COMMIT;');
+  } catch (err) {
+    await db.execAsync('ROLLBACK;').catch(() => undefined);
+    throw err;
+  }
+}
+
+async function decryptBatchInChunks<T>(
+  items: T[],
+  decryptFn: (item: T) => Promise<unknown>,
+  chunkSize = 20,
+): Promise<unknown[]> {
+  const results: unknown[] = [];
+  for (let i = 0; i < items.length; i += chunkSize) {
+    const chunk = items.slice(i, i + chunkSize);
+    const chunkOut = await Promise.all(chunk.map(decryptFn));
+    results.push(...chunkOut);
+  }
+  return results;
 }
 
 const memConversations = new Map<string, string>();
@@ -96,36 +126,37 @@ export async function saveCachedConversations(list: ConversationSummary[]): Prom
     for (const e of entries) memConversations.set(e.id, e.cipher);
     return;
   }
-  await db.execAsync('DELETE FROM cached_conversations;');
-  for (const e of entries) {
-    await db.runAsync(
-      'INSERT OR REPLACE INTO cached_conversations (id, updated_at, ciphertext_b64) VALUES (?, ?, ?)',
-      e.id,
-      e.updatedAt,
-      e.cipher,
-    );
-  }
+  await runInSqliteTransaction(db, async () => {
+    await db.execAsync('DELETE FROM cached_conversations;');
+    for (const e of entries) {
+      await db.runAsync(
+        'INSERT OR REPLACE INTO cached_conversations (id, updated_at, ciphertext_b64) VALUES (?, ?, ?)',
+        e.id,
+        e.updatedAt,
+        e.cipher,
+      );
+    }
+  });
 }
 
 export async function loadCachedConversations(): Promise<ConversationSummary[]> {
   const db = await getCacheDb();
   if (!db) {
-    const out: ConversationSummary[] = [];
-    for (const [id, cipher] of memConversations.entries()) {
-      const dec = await decryptLocalBlob<ConversationSummary>(`conv:${id}`, cipher);
-      if (dec) out.push(dec);
-    }
-    return out.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+    const entries = Array.from(memConversations.entries());
+    const decrypted = (await decryptBatchInChunks(entries, ([id, cipher]) =>
+      decryptLocalBlob<ConversationSummary>(`conv:${id}`, cipher),
+    )) as Array<ConversationSummary | null>;
+    return decrypted
+      .filter((dec): dec is ConversationSummary => Boolean(dec))
+      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
   }
   const rows = await db.getAllAsync<{ id: string; ciphertext_b64: string }>(
     'SELECT id, ciphertext_b64 FROM cached_conversations ORDER BY updated_at DESC',
   );
-  const out: ConversationSummary[] = [];
-  for (const row of rows) {
-    const dec = await decryptLocalBlob<ConversationSummary>(`conv:${row.id}`, row.ciphertext_b64);
-    if (dec) out.push(dec);
-  }
-  return out;
+  const decrypted = (await decryptBatchInChunks(rows, (row) =>
+    decryptLocalBlob<ConversationSummary>(`conv:${row.id}`, row.ciphertext_b64),
+  )) as Array<ConversationSummary | null>;
+  return decrypted.filter((dec): dec is ConversationSummary => Boolean(dec));
 }
 
 export async function upsertCachedMessages(
@@ -134,45 +165,48 @@ export async function upsertCachedMessages(
 ): Promise<void> {
   if (items.length === 0) return;
   const db = await getCacheDb();
-  for (const item of items) {
-    const cipher = await encryptLocalBlob(`msg:${item.record.id}`, item);
-    if (!db) {
-      memMessages.set(item.record.id, {
+  const prepared = await Promise.all(
+    items.map(async (item) => ({
+      id: item.record.id,
+      seq: item.record.sequenceNumber,
+      cipher: await encryptLocalBlob(`msg:${item.record.id}`, item),
+    })),
+  );
+  if (!db) {
+    for (const p of prepared) {
+      memMessages.set(p.id, {
         conversationId,
-        seq: item.record.sequenceNumber,
-        cipher,
+        seq: p.seq,
+        cipher: p.cipher,
       });
-    } else {
+    }
+    return;
+  }
+  await runInSqliteTransaction(db, async () => {
+    for (const p of prepared) {
       await db.runAsync(
         `INSERT OR REPLACE INTO cached_messages (id, conversation_id, sequence_number, ciphertext_b64)
          VALUES (?, ?, ?, ?)`,
-        item.record.id,
+        p.id,
         conversationId,
-        item.record.sequenceNumber,
-        cipher,
+        p.seq,
+        p.cipher,
       );
     }
-  }
+  });
 }
 
 export async function loadCachedMessages(conversationId: string, limit = 100): Promise<CachedChatMessage[]> {
   const db = await getCacheDb();
   if (!db) {
-    const items = Array.from(memMessages.values())
-      .filter((v) => v.conversationId === conversationId)
-      .sort((a, b) => a.seq - b.seq)
+    const entries = Array.from(memMessages.entries())
+      .filter(([, v]) => v.conversationId === conversationId)
+      .sort((a, b) => a[1].seq - b[1].seq)
       .slice(-limit);
-    const out: CachedChatMessage[] = [];
-    for (const item of items) {
-      // Find matching id via scan in test map
-      for (const [id, val] of memMessages.entries()) {
-        if (val === item) {
-          const dec = await decryptLocalBlob<CachedChatMessage>(`msg:${id}`, val.cipher);
-          if (dec) out.push(dec);
-        }
-      }
-    }
-    return out;
+    const decrypted = (await decryptBatchInChunks(entries, ([id, val]) =>
+      decryptLocalBlob<CachedChatMessage>(`msg:${id}`, val.cipher),
+    )) as Array<CachedChatMessage | null>;
+    return decrypted.filter((dec): dec is CachedChatMessage => Boolean(dec));
   }
   const rows = await db.getAllAsync<{ id: string; ciphertext_b64: string }>(
     `SELECT id, ciphertext_b64 FROM cached_messages
@@ -181,12 +215,10 @@ export async function loadCachedMessages(conversationId: string, limit = 100): P
     conversationId,
     limit,
   );
-  const out: CachedChatMessage[] = [];
-  for (const r of rows.reverse()) {
-    const dec = await decryptLocalBlob<CachedChatMessage>(`msg:${r.id}`, r.ciphertext_b64);
-    if (dec) out.push(dec);
-  }
-  return out;
+  const decrypted = (await decryptBatchInChunks(rows.reverse(), (r) =>
+    decryptLocalBlob<CachedChatMessage>(`msg:${r.id}`, r.ciphertext_b64),
+  )) as Array<CachedChatMessage | null>;
+  return decrypted.filter((dec): dec is CachedChatMessage => Boolean(dec));
 }
 
 export async function deleteCachedMessagesByIds(messageIds: string[]): Promise<void> {
@@ -196,9 +228,11 @@ export async function deleteCachedMessagesByIds(messageIds: string[]): Promise<v
     for (const id of messageIds) memMessages.delete(id);
     return;
   }
-  for (const id of messageIds) {
-    await db.runAsync('DELETE FROM cached_messages WHERE id = ?', id);
-  }
+  await runInSqliteTransaction(db, async () => {
+    for (const id of messageIds) {
+      await db.runAsync('DELETE FROM cached_messages WHERE id = ?', id);
+    }
+  });
 }
 
 export async function deleteCachedConversationData(conversationId: string): Promise<void> {
@@ -210,8 +244,10 @@ export async function deleteCachedConversationData(conversationId: string): Prom
     }
     return;
   }
-  await db.runAsync('DELETE FROM cached_conversations WHERE id = ?', conversationId);
-  await db.runAsync('DELETE FROM cached_messages WHERE conversation_id = ?', conversationId);
+  await runInSqliteTransaction(db, async () => {
+    await db.runAsync('DELETE FROM cached_conversations WHERE id = ?', conversationId);
+    await db.runAsync('DELETE FROM cached_messages WHERE conversation_id = ?', conversationId);
+  });
 }
 
 export async function enqueueOfflineMessage(item: OfflineQueuedMessage): Promise<void> {

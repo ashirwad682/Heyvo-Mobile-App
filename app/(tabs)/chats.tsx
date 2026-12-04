@@ -51,7 +51,7 @@ import { useAuthStore } from '../../src/store/useAuthStore';
 import { useChatStore } from '../../src/store/useChatStore';
 import { useThemeStore } from '../../src/store/useThemeStore';
 import { useResponsiveLayout } from '../../src/theme/responsive';
-import { resolvePhoneInput } from '../../src/utils/phone';
+import { resolvePhoneInput, getDefaultCountryCodeFromPhone } from '../../src/utils/phone';
 import { getAtHandle, getPrimaryDisplayName } from '../../src/utils/profile';
 import { formatConversationTimestamp } from '../../src/utils/time';
 import { RADII, SPACING } from '../../src/theme/tokens';
@@ -76,12 +76,14 @@ export default function ChatsTabScreen() {
   const openOrCreateConversation = useChatStore((s) => s.openOrCreateConversation);
   const deleteConversation = useChatStore((s) => s.deleteConversation);
   const deleteAllConversations = useChatStore((s) => s.deleteAllConversations);
-  const activeConversationId = useChatStore((s) => s.activeConversationId);
   const offlineQueueCount = useChatStore((s) => s.offlineQueueCount);
+  const defaultDialCode = useMemo(
+    () => getDefaultCountryCodeFromPhone(me?.phoneNumber),
+    [me?.phoneNumber],
+  );
 
   const [search, setSearch] = useState('');
   const [selectedTabletConvId, setSelectedTabletConvId] = useState<string | null>(null);
-  const [lastSelectedConvId, setLastSelectedConvId] = useState<string | null>(null);
   const [deletingAll, setDeletingAll] = useState(false);
   const [lookupLoading, setLookupLoading] = useState(false);
   const [lookupError, setLookupError] = useState<string | null>(null);
@@ -141,7 +143,7 @@ export default function ChatsTabScreen() {
       try {
         const body = isPhoneQuery
           ? (() => {
-            const resolved = resolvePhoneInput('+91', clean);
+            const resolved = resolvePhoneInput(defaultDialCode, clean);
             return { countryCode: resolved.countryCode, phoneNumber: resolved.nationalDigits };
           })()
           : { username: clean.toLowerCase() };
@@ -173,11 +175,10 @@ export default function ChatsTabScreen() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [search, isOfflineSession]);
+  }, [search, isOfflineSession, defaultDialCode]);
 
   const handleOpenChat = useCallback(
     (conv: ConversationSummary) => {
-      setLastSelectedConvId(conv.id);
       if (layout.showSplitPane) {
         setSelectedTabletConvId(conv.id);
       } else {
@@ -202,7 +203,6 @@ export default function ChatsTabScreen() {
             try {
               await deleteAllConversations();
               setSelectedTabletConvId(null);
-              setLastSelectedConvId(null);
             } catch (err) {
               Alert.alert(
                 'Delete Failed',
@@ -280,13 +280,49 @@ export default function ChatsTabScreen() {
   );
 
   const isDark = palette.mode === 'dark';
-  const totalUnread = conversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
+  const totalUnread = useMemo(
+    () => conversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0),
+    [conversations],
+  );
   const hairlineBorder = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(226, 232, 240, 0.65)';
   const frostedChipBg = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 255, 255, 0.72)';
   const frostedChipBorder = isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(226, 232, 240, 0.78)';
-  const highlightedConvId = layout.showSplitPane
-    ? selectedTabletConvId
-    : (lastSelectedConvId ?? activeConversationId ?? conversations[0]?.id ?? null);
+  const highlightedConvId = layout.showSplitPane ? selectedTabletConvId : null;
+
+  const keyExtractorConv = useCallback((item: ConversationSummary) => item.id, []);
+  const handleRefreshConvs = useCallback(() => {
+    void loadConversations();
+  }, [loadConversations]);
+  const renderConvItem = useCallback(
+    ({ item }: { item: ConversationSummary }) => {
+      const online = presenceByUser[item.peer.id]?.isOnline ?? Boolean(item.peer.isOnline);
+      const selected = highlightedConvId === item.id;
+      const isTyping = Boolean(typingByConv[item.id]);
+      return (
+        <ConversationRow
+          item={item}
+          preview={previews[item.id] ?? 'Start encrypted conversation'}
+          isTyping={isTyping}
+          online={online}
+          selected={selected}
+          myUserId={me?.id}
+          palette={palette}
+          onPress={handleOpenChat}
+          onLongPress={handleLongPressChat}
+        />
+      );
+    },
+    [
+      handleLongPressChat,
+      handleOpenChat,
+      highlightedConvId,
+      me?.id,
+      palette,
+      presenceByUser,
+      previews,
+      typingByConv,
+    ],
+  );
 
   const listPane = (
     <View
@@ -532,13 +568,13 @@ export default function ChatsTabScreen() {
 
       <FlatList
         data={filtered}
-        keyExtractor={(item) => item.id}
+        keyExtractor={keyExtractorConv}
         initialNumToRender={14}
         maxToRenderPerBatch={10}
         windowSize={7}
-        removeClippedSubviews={false}
+        removeClippedSubviews={Platform.OS === 'android'}
         refreshing={loadingConversations}
-        onRefresh={() => void loadConversations()}
+        onRefresh={handleRefreshConvs}
         contentContainerStyle={{
           paddingHorizontal: Math.max(10, layout.horizontalPadding - 4),
           paddingTop: 10,
@@ -572,24 +608,7 @@ export default function ChatsTabScreen() {
             </GlassCard>
           )
         }
-        renderItem={({ item }) => {
-          const online = presenceByUser[item.peer.id]?.isOnline ?? Boolean(item.peer.isOnline);
-          const selected = highlightedConvId === item.id;
-          const isTyping = Boolean(typingByConv[item.id]);
-          return (
-            <ConversationRow
-              item={item}
-              preview={previews[item.id] ?? 'Start encrypted conversation'}
-              isTyping={isTyping}
-              online={online}
-              selected={selected}
-              myUserId={me?.id}
-              palette={palette}
-              onPress={() => handleOpenChat(item)}
-              onLongPress={() => handleLongPressChat(item)}
-            />
-          );
-        }}
+        renderItem={renderConvItem}
       />
     </View>
   );
@@ -632,8 +651,8 @@ const ConversationRow = memo<{
   selected: boolean;
   myUserId?: string;
   palette: ReturnType<typeof useThemeStore.getState>['palette'];
-  onPress: () => void;
-  onLongPress: () => void;
+  onPress: (conv: ConversationSummary) => void;
+  onLongPress: (conv: ConversationSummary) => void;
 }>(({ item, preview, isTyping, online, selected, myUserId, palette, onPress, onLongPress }) => {
   const showOutgoingTick = Boolean(myUserId && item.lastMessage?.senderId === myUserId);
   const isDark = palette.mode === 'dark';
@@ -643,8 +662,8 @@ const ConversationRow = memo<{
 
   return (
     <Pressable
-      onPress={onPress}
-      onLongPress={onLongPress}
+      onPress={() => onPress(item)}
+      onLongPress={() => onLongPress(item)}
       style={({ pressed }) => [
         styles.convRow,
         {

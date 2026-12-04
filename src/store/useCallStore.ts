@@ -26,13 +26,18 @@ import {
   prefetchIceServers,
   type CallQualityMetrics,
 } from '../services/webrtcCallService';
-import { pickBestNonSpeakerRoute, type AudioOutputRoute } from '../services/callMediaUtils';
+import {
+  computeServerClockOffsetMs,
+  normalizeCallStatus,
+  pickBestNonSpeakerRoute,
+  type AudioOutputRoute,
+} from '../services/callMediaUtils';
 import { registerMobileSessionCleanup } from '../services/sessionCleanup';
 import { useAuthStore } from './useAuthStore';
 import { useThermalStore } from './useThermalStore';
 import { getPrimaryDisplayName } from '../utils/profile';
 
-export type CallStatus = 'initiating' | 'ringing' | 'connecting' | 'connected' | 'reconnecting';
+export type CallStatus = 'initiating' | 'ringing' | 'accepted' | 'connecting' | 'connected' | 'reconnecting';
 
 export interface ActiveCallSession {
   callId: string;
@@ -84,11 +89,15 @@ interface CallStoreState {
   incomingCall: IncomingCallPrompt | null;
   pendingVideoUpgrade: VideoUpgradePrompt | null;
   callError: string | null;
+  serverClockOffsetMs: number;
+  pendingNativeCallAction: { action: 'answer' | 'decline' | 'open'; callId: string } | null;
   inSystemPip: boolean;
   setInSystemPip: (inPip: boolean) => void;
   videoViewSwapped: boolean;
   setVideoViewSwapped: (swapped: boolean) => void;
   toggleVideoViewSwap: () => void;
+  queueNativeCallAction: (action: 'answer' | 'decline' | 'open', callId: string) => void;
+  processPendingNativeCallAction: () => Promise<void>;
   initiateCall: (params: {
     conversationId: string;
     peer: UserPublicProfile;
@@ -122,8 +131,12 @@ interface CallStoreState {
   }) => void;
   handleCallRingingEvent: (payload: { callId: string }) => void;
   handleCallAcceptedEvent: (payload: { callId: string; acceptedAt?: string }) => Promise<void>;
-  handleCallAcceptedElsewhere: (payload: { callId: string }) => void;
-  handleCallConnectedEvent: (payload: { callId: string; connectedAt?: string }) => void;
+  handleCallAcceptedElsewhere: (payload: { callId: string; acceptedDeviceId?: string }) => void;
+  handleCallConnectedEvent: (payload: {
+    callId: string;
+    connectedAt?: string | null;
+    serverTime?: string | null;
+  }) => void;
   handlePeerReconnectingEvent: (payload: { callId: string; userId?: string; graceMs?: number }) => void;
   handlePeerReconnectedEvent: (payload: { callId: string; userId?: string }) => void;
   handlePeerScreenShareEvent: (payload: { callId: string; sharing: boolean }) => void;
@@ -138,6 +151,9 @@ interface CallStoreState {
     callType?: CallType;
     callStatus?: string;
     acceptedAt?: string | null;
+    connectedAt?: string | null;
+    serverTime?: string | null;
+    screenSharingUserId?: string | null;
   }) => void;
   handleAudioRouteChanged: (output: string, routeType: AudioOutputRoute['type']) => void;
   handleCallEndedOrRejected: (payload: {
@@ -363,11 +379,194 @@ function ensureLifecycleListeners(): void {
   }
 }
 
+const CALL_STATUS_RANK: Record<string, number> = {
+  initiating: 1,
+  ringing: 2,
+  accepted: 3,
+  connecting: 4,
+  reconnecting: 5,
+  connected: 6,
+};
+
+function syncClockOffsetFromServer(serverTime?: string | null): void {
+  const offset = computeServerClockOffsetMs(serverTime);
+  if (offset !== null) {
+    useCallStore.setState({ serverClockOffsetMs: offset });
+  }
+}
+
+function createCallPeerConnectionOptions(params: {
+  callId: string;
+  selfUserId: string | null;
+  peerUserId: string;
+  set: (
+    partial:
+      | Partial<CallStoreState>
+      | ((state: CallStoreState) => Partial<CallStoreState> | CallStoreState),
+  ) => void;
+}) {
+  const { callId, selfUserId, peerUserId, set } = params;
+  return {
+    selfUserId,
+    peerUserId,
+    onIceCandidate: (candidate: Record<string, unknown>) => {
+      const sock = getSocket();
+      if (sock?.connected) {
+        sock.emit('webrtc:ice-candidate', { callId, candidate });
+      } else {
+        void api.post('/calls/ice-candidate', { callId, candidate }).catch(() => undefined);
+      }
+    },
+    onRemoteStream: (stream: any) => {
+      set((s) =>
+        s.activeCall?.callId === callId
+          ? {
+              activeCall: {
+                ...s.activeCall,
+                remoteStream: stream,
+                remoteVideoRevision: (s.activeCall.remoteVideoRevision ?? 0) + 1,
+              },
+            }
+          : s,
+      );
+    },
+    onRemoteTrackStateChange: (stream: any) => {
+      set((s) =>
+        s.activeCall?.callId === callId
+          ? {
+              activeCall: {
+                ...s.activeCall,
+                remoteStream: stream,
+                remoteVideoRevision: (s.activeCall.remoteVideoRevision ?? 0) + 1,
+              },
+            }
+          : s,
+      );
+    },
+    onScreenShareEndedBySystem: () => {
+      getSocket()?.emit('call:screen_share', { callId, sharing: false });
+      set((s) =>
+        s.activeCall?.callId === callId
+          ? {
+              activeCall: {
+                ...s.activeCall,
+                screenSharing: false,
+                screenStream: null,
+              },
+            }
+          : s,
+      );
+    },
+    onMediaConnected: () => {
+      reportNativeCallConnected(callId);
+      const sock = getSocket();
+      if (sock?.connected) {
+        sock.emit('call:connected', { callId });
+      } else {
+        reconnectSocket();
+        void api
+          .post<{ ok: boolean; connectedAt?: string; serverTime?: string }>('/calls/connected', { callId })
+          .then((res) => {
+            if (res.serverTime) syncClockOffsetFromServer(res.serverTime);
+            if (res.connectedAt) {
+              useCallStore.getState().handleCallConnectedEvent({
+                callId,
+                connectedAt: res.connectedAt,
+                serverTime: res.serverTime,
+              });
+            }
+          })
+          .catch(() => undefined);
+      }
+      setTimeout(() => {
+        const cur = useCallStore.getState().activeCall;
+        if (cur && cur.callId === callId && (cur.status !== 'connected' || !cur.connectedAt)) {
+          void api
+            .post<{ ok: boolean; connectedAt?: string; serverTime?: string }>('/calls/connected', { callId })
+            .then((res) => {
+              if (res.serverTime) syncClockOffsetFromServer(res.serverTime);
+              if (res.connectedAt) {
+                useCallStore.getState().handleCallConnectedEvent({
+                  callId,
+                  connectedAt: res.connectedAt,
+                  serverTime: res.serverTime,
+                });
+              }
+            })
+            .catch(() => useCallStore.getState().recoverActiveCall());
+        }
+      }, 1500);
+    },
+    onConnectionStateChange: (state: string) => {
+      if (state === 'connected') {
+        set((s) => {
+          if (s.activeCall?.callId !== callId) return s;
+          if (s.activeCall.status === 'reconnecting' && s.activeCall.connectedAt) {
+            return {
+              activeCall: {
+                ...s.activeCall,
+                status: 'connected',
+                recoveringConnection: false,
+              },
+            };
+          }
+          if (s.activeCall.recoveringConnection) {
+            return { activeCall: { ...s.activeCall, recoveringConnection: false } };
+          }
+          return s;
+        });
+      } else if (state === 'disconnected' || state === 'failed') {
+        set((s) =>
+          s.activeCall?.callId === callId
+            ? {
+                activeCall: {
+                  ...s.activeCall,
+                  status: 'reconnecting',
+                  recoveringConnection: true,
+                },
+              }
+            : s,
+        );
+      }
+    },
+    onLocalSdp: (sdp: { type: 'offer' | 'answer'; sdp: string }, fingerprint: string | null) => {
+      const sock = getSocket();
+      if (sock?.connected) {
+        sock.emit('webrtc:offer', {
+          callId,
+          sdp,
+          mediaFingerprint: fingerprint ?? undefined,
+        });
+      } else {
+        void api
+          .post('/calls/offer', {
+            callId,
+            sdp,
+            mediaFingerprint: fingerprint ?? undefined,
+          })
+          .catch(() => undefined);
+      }
+      set((s) =>
+        s.activeCall?.callId === callId
+          ? {
+              activeCall: {
+                ...s.activeCall,
+                localFingerprint: fingerprint ?? s.activeCall.localFingerprint,
+              },
+            }
+          : s,
+      );
+    },
+  };
+}
+
 export const useCallStore = create<CallStoreState>((set, get) => ({
   activeCall: null,
   incomingCall: null,
   pendingVideoUpgrade: null,
   callError: null,
+  serverClockOffsetMs: 0,
+  pendingNativeCallAction: null,
   inSystemPip: false,
   setInSystemPip: (inPip) => set({ inSystemPip: Boolean(inPip) }),
   videoViewSwapped: false,
@@ -375,6 +574,28 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
   toggleVideoViewSwap: () => set((s) => ({ videoViewSwapped: !s.videoViewSwapped })),
 
   clearError: () => set({ callError: null }),
+
+  queueNativeCallAction: (action, callId) => {
+    set({ pendingNativeCallAction: { action, callId } });
+  },
+
+  processPendingNativeCallAction: async () => {
+    const pending = get().pendingNativeCallAction;
+    if (!pending) return;
+    set({ pendingNativeCallAction: null });
+    if (pending.action === 'open') {
+      await get().handlePushIncomingCall(pending.callId);
+    } else if (pending.action === 'answer') {
+      await get().acceptIncomingCall(pending.callId);
+    } else if (pending.action === 'decline') {
+      if (get().incomingCall?.callId === pending.callId) {
+        await get().rejectIncomingCall(pending.callId, 'rejected');
+      } else {
+        getSocket()?.emit('call:reject', { callId: pending.callId, reason: 'rejected' });
+        await api.post('/calls/reject', { callId: pending.callId, reason: 'rejected' }).catch(() => undefined);
+      }
+    }
+  },
 
   initiateCall: async ({ conversationId, peer, callType }) => {
     ensureLifecycleListeners();
@@ -459,133 +680,14 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
           ? { activeCall: { ...s.activeCall, localStream } }
           : s,
       );
-      await controller.createPeerConnection({
-        selfUserId,
-        peerUserId: peer.id,
-        onIceCandidate: (candidate) => {
-          const sock = getSocket();
-          if (sock?.connected) {
-            sock.emit('webrtc:ice-candidate', { callId, candidate });
-          } else {
-            void api.post('/calls/ice-candidate', { callId, candidate }).catch(() => undefined);
-          }
-        },
-        onRemoteStream: (stream) => {
-          set((s) =>
-            s.activeCall?.callId === callId
-              ? {
-                  activeCall: {
-                    ...s.activeCall,
-                    remoteStream: stream,
-                    remoteVideoRevision: (s.activeCall.remoteVideoRevision ?? 0) + 1,
-                  },
-                }
-              : s,
-          );
-        },
-        onRemoteTrackStateChange: (stream) => {
-          set((s) =>
-            s.activeCall?.callId === callId
-              ? {
-                  activeCall: {
-                    ...s.activeCall,
-                    remoteStream: stream,
-                    remoteVideoRevision: (s.activeCall.remoteVideoRevision ?? 0) + 1,
-                  },
-                }
-              : s,
-          );
-        },
-        onScreenShareEndedBySystem: () => {
-          getSocket()?.emit('call:screen_share', { callId, sharing: false });
-          set((s) =>
-            s.activeCall?.callId === callId
-              ? {
-                  activeCall: {
-                    ...s.activeCall,
-                    screenSharing: false,
-                    screenStream: null,
-                  },
-                }
-              : s,
-          );
-        },
-        onMediaConnected: () => {
-          reportNativeCallConnected(callId);
-          const nowIso = new Date().toISOString();
-          set((s) =>
-            s.activeCall?.callId === callId
-              ? {
-                  activeCall: {
-                    ...s.activeCall,
-                    status: 'connected',
-                    recoveringConnection: false,
-                    connectedAt: s.activeCall.connectedAt ?? nowIso,
-                  },
-                }
-              : s,
-          );
-          getSocket()?.emit('call:connected', { callId });
-        },
-        onConnectionStateChange: (state) => {
-          if (state === 'connected') {
-            set((s) =>
-              s.activeCall?.callId === callId && s.activeCall.status !== 'connected'
-                ? {
-                    activeCall: {
-                      ...s.activeCall,
-                      status: 'connected',
-                      recoveringConnection: false,
-                      connectedAt: s.activeCall.connectedAt ?? new Date().toISOString(),
-                    },
-                  }
-                : s.activeCall?.callId === callId && s.activeCall.recoveringConnection
-                  ? { activeCall: { ...s.activeCall, recoveringConnection: false } }
-                  : s,
-            );
-          } else if (state === 'disconnected' || state === 'failed') {
-            set((s) =>
-              s.activeCall?.callId === callId
-                ? {
-                    activeCall: {
-                      ...s.activeCall,
-                      status: 'reconnecting',
-                      recoveringConnection: true,
-                    },
-                  }
-                : s,
-            );
-          }
-        },
-        onLocalSdp: (sdp, fingerprint) => {
-          const sock = getSocket();
-          if (sock?.connected) {
-            sock.emit('webrtc:offer', {
-              callId,
-              sdp,
-              mediaFingerprint: fingerprint ?? undefined,
-            });
-          } else {
-            void api
-              .post('/calls/offer', {
-                callId,
-                sdp,
-                mediaFingerprint: fingerprint ?? undefined,
-              })
-              .catch(() => undefined);
-          }
-          set((s) =>
-            s.activeCall?.callId === callId
-              ? {
-                  activeCall: {
-                    ...s.activeCall,
-                    localFingerprint: fingerprint ?? s.activeCall.localFingerprint,
-                  },
-                }
-              : s,
-          );
-        },
-      });
+      await controller.createPeerConnection(
+        createCallPeerConnectionOptions({
+          callId,
+          selfUserId,
+          peerUserId: peer.id,
+          set,
+        }),
+      );
 
       // If recipient already accepted while local media was initializing, create offer now!
       if (pendingCallAcceptedId === callId) {
@@ -638,14 +740,21 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     const prompt = get().incomingCall;
     const callId = targetCallId ?? prompt?.callId;
     if (!callId) return;
+    if (!useAuthStore.getState().isAuthenticated && !prompt) {
+      get().queueNativeCallAction('answer', callId);
+      return;
+    }
     if (acceptingCallIdLock === callId || get().activeCall?.callId === callId) return;
     acceptingCallIdLock = callId;
 
     try {
       const check = await checkCallSessionState(callId);
+      if (check.status === 'active') {
+        syncClockOffsetFromServer(check.data.serverTime);
+      }
       if (check.status === 'inactive') {
         endNativeCallUi(callId);
-        set({ incomingCall: null });
+        set({ incomingCall: null, callError: 'Call ended before answer.' });
         return;
       }
       if (check.status === 'error' && !prompt) {
@@ -661,6 +770,12 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
         startedAt: prompt!.startedAt,
         peer: prompt!.peer,
       };
+      const selfUserId = useAuthStore.getState().user?.id ?? null;
+      if (selfUserId && rawMeta.callerId === selfUserId) {
+        endNativeCallUi(callId);
+        set({ incomingCall: null });
+        return;
+      }
       const meta = {
         ...rawMeta,
         peer: rawMeta.peer ?? {
@@ -685,17 +800,43 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
       stopRingAlert();
       void prefetchIceServers();
       setCallKeepAwake(true);
-      const { requestCallMediaPermissions } = await import('../services/webrtcCallService');
-      await requestCallMediaPermissions(meta.callType);
+
+      let localStream: any;
+      try {
+        const { requestCallMediaPermissions } = await import('../services/webrtcCallService');
+        await requestCallMediaPermissions(meta.callType);
+        localStream = await controller.startLocalMedia(meta.callType);
+      } catch (mediaErr) {
+        cleanupRtc();
+        endNativeCallUi(callId);
+        getSocket()?.emit('call:reject', { callId, reason: 'permission_denied' });
+        await api.post('/calls/reject', { callId, reason: 'permission_denied' }).catch(() => undefined);
+        set({
+          incomingCall: null,
+          activeCall: null,
+          callError:
+            mediaErr instanceof Error ? mediaErr.message : 'Microphone/camera permission is required.',
+        });
+        return;
+      }
+
       const initialRoutes = await startNativeCallAudioSession({
         preferSpeaker: defaultSpeaker,
         isVideo: meta.callType === 'video',
       });
-
-      const selfUserId = useAuthStore.getState().user?.id ?? null;
       const initialRoute = initialRoutes.find((r) => r.selected) ?? initialRoutes[0] ?? null;
 
-      // Set activeCall BEFORE sending call:accept so early caller ICE candidates/offers queue cleanly
+      await controller.createPeerConnection(
+        createCallPeerConnectionOptions({
+          callId,
+          selfUserId,
+          peerUserId: meta.peer.id,
+          set,
+        }),
+      );
+
+      // Publish activeCall & ready PeerConnection BEFORE signaling accept so incoming offers/ICE
+      // process immediately without race conditions, while never starting connectedAt early.
       set({
         incomingCall: null,
         callError: null,
@@ -721,7 +862,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
           recoveringConnection: false,
           audioRoutes: initialRoutes,
           activeAudioRoute: initialRoute,
-          localStream: null,
+          localStream,
           remoteStream: null,
           localFingerprint: null,
           remoteFingerprint: null,
@@ -735,140 +876,6 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
         sock.emit('call:accept', { callId });
       }
       await api.post('/calls/accept', { callId });
-
-      const localStream = await controller.startLocalMedia(meta.callType);
-      set((s) =>
-        s.activeCall?.callId === callId
-          ? { activeCall: { ...s.activeCall, localStream } }
-          : s,
-      );
-      await controller.createPeerConnection({
-        selfUserId,
-        peerUserId: meta.peer.id,
-        onIceCandidate: (candidate) => {
-          const s = getSocket();
-          if (s?.connected) {
-            s.emit('webrtc:ice-candidate', { callId, candidate });
-          } else {
-            void api.post('/calls/ice-candidate', { callId, candidate }).catch(() => undefined);
-          }
-        },
-        onRemoteStream: (stream) => {
-          set((s) =>
-            s.activeCall?.callId === callId
-              ? {
-                  activeCall: {
-                    ...s.activeCall,
-                    remoteStream: stream,
-                    remoteVideoRevision: (s.activeCall.remoteVideoRevision ?? 0) + 1,
-                  },
-                }
-              : s,
-          );
-        },
-        onRemoteTrackStateChange: (stream) => {
-          set((s) =>
-            s.activeCall?.callId === callId
-              ? {
-                  activeCall: {
-                    ...s.activeCall,
-                    remoteStream: stream,
-                    remoteVideoRevision: (s.activeCall.remoteVideoRevision ?? 0) + 1,
-                  },
-                }
-              : s,
-          );
-        },
-        onScreenShareEndedBySystem: () => {
-          getSocket()?.emit('call:screen_share', { callId, sharing: false });
-          set((s) =>
-            s.activeCall?.callId === callId
-              ? {
-                  activeCall: {
-                    ...s.activeCall,
-                    screenSharing: false,
-                    screenStream: null,
-                  },
-                }
-              : s,
-          );
-        },
-        onMediaConnected: () => {
-          reportNativeCallConnected(callId);
-          const nowIso = new Date().toISOString();
-          set((s) =>
-            s.activeCall?.callId === callId
-              ? {
-                  activeCall: {
-                    ...s.activeCall,
-                    status: 'connected',
-                    recoveringConnection: false,
-                    connectedAt: s.activeCall.connectedAt ?? nowIso,
-                  },
-                }
-              : s,
-          );
-          getSocket()?.emit('call:connected', { callId });
-        },
-        onConnectionStateChange: (state) => {
-          if (state === 'connected') {
-            set((s) =>
-              s.activeCall?.callId === callId && s.activeCall.status !== 'connected'
-                ? {
-                    activeCall: {
-                      ...s.activeCall,
-                      status: 'connected',
-                      recoveringConnection: false,
-                      connectedAt: s.activeCall.connectedAt ?? new Date().toISOString(),
-                    },
-                  }
-                : s.activeCall?.callId === callId && s.activeCall.recoveringConnection
-                  ? { activeCall: { ...s.activeCall, recoveringConnection: false } }
-                  : s,
-            );
-          } else if (state === 'disconnected' || state === 'failed') {
-            set((s) =>
-              s.activeCall?.callId === callId
-                ? {
-                    activeCall: {
-                      ...s.activeCall,
-                      status: 'reconnecting',
-                      recoveringConnection: true,
-                    },
-                  }
-                : s,
-            );
-          }
-        },
-        onLocalSdp: (sdp, fingerprint) => {
-          const s = getSocket();
-          if (s?.connected) {
-            s.emit('webrtc:offer', {
-              callId,
-              sdp,
-              mediaFingerprint: fingerprint ?? undefined,
-            });
-          } else {
-            void api
-              .post('/calls/offer', {
-                callId,
-                sdp,
-                mediaFingerprint: fingerprint ?? undefined,
-              })
-              .catch(() => undefined);
-          }
-          set((st) =>
-            st.activeCall?.callId === callId
-              ? {
-                  activeCall: {
-                    ...st.activeCall,
-                    localFingerprint: fingerprint ?? st.activeCall.localFingerprint,
-                  },
-                }
-              : st,
-          );
-        },
-      });
 
       stopStatsPolling();
       const statsDelayMs = useThermalStore.getState().shouldThrottleMedia() ? 5000 : 2500;
@@ -905,7 +912,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
         setNativeCallAudioRouteSpeaker(callId, defaultSpeaker);
       }
 
-      // Flush any queued ICE candidates for this call
+      // Flush any queued ICE candidates & buffered remote offer
       const queuedCalleeCandidates = pendingRemoteCandidates.filter((c) => c.callId === callId);
       pendingRemoteCandidates = pendingRemoteCandidates.filter((c) => c.callId !== callId);
       for (const q of queuedCalleeCandidates) {
@@ -920,6 +927,11 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     } catch (err) {
       cleanupRtc();
       endNativeCallUi(callId);
+      const stillActive = get().activeCall?.callId === callId;
+      if (stillActive) {
+        getSocket()?.emit('call:end', { callId, reason: 'accept_failed' });
+        void api.post('/calls/end', { callId, reason: 'accept_failed' }).catch(() => undefined);
+      }
       set({
         incomingCall: null,
         activeCall: null,
@@ -1279,6 +1291,10 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
 
   handleIncomingCallEvent: (payload) => {
     ensureLifecycleListeners();
+    const selfUserId = useAuthStore.getState().user?.id ?? null;
+    if (selfUserId && payload.callerId === selfUserId) {
+      return;
+    }
     const active = get().activeCall;
     if (active) {
       if (active.callId === payload.id) return;
@@ -1428,7 +1444,11 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     }
   },
 
-  handleCallAcceptedElsewhere: ({ callId }) => {
+  handleCallAcceptedElsewhere: ({ callId, acceptedDeviceId }) => {
+    const currentDeviceId = useAuthStore.getState().deviceId;
+    if (acceptedDeviceId && currentDeviceId && acceptedDeviceId === currentDeviceId) {
+      return;
+    }
     const incoming = get().incomingCall;
     if (incoming?.callId === callId) {
       endNativeCallUi(callId);
@@ -1436,7 +1456,8 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     }
   },
 
-  handleCallConnectedEvent: ({ callId, connectedAt }) => {
+  handleCallConnectedEvent: ({ callId, connectedAt, serverTime }) => {
+    syncClockOffsetFromServer(serverTime);
     const active = get().activeCall;
     if (!active || active.callId !== callId) return;
     reportNativeCallConnected(callId);
@@ -1446,7 +1467,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
         status: 'connected',
         recoveringConnection: false,
         peerReconnecting: false,
-        connectedAt: active.connectedAt ?? connectedAt ?? new Date().toISOString(),
+        connectedAt: connectedAt ?? active.connectedAt ?? new Date().toISOString(),
       },
     });
   },
@@ -1480,41 +1501,76 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     }
   },
 
-  handleCallStateSyncEvent: ({ callId, callType, callStatus, acceptedAt }) => {
+  handleCallStateSyncEvent: ({
+    callId,
+    callType,
+    callStatus,
+    acceptedAt,
+    connectedAt,
+    serverTime,
+    screenSharingUserId,
+  }) => {
+    syncClockOffsetFromServer(serverTime);
+    const normalized = normalizeCallStatus(callStatus);
     const active = get().activeCall;
     if (!active || active.callId !== callId) {
-      if (['initiating', 'ringing', 'accepted', 'connecting', 'connected', 'reconnecting'].includes(callStatus ?? '')) {
+      if (['initiating', 'ringing', 'accepted', 'connecting', 'connected', 'reconnecting'].includes(normalized)) {
         void get().recoverActiveCall();
       }
       return;
     }
-    if (['ended', 'rejected', 'declined', 'cancelled', 'missed', 'busy', 'failed'].includes(callStatus ?? '')) {
-      get().handleCallEndedOrRejected({ callId, reason: callStatus, status: 'ended' });
+    if (['ended', 'rejected', 'declined', 'cancelled', 'missed', 'busy', 'failed'].includes(normalized)) {
+      get().handleCallEndedOrRejected({ callId, reason: normalized, status: 'ended' });
       return;
     }
+
     const mappedStatus: CallStatus =
-      callStatus === 'connected'
+      normalized === 'connected'
         ? 'connected'
-        : callStatus === 'accepted' || callStatus === 'connecting'
+        : normalized === 'accepted' || normalized === 'connecting'
           ? 'connecting'
-          : callStatus === 'reconnecting'
+          : normalized === 'reconnecting'
             ? 'reconnecting'
-            : callStatus === 'ringing'
+            : normalized === 'ringing'
               ? 'ringing'
               : active.status;
+
+    const currentRank = CALL_STATUS_RANK[active.status] ?? 0;
+    const nextRank = CALL_STATUS_RANK[mappedStatus] ?? 0;
+    const finalStatus: CallStatus = nextRank >= currentRank ? mappedStatus : active.status;
+    const authoritativeConnectedAt =
+      connectedAt ??
+      (finalStatus === 'connected' || finalStatus === 'reconnecting'
+        ? active.connectedAt ?? acceptedAt ?? null
+        : null);
+
+    const selfUserId = useAuthStore.getState().user?.id ?? null;
+    const missedAcceptOnOutgoing =
+      active.direction === 'outgoing' &&
+      (active.status === 'initiating' || active.status === 'ringing') &&
+      finalStatus === 'connecting';
+
+    if (missedAcceptOnOutgoing) {
+      stopRingAlert();
+    }
+
     set({
       activeCall: {
         ...active,
         callType: callType === 'video' ? 'video' : active.callType,
-        status: mappedStatus,
+        status: finalStatus,
         recoveringConnection: false,
-        connectedAt:
-          mappedStatus === 'connected'
-            ? active.connectedAt ?? acceptedAt ?? new Date().toISOString()
-            : active.connectedAt,
+        peerReconnecting: false,
+        ...(typeof screenSharingUserId !== 'undefined'
+          ? { peerScreenSharing: Boolean(screenSharingUserId && screenSharingUserId !== selfUserId) }
+          : {}),
+        connectedAt: authoritativeConnectedAt ?? active.connectedAt,
       },
     });
-    if (active.status === 'reconnecting' || active.recoveringConnection) {
+
+    if (missedAcceptOnOutgoing && rtcController?.isReady() && !rtcController.hasRemoteDescription()) {
+      void rtcController.createOffer().catch(() => undefined);
+    } else if (active.status === 'reconnecting' || active.recoveringConnection) {
       void get().restartIce();
     }
   },
@@ -1668,13 +1724,24 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
 
   handlePushIncomingCall: async (callId) => {
     ensureLifecycleListeners();
+    if (!useAuthStore.getState().isAuthenticated) {
+      get().queueNativeCallAction('open', callId);
+      return;
+    }
     const check = await checkCallSessionState(callId);
+    if (check.status === 'active') {
+      syncClockOffsetFromServer(check.data.serverTime);
+    }
     if (check.status !== 'active') {
       if (check.status === 'inactive') {
         endNativeCallUi(callId);
       }
       return;
     }
+    const call = check.data.call;
+    const selfUserId = useAuthStore.getState().user?.id ?? null;
+    if (selfUserId && call.callerId === selfUserId) return;
+
     const currentActive = get().activeCall;
     if (currentActive?.callId === callId) return;
 
@@ -1685,7 +1752,8 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
       void api.post('/calls/ringing', { callId }).catch(() => undefined);
     }
 
-    const call = check.data.call;
+    if (get().incomingCall?.callId === callId) return;
+
     const resolvedPeer: UserPublicProfile = call.peer ?? {
       id: call.callerId,
       username: 'HEYVO User',
@@ -1710,7 +1778,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
   },
 
   recoverActiveCall: async () => {
-    if (get().activeCall || get().incomingCall) return;
+    if (get().incomingCall) return;
     try {
       const res = await api.get<{
         call: {
@@ -1722,15 +1790,53 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
           callStatus: string;
           startedAt: string;
           acceptedAt: string | null;
+          connectedAt?: string | null;
           screenSharingUserId?: string | null;
           peer?: UserPublicProfile;
         } | null;
+        serverTime?: string;
       }>('/calls/active');
 
+      syncClockOffsetFromServer(res.serverTime);
       const remoteCall = res.call;
-      if (!remoteCall) return;
+      const currentActive = get().activeCall;
+
+      if (!remoteCall) {
+        if (currentActive) {
+          get().handleCallEndedOrRejected({
+            callId: currentActive.callId,
+            reason: 'ended',
+            status: 'ended',
+          });
+        }
+        return;
+      }
+
+      if (currentActive) {
+        if (currentActive.callId === remoteCall.id) {
+          get().handleCallStateSyncEvent({
+            callId: remoteCall.id,
+            callType: remoteCall.callType,
+            callStatus: remoteCall.callStatus,
+            acceptedAt: remoteCall.acceptedAt,
+            connectedAt: remoteCall.connectedAt ?? null,
+            serverTime: res.serverTime ?? null,
+            screenSharingUserId: remoteCall.screenSharingUserId ?? null,
+          });
+        }
+        return;
+      }
+
       const selfUserId = useAuthStore.getState().user?.id ?? null;
-      if (['initiating', 'ringing'].includes(remoteCall.callStatus) && remoteCall.callerId !== selfUserId) {
+      const normalizedStatus = normalizeCallStatus(remoteCall.callStatus);
+      if (['initiating', 'ringing'].includes(normalizedStatus) && remoteCall.callerId !== selfUserId) {
+        const sock = getSocket();
+        if (sock?.connected) {
+          sock.emit('call:ringing', { callId: remoteCall.id });
+        } else {
+          void api.post('/calls/ringing', { callId: remoteCall.id }).catch(() => undefined);
+        }
+
         const resolvedPeer: UserPublicProfile = remoteCall.peer ?? {
           id: remoteCall.callerId,
           username: 'HEYVO User',

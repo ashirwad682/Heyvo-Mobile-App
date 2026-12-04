@@ -53,6 +53,11 @@
         <action android:name="com.heyvo.app.ACTION_DECLINE_CALL"/>
       </intent-filter>
     </receiver>
+    <service android:name=".HeyvoFirebaseMessagingService" android:exported="false">
+      <intent-filter android:priority="10">
+        <action android:name="com.google.firebase.MESSAGING_EVENT"/>
+      </intent-filter>
+    </service>
     <service android:name="expo.modules.audio.service.AudioControlsService" android:exported="false" android:foregroundServiceType="mediaPlayback">
       <intent-filter>
         <action android:name="androidx.media3.session.MediaSessionService"/>

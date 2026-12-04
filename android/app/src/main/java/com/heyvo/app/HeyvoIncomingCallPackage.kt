@@ -121,6 +121,81 @@ class HeyvoIncomingCallModule(private val reactContext: ReactApplicationContext)
       }
       nm.createNotificationChannel(channel)
     }
+
+    fun showIncomingCallNotification(
+      context: Context,
+      callId: String,
+      callerName: String,
+      callType: String
+    ) {
+      val ctx = context.applicationContext
+      val normalizedId = callId.trim().lowercase()
+      if (normalizedId.isEmpty()) return
+
+      ensureChannel(ctx)
+
+      val launchIntent = (ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
+        ?: Intent(ctx, MainActivity::class.java)).apply {
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        putExtra(EXTRA_CALL_ACTION, "open")
+        putExtra(EXTRA_CALL_ID, normalizedId)
+        putExtra(EXTRA_CALL_TYPE, callType)
+      }
+
+      val answerIntent = Intent(ctx, MainActivity::class.java).apply {
+        action = ACTION_ANSWER
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        putExtra(EXTRA_CALL_ACTION, "answer")
+        putExtra(EXTRA_CALL_ID, normalizedId)
+        putExtra(EXTRA_CALL_TYPE, callType)
+      }
+
+      val declineIntent = Intent(ctx, HeyvoIncomingCallReceiver::class.java).apply {
+        action = ACTION_DECLINE
+        putExtra(EXTRA_CALL_ACTION, "decline")
+        putExtra(EXTRA_CALL_ID, normalizedId)
+        putExtra(EXTRA_CALL_TYPE, callType)
+      }
+
+      val baseFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+      val reqBase = normalizedId.hashCode() and 0x7FFF
+
+      val fullScreenPi = PendingIntent.getActivity(ctx, reqBase + 1, launchIntent, baseFlags)
+      val answerPi = PendingIntent.getActivity(ctx, reqBase + 2, answerIntent, baseFlags)
+      val declinePi = PendingIntent.getBroadcast(ctx, reqBase + 3, declineIntent, baseFlags)
+
+      val callerLabel = callerName.ifBlank { "HEYVO Caller" }
+      val subtitle = if (callType == "video") "Incoming HEYVO encrypted video call" else "Incoming HEYVO encrypted audio call"
+
+      val builder = NotificationCompat.Builder(ctx, CHANNEL_ID)
+        .setSmallIcon(R.drawable.notification_icon)
+        .setContentTitle(callerLabel)
+        .setContentText(subtitle)
+        .setCategory(NotificationCompat.CATEGORY_CALL)
+        .setPriority(NotificationCompat.PRIORITY_MAX)
+        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+        .setOngoing(true)
+        .setAutoCancel(false)
+        .setDefaults(NotificationCompat.DEFAULT_SOUND or NotificationCompat.DEFAULT_VIBRATE)
+        .setContentIntent(fullScreenPi)
+        .setFullScreenIntent(fullScreenPi, true)
+
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val callerPerson = Person.Builder().setName(callerLabel).setImportant(true).build()
+        builder.setStyle(
+          NotificationCompat.CallStyle.forIncomingCall(callerPerson, declinePi, answerPi)
+            .setIsVideo(callType == "video")
+        )
+      } else {
+        builder
+          .addAction(0, "Decline", declinePi)
+          .addAction(0, "Answer", answerPi)
+      }
+
+      val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+      nm.notify(notificationIdForCall(normalizedId), builder.build())
+    }
   }
 
   @ReactMethod
@@ -152,77 +227,7 @@ class HeyvoIncomingCallModule(private val reactContext: ReactApplicationContext)
 
   @ReactMethod
   fun showIncomingCallNotification(callId: String, callerName: String, callType: String) {
-    val ctx = reactContext.applicationContext
-    val normalizedId = callId.trim().lowercase()
-    if (normalizedId.isEmpty()) return
-
-    ensureChannel(ctx)
-
-    val launchIntent = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)?.apply {
-      flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-      putExtra(EXTRA_CALL_ACTION, "open")
-      putExtra(EXTRA_CALL_ID, normalizedId)
-      putExtra(EXTRA_CALL_TYPE, callType)
-    } ?: Intent(ctx, MainActivity::class.java).apply {
-      flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-      putExtra(EXTRA_CALL_ACTION, "open")
-      putExtra(EXTRA_CALL_ID, normalizedId)
-      putExtra(EXTRA_CALL_TYPE, callType)
-    }
-
-    val answerIntent = Intent(ctx, MainActivity::class.java).apply {
-      action = ACTION_ANSWER
-      flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-      putExtra(EXTRA_CALL_ACTION, "answer")
-      putExtra(EXTRA_CALL_ID, normalizedId)
-      putExtra(EXTRA_CALL_TYPE, callType)
-    }
-
-    val declineIntent = Intent(ctx, HeyvoIncomingCallReceiver::class.java).apply {
-      action = ACTION_DECLINE
-      putExtra(EXTRA_CALL_ACTION, "decline")
-      putExtra(EXTRA_CALL_ID, normalizedId)
-      putExtra(EXTRA_CALL_TYPE, callType)
-    }
-
-    val baseFlags = PendingIntent.FLAG_UPDATE_CURRENT or
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
-    val reqBase = normalizedId.hashCode() and 0x7FFF
-
-    val fullScreenPi = PendingIntent.getActivity(ctx, reqBase + 1, launchIntent, baseFlags)
-    val answerPi = PendingIntent.getActivity(ctx, reqBase + 2, answerIntent, baseFlags)
-    val declinePi = PendingIntent.getBroadcast(ctx, reqBase + 3, declineIntent, baseFlags)
-
-    val callerLabel = callerName.ifBlank { "HEYVO Caller" }
-    val subtitle = if (callType == "video") "Incoming HEYVO encrypted video call" else "Incoming HEYVO encrypted audio call"
-
-    val builder = NotificationCompat.Builder(ctx, CHANNEL_ID)
-      .setSmallIcon(R.drawable.notification_icon)
-      .setContentTitle(callerLabel)
-      .setContentText(subtitle)
-      .setCategory(NotificationCompat.CATEGORY_CALL)
-      .setPriority(NotificationCompat.PRIORITY_MAX)
-      .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-      .setOngoing(true)
-      .setAutoCancel(false)
-      .setDefaults(NotificationCompat.DEFAULT_SOUND or NotificationCompat.DEFAULT_VIBRATE)
-      .setContentIntent(fullScreenPi)
-      .setFullScreenIntent(fullScreenPi, true)
-
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-      val callerPerson = Person.Builder().setName(callerLabel).setImportant(true).build()
-      builder.setStyle(
-        NotificationCompat.CallStyle.forIncomingCall(callerPerson, declinePi, answerPi)
-          .setIsVideo(callType == "video")
-      )
-    } else {
-      builder
-        .addAction(0, "Decline", declinePi)
-        .addAction(0, "Answer", answerPi)
-    }
-
-    val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-    nm.notify(notificationIdForCall(normalizedId), builder.build())
+    showIncomingCallNotification(reactContext.applicationContext, callId, callerName, callType)
   }
 
   @ReactMethod

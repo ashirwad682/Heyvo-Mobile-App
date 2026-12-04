@@ -816,6 +816,17 @@ export function AppLockOverlay() {
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           style={styles.modalBackdrop}
         >
+          <ScrollView
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={{
+              flexGrow: 1,
+              justifyContent: 'center',
+              alignItems: 'center',
+              width: '100%',
+            }}
+            style={{ width: '100%' }}
+          >
           <GlassCard
             style={[styles.modalCard, { backgroundColor: palette.bgElevated }]}
             accentBorder
@@ -974,6 +985,7 @@ export function AppLockOverlay() {
               </>
             )}
           </GlassCard>
+          </ScrollView>
         </KeyboardAvoidingView>
       </Modal>
     </View>

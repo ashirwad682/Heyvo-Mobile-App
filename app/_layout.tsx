@@ -3,9 +3,9 @@
  * Proprietary Software — HEYVO Mobile Application.
  */
 import 'react-native-get-random-values';
-import React, { useEffect, useState } from 'react';
-import { Appearance, AppState, View } from 'react-native';
-import { Stack, useRouter } from 'expo-router';
+import React, { Component, useEffect, useRef, useState } from 'react';
+import { Appearance, AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Stack, usePathname, useRouter } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -46,6 +46,35 @@ export default function RootLayout() {
   const isAppLocked = useAppLockStore((s) => s.isLocked);
   const activeCall = useCallStore((s) => s.activeCall);
   const setInSystemPip = useCallStore((s) => s.setInSystemPip);
+  const pathname = usePathname();
+  const prevMinimizedCallRef = useRef<{ callId: string; conversationId: string } | null>(null);
+
+  // If user minimized call to another screen (not /call/... and not already that peer's /chat/:id),
+  // automatically redirect to that person's chat screen as soon as the call ends.
+  useEffect(() => {
+    if (activeCall) {
+      prevMinimizedCallRef.current = {
+        callId: activeCall.callId,
+        conversationId: activeCall.conversationId,
+      };
+      return;
+    }
+
+    const ended = prevMinimizedCallRef.current;
+    if (!ended?.conversationId) return;
+    prevMinimizedCallRef.current = null;
+
+    if (pathname.startsWith('/call/') || pathname === `/chat/${ended.conversationId}`) {
+      return;
+    }
+
+    const t = setTimeout(() => {
+      if (!useCallStore.getState().activeCall && useAuthStore.getState().isAuthenticated) {
+        router.replace(`/chat/${ended.conversationId}` as never);
+      }
+    }, 300);
+    return () => clearTimeout(t);
+  }, [activeCall, pathname, router]);
 
   useEffect(() => {
     void bootstrapSession();
@@ -129,14 +158,95 @@ export default function RootLayout() {
   }, [isAuthenticated, router]);
 
   return (
-    <GestureHandlerRootView style={{ flex: 1, backgroundColor: palette.bgPrimary }}>
-      <SafeAreaProvider>
-        <StatusBar style={palette.statusBarStyle} />
-        <RootShellContainer />
-      </SafeAreaProvider>
-    </GestureHandlerRootView>
+    <RootErrorBoundary>
+      <GestureHandlerRootView style={{ flex: 1, backgroundColor: palette.bgPrimary }}>
+        <SafeAreaProvider>
+          <StatusBar style={palette.statusBarStyle} />
+          <RootShellContainer />
+        </SafeAreaProvider>
+      </GestureHandlerRootView>
+    </RootErrorBoundary>
   );
 }
+
+interface ErrorBoundaryState {
+  hasError: boolean;
+  message: string;
+}
+
+class RootErrorBoundary extends Component<{ children: React.ReactNode }, ErrorBoundaryState> {
+  state: ErrorBoundaryState = { hasError: false, message: '' };
+
+  static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
+    return {
+      hasError: true,
+      message: error instanceof Error ? error.message : 'An unexpected interface error occurred.',
+    };
+  }
+
+  override componentDidCatch(error: unknown) {
+    console.error('[HEYVO] Unhandled Root UI error:', error);
+  }
+
+  private handleReset = () => {
+    this.setState({ hasError: false, message: '' });
+  };
+
+  override render() {
+    if (this.state.hasError) {
+      const palette = useThemeStore.getState().palette;
+      return (
+        <View style={[errStyles.container, { backgroundColor: palette.bgPrimary }]}>
+          <Text style={[errStyles.title, { color: palette.textPrimary }]}>
+            Something went wrong
+          </Text>
+          <Text style={[errStyles.subtitle, { color: palette.textSecondary }]}>
+            {this.state.message || 'HEYVO recovered safely from an unexpected error.'}
+          </Text>
+          <Pressable
+            onPress={this.handleReset}
+            style={[errStyles.btn, { backgroundColor: palette.primary }]}
+          >
+            <Text style={errStyles.btnText}>Reload Screen</Text>
+          </Pressable>
+        </View>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+const errStyles = StyleSheet.create({
+  container: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 28,
+    gap: 12,
+  },
+  title: {
+    fontSize: 20,
+    fontWeight: '800',
+    textAlign: 'center',
+  },
+  subtitle: {
+    fontSize: 13.5,
+    textAlign: 'center',
+    lineHeight: 20,
+    maxWidth: 320,
+  },
+  btn: {
+    marginTop: 8,
+    paddingHorizontal: 20,
+    paddingVertical: 12,
+    borderRadius: 14,
+  },
+  btnText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+});
 
 function RootShellContainer() {
   const palette = useThemeStore((s) => s.palette);
@@ -173,10 +283,10 @@ function RootShellContainer() {
           </Stack>
         </View>
       </SafeAreaInsetsContext.Provider>
-      <IncomingCallOverlay />
       <AppUpdateModal />
       <PrivacyCurtainOverlay />
       <AppLockOverlay />
+      <IncomingCallOverlay />
       <FirstTimeSecuritySetupModal />
     </View>
   );

@@ -3,6 +3,7 @@
  * Proprietary Software — HEYVO Mobile Application.
  */
 import { secureStore } from '../crypto/secureStorage';
+import { useNetworkStore } from '../store/useNetworkStore';
 import { getApiBaseUrl } from './config';
 
 const ACCESS_TOKEN_KEY = 'heyvo_access_token_v1';
@@ -102,11 +103,13 @@ async function fetchWithTimeout(url: string, init: RequestInit, retries = 2): Pr
       signal: controller.signal,
     });
   } catch (err) {
-    if (retries > 0) {
+    if (retries > 0 && !useNetworkStore.getState().isOffline) {
       // Exponential backoff: 2s, 4s, (8s for cold-start servers only)
       const delay = coldStart ? Math.min(2000 * Math.pow(2, 2 - retries), 8000) : 1500;
       await new Promise((resolve) => setTimeout(resolve, delay));
-      return fetchWithTimeout(url, init, retries - 1);
+      if (!useNetworkStore.getState().isOffline) {
+        return fetchWithTimeout(url, init, retries - 1);
+      }
     }
     if (err instanceof Error && err.name === 'AbortError') {
       throw new ApiError(

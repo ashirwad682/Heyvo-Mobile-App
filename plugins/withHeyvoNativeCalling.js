@@ -228,6 +228,24 @@ module.exports = function withHeyvoNativeCalling(config, options = {}) {
         });
       }
 
+      const hasFcmCallService = app.service.some(
+        (s) => s.$ && s.$['android:name'] === '.HeyvoFirebaseMessagingService',
+      );
+      if (!hasFcmCallService) {
+        app.service.push({
+          $: {
+            'android:name': '.HeyvoFirebaseMessagingService',
+            'android:exported': 'false',
+          },
+          'intent-filter': [
+            {
+              $: { 'android:priority': '10' },
+              action: [{ $: { 'android:name': 'com.google.firebase.MESSAGING_EVENT' } }],
+            },
+          ],
+        });
+      }
+
       const mainActivity = app.activity?.find(
         (a) => a.$ && a.$['android:name'] === '.MainActivity',
       );

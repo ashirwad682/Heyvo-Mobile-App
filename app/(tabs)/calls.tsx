@@ -57,20 +57,18 @@ export default function CallsScreen() {
   const palette = useThemeStore((s) => s.palette);
   const insets = useSafeAreaInsets();
   const layout = useResponsiveLayout();
-  const {
-    logs,
-    counts,
-    filter,
-    search,
-    loading,
-    error,
-    hasMore,
-    setFilter,
-    setSearch,
-    loadCallLogs,
-    loadMore,
-    bulkDeleteLogs,
-  } = useCallLogStore();
+  const logs = useCallLogStore((s) => s.logs);
+  const counts = useCallLogStore((s) => s.counts);
+  const filter = useCallLogStore((s) => s.filter);
+  const search = useCallLogStore((s) => s.search);
+  const loading = useCallLogStore((s) => s.loading);
+  const error = useCallLogStore((s) => s.error);
+  const hasMore = useCallLogStore((s) => s.hasMore);
+  const setFilter = useCallLogStore((s) => s.setFilter);
+  const setSearch = useCallLogStore((s) => s.setSearch);
+  const loadCallLogs = useCallLogStore((s) => s.loadCallLogs);
+  const loadMore = useCallLogStore((s) => s.loadMore);
+  const bulkDeleteLogs = useCallLogStore((s) => s.bulkDeleteLogs);
   const initiateCall = useCallStore((s) => s.initiateCall);
 
   const [clearModalVisible, setClearModalVisible] = useState(false);
@@ -129,15 +127,44 @@ export default function CallsScreen() {
     }
   };
 
-  const renderCallIcon = (item: CallLogEntry) => {
-    if (item.callStatus === 'missed' || item.callStatus === 'declined') {
-      return <PhoneMissed size={15} color={palette.error} />;
-    }
-    if (item.direction === 'incoming') {
-      return <PhoneIncoming size={15} color={palette.success} />;
-    }
-    return <PhoneOutgoing size={15} color={palette.primary} />;
-  };
+  const keyExtractorCall = useCallback((item: CallLogEntry) => item.id, []);
+  const handleRefreshCalls = useCallback(() => {
+    void loadCallLogs(true);
+  }, [loadCallLogs]);
+  const handleEndReachedCalls = useCallback(() => {
+    if (hasMore && !loading) void loadMore();
+  }, [hasMore, loading, loadMore]);
+  const handleOpenCallDetail = useCallback(
+    (entry: CallLogEntry) => {
+      router.push(`/calls/${entry.id}`);
+    },
+    [router],
+  );
+  const handleStartAudioCall = useCallback(
+    (entry: CallLogEntry) => {
+      void handleStartCall(entry, 'audio');
+    },
+    [handleStartCall],
+  );
+  const handleStartVideoCall = useCallback(
+    (entry: CallLogEntry) => {
+      void handleStartCall(entry, 'video');
+    },
+    [handleStartCall],
+  );
+  const renderCallItem = useCallback(
+    ({ item }: { item: CallLogEntry }) => (
+      <CallLogRow
+        item={item}
+        palette={palette}
+        busyCall={startingCallId}
+        onPressRow={handleOpenCallDetail}
+        onPressAudio={handleStartAudioCall}
+        onPressVideo={handleStartVideoCall}
+      />
+    ),
+    [handleOpenCallDetail, handleStartAudioCall, handleStartVideoCall, palette, startingCallId],
+  );
 
   const currentFilterCount = counts[filter] ?? logs.length;
 
@@ -213,16 +240,14 @@ export default function CallsScreen() {
 
         <FlatList
           data={logs}
-          keyExtractor={(item) => item.id}
+          keyExtractor={keyExtractorCall}
           initialNumToRender={14}
           maxToRenderPerBatch={10}
           windowSize={7}
-          removeClippedSubviews={false}
+          removeClippedSubviews={Platform.OS === 'android'}
           refreshing={loading}
-          onRefresh={() => void loadCallLogs(true)}
-          onEndReached={() => {
-            if (hasMore && !loading) void loadMore();
-          }}
+          onRefresh={handleRefreshCalls}
+          onEndReached={handleEndReachedCalls}
           onEndReachedThreshold={0.4}
           contentContainerStyle={{
             paddingHorizontal: layout.horizontalPadding,
@@ -237,7 +262,7 @@ export default function CallsScreen() {
               <SkeletonErrorState
                 title="Couldn't Load Call Logs"
                 message={error}
-                onRetry={() => void loadCallLogs(true)}
+                onRetry={handleRefreshCalls}
               />
             ) : (
               <GlassCard style={styles.emptyCard}>
@@ -251,17 +276,7 @@ export default function CallsScreen() {
               </GlassCard>
             )
           }
-          renderItem={({ item }) => (
-            <CallLogRow
-              item={item}
-              palette={palette}
-              callIcon={renderCallIcon(item)}
-              busyCall={startingCallId}
-              onPressRow={() => router.push(`/calls/${item.id}`)}
-              onPressAudio={() => void handleStartCall(item, 'audio')}
-              onPressVideo={() => void handleStartCall(item, 'video')}
-            />
-          )}
+          renderItem={renderCallItem}
         />
 
         <Modal
@@ -298,14 +313,22 @@ export default function CallsScreen() {
 const CallLogRow = memo<{
   item: CallLogEntry;
   palette: ReturnType<typeof useThemeStore.getState>['palette'];
-  callIcon: React.ReactNode;
   busyCall: string | null;
-  onPressRow: () => void;
-  onPressAudio: () => void;
-  onPressVideo: () => void;
-}>(({ item, palette, callIcon, busyCall, onPressRow, onPressAudio, onPressVideo }) => (
+  onPressRow: (entry: CallLogEntry) => void;
+  onPressAudio: (entry: CallLogEntry) => void;
+  onPressVideo: (entry: CallLogEntry) => void;
+}>(({ item, palette, busyCall, onPressRow, onPressAudio, onPressVideo }) => {
+  const callIcon =
+    item.callStatus === 'missed' || item.callStatus === 'declined' ? (
+      <PhoneMissed size={15} color={palette.error} />
+    ) : item.direction === 'incoming' ? (
+      <PhoneIncoming size={15} color={palette.success} />
+    ) : (
+      <PhoneOutgoing size={15} color={palette.primary} />
+    );
+  return (
   <Pressable
-    onPress={onPressRow}
+    onPress={() => onPressRow(item)}
     style={({ pressed }) => [
       styles.callRow,
       {
@@ -350,7 +373,7 @@ const CallLogRow = memo<{
 
     <Pressable
       disabled={busyCall !== null}
-      onPress={onPressAudio}
+      onPress={() => onPressAudio(item)}
       style={[
         styles.quickBtn,
         { backgroundColor: palette.primarySoft, opacity: busyCall !== null ? 0.6 : 1 },
@@ -362,7 +385,7 @@ const CallLogRow = memo<{
     </Pressable>
     <Pressable
       disabled={busyCall !== null}
-      onPress={onPressVideo}
+      onPress={() => onPressVideo(item)}
       style={[
         styles.quickBtn,
         { backgroundColor: palette.primarySoft, opacity: busyCall !== null ? 0.6 : 1 },
@@ -373,7 +396,8 @@ const CallLogRow = memo<{
       <Video size={16} color={palette.primary} />
     </Pressable>
   </Pressable>
-));
+  );
+});
 
 const styles = StyleSheet.create({
   header: {

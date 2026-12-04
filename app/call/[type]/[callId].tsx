@@ -57,6 +57,8 @@ import { RADII, SPACING } from '../../../src/theme/tokens';
 import {
   clampPipPosition,
   computeMobilePipBounds,
+  computeSyncedElapsedSeconds,
+  formatCallDisplayStatus,
   snapPipPosition,
 } from '../../../src/services/callMediaUtils';
 
@@ -92,6 +94,7 @@ export default function ActiveCallScreen() {
   const insets = useSafeAreaInsets();
   const layout = useResponsiveLayout();
   const activeCall = useCallStore((s) => s.activeCall);
+  const serverClockOffsetMs = useCallStore((s) => s.serverClockOffsetMs);
   const inSystemPip = useCallStore((s) => s.inSystemPip);
   const pendingVideoUpgrade = useCallStore((s) => s.pendingVideoUpgrade);
   const callError = useCallStore((s) => s.callError);
@@ -305,23 +308,42 @@ export default function ActiveCallScreen() {
   }, [showAudioPicker, showMoreSheet, router]);
 
   useEffect(() => {
-    if (!activeCall?.connectedAt) {
+    if (
+      !activeCall?.connectedAt ||
+      (activeCall.status !== 'connected' && activeCall.status !== 'reconnecting')
+    ) {
       setElapsedSec(0);
       return;
     }
-    const base = new Date(activeCall.connectedAt).getTime();
-    const tick = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - base) / 1000)));
+    const tick = () =>
+      setElapsedSec(computeSyncedElapsedSeconds(activeCall.connectedAt, serverClockOffsetMs));
     tick();
     const id = setInterval(tick, 1000);
     return () => clearInterval(id);
-  }, [activeCall?.connectedAt]);
+  }, [activeCall?.connectedAt, activeCall?.status, serverClockOffsetMs]);
 
-  // Dismiss gracefully if active call ends cleanly from remote side
+  const lastCallRef = useRef<{ callId: string; conversationId: string } | null>(
+    activeCall ? { callId: activeCall.callId, conversationId: activeCall.conversationId } : null,
+  );
+  useEffect(() => {
+    if (activeCall?.callId && activeCall.conversationId) {
+      lastCallRef.current = {
+        callId: activeCall.callId,
+        conversationId: activeCall.conversationId,
+      };
+    }
+  }, [activeCall?.callId, activeCall?.conversationId]);
+
+  // Dismiss gracefully and redirect automatically to that person's chat when the call ends
   useEffect(() => {
     if (!activeCall) {
+      const ended = lastCallRef.current;
       const t = setTimeout(() => {
         if (!useCallStore.getState().activeCall) {
-          if (router.canGoBack()) {
+          if (ended?.conversationId) {
+            lastCallRef.current = null;
+            router.replace(`/chat/${ended.conversationId}`);
+          } else if (router.canGoBack()) {
             router.back();
           } else {
             router.replace('/(tabs)/chats');
@@ -390,17 +412,14 @@ export default function ActiveCallScreen() {
 
   const statusText = !activeCall
     ? 'Call Ended'
-    : activeCall.peerReconnecting
-      ? 'Peer reconnecting (15s grace)…'
-      : activeCall.status === 'reconnecting' || activeCall.recoveringConnection
-        ? 'Reconnecting media…'
-        : activeCall.status === 'connected' && activeCall.connectedAt
-          ? formatDurationClock(elapsedSec)
-          : activeCall.status === 'connecting'
-            ? 'Connecting…'
-            : activeCall.status === 'ringing'
-              ? 'Ringing…'
-              : 'Calling…';
+    : formatCallDisplayStatus({
+        direction: activeCall.direction,
+        status: activeCall.status,
+        connectedAt: activeCall.connectedAt,
+        elapsedClock: formatDurationClock(elapsedSec),
+        peerReconnecting: activeCall.peerReconnecting,
+        recoveringConnection: activeCall.recoveringConnection,
+      });
 
   const isCallConnected =
     activeCall?.status === 'connected' || activeCall?.status === 'reconnecting';

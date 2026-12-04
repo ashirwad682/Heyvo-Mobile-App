@@ -2,7 +2,7 @@
  * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
  * Proprietary Software — HEYVO Mobile Application.
  */
-import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -17,6 +17,8 @@ import {
   Text,
   TextInput,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { BlurView } from 'expo-blur';
@@ -69,6 +71,7 @@ import {
   formatDisappearingDuration,
   type CallLogEntry,
   type DecryptedMessageContent,
+  type DisappearingSystemEvent,
   type EncryptedMediaAttachment,
 } from '@aevra/shared';
 import { getMeta, setMeta } from '../crypto/keystore';
@@ -117,6 +120,17 @@ interface StagedAttachment {
   attachment: EncryptedMediaAttachment;
 }
 
+type TimelineRow =
+  | { kind: 'day'; id: string; label: string }
+  | { kind: 'system'; id: string; text: string }
+  | { kind: 'call'; id: string; call: CallLogEntry }
+  | { kind: 'msg'; id: string; item: ChatMessageItem };
+
+const EMPTY_MESSAGES: ChatMessageItem[] = [];
+const EMPTY_EVENTS: DisappearingSystemEvent[] = [];
+
+const keyExtractorTimeline = (item: TimelineRow) => item.id;
+
 export const ChatThreadView: React.FC<{
   conversationId: string;
   embedded?: boolean;
@@ -127,14 +141,43 @@ export const ChatThreadView: React.FC<{
   const myUserId = useAuthStore((s) => s.user?.id);
   const isOffline = useNetworkStore((s) => s.isOffline);
 
-  const conversations = useChatStore((s) => s.conversations);
-  const messagesByConv = useChatStore((s) => s.messagesByConversation);
-  const systemEventsByConv = useChatStore((s) => s.systemEventsByConversation);
-  const typingByConv = useChatStore((s) => s.typingByConversation);
-  const presenceByUser = useChatStore((s) => s.presenceByUser);
-  const hasMoreByConv = useChatStore((s) => s.hasMoreByConversation);
-  const loadingMsgs = useChatStore((s) => s.loadingMessagesByConversation[conversationId]);
-  const messagesError = useChatStore((s) => s.messagesErrorByConversation[conversationId]);
+  const conversation = useChatStore(
+    useCallback(
+      (s) => s.conversations.find((c) => c.id === conversationId) ?? null,
+      [conversationId],
+    ),
+  );
+  const peerIdForPresence = conversation?.peer.id;
+  const messages = useChatStore(
+    useCallback(
+      (s) => s.messagesByConversation[conversationId] ?? EMPTY_MESSAGES,
+      [conversationId],
+    ),
+  );
+  const systemEvents = useChatStore(
+    useCallback(
+      (s) => s.systemEventsByConversation[conversationId] ?? EMPTY_EVENTS,
+      [conversationId],
+    ),
+  );
+  const isPeerTyping = useChatStore(
+    useCallback((s) => Boolean(s.typingByConversation[conversationId]), [conversationId]),
+  );
+  const peerPresence = useChatStore(
+    useCallback(
+      (s) => (peerIdForPresence ? s.presenceByUser[peerIdForPresence] : undefined),
+      [peerIdForPresence],
+    ),
+  );
+  const hasMore = useChatStore(
+    useCallback((s) => Boolean(s.hasMoreByConversation[conversationId]), [conversationId]),
+  );
+  const loadingMsgs = useChatStore(
+    useCallback((s) => Boolean(s.loadingMessagesByConversation[conversationId]), [conversationId]),
+  );
+  const messagesError = useChatStore(
+    useCallback((s) => s.messagesErrorByConversation[conversationId] ?? null, [conversationId]),
+  );
 
   const openConversationMessages = useChatStore((s) => s.openConversationMessages);
   const fetchConversationById = useChatStore((s) => s.fetchConversationById);
@@ -151,27 +194,14 @@ export const ChatThreadView: React.FC<{
   const initiateCall = useCallStore((s) => s.initiateCall);
   const globalCallLogs = useCallLogStore((s) => s.logs);
 
-  const conversation = conversations.find((c) => c.id === conversationId) ?? null;
-  const messages = messagesByConv[conversationId] ?? [];
-  const systemEvents = systemEventsByConv[conversationId] ?? [];
-  const isPeerTyping = Boolean(typingByConv[conversationId]);
-  const peerPresence = conversation ? presenceByUser[conversation.peer.id] : undefined;
-
-  const [draft, setDraft] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [replyTarget, setReplyTarget] = useState<DecryptedMessageContent['replyTo'] | null>(null);
   const [editTarget, setEditTarget] = useState<ChatMessageItem | null>(null);
-  const [stagedAttachments, setStagedAttachments] = useState<StagedAttachment[]>([]);
-  const [uploadingMedia, setUploadingMedia] = useState(false);
-  const [sendingMessage, setSendingMessage] = useState(false);
+  const preEditReplyRef = useRef<DecryptedMessageContent['replyTo'] | null>(null);
   const [startingCall, setStartingCall] = useState(false);
   const [blockBusy, setBlockBusy] = useState(false);
   const [convCallLogs, setConvCallLogs] = useState<CallLogEntry[]>([]);
-  const composerInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
-
-  const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
-  const recorderState = useAudioRecorderState(audioRecorder, 250);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
@@ -185,7 +215,13 @@ export const ChatThreadView: React.FC<{
   const copyToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [infoMessageId, setInfoMessageId] = useState<string | null>(null);
   const [attachSheetOpen, setAttachSheetOpen] = useState(false);
-  const [nowTick, setNowTick] = useState(Date.now());
+  const [loadingConvFallback, setLoadingConvFallback] = useState(false);
+  const [convLoadFailed, setConvLoadFailed] = useState(false);
+
+  const flatListRef = useRef<FlatList<TimelineRow>>(null);
+  const isNearBottomRef = useRef(true);
+  const hasInitialScrolledRef = useRef(false);
+  const prevLastMsgIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -243,14 +279,6 @@ export const ChatThreadView: React.FC<{
     searchOpen,
   ]);
 
-  const [loadingConvFallback, setLoadingConvFallback] = useState(false);
-  const [convLoadFailed, setConvLoadFailed] = useState(false);
-
-  const flatListRef = useRef<FlatList>(null);
-  const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastTypingStartSentAtRef = useRef<number>(0);
-  const isCurrentlyTypingRef = useRef<boolean>(false);
-
   useEffect(() => {
     if (!conversationId || conversation) {
       setConvLoadFailed(false);
@@ -271,22 +299,26 @@ export const ChatThreadView: React.FC<{
   }, [conversationId, conversation, fetchConversationById]);
 
   useEffect(() => {
+    hasInitialScrolledRef.current = false;
+    prevLastMsgIdRef.current = null;
+    isNearBottomRef.current = true;
+    setEditTarget(null);
+    setReplyTarget(null);
+    preEditReplyRef.current = null;
+  }, [conversationId]);
+
+  useEffect(() => {
     if (!conversationId) return;
     let cancelled = false;
     void openConversationMessages(conversationId);
-    void getMeta(`heyvo_draft_${conversationId}`)
-      .then((savedDraft) => {
-        if (!cancelled && savedDraft) setDraft(savedDraft);
-      })
-      .catch(() => undefined);
 
     const loadConversationCalls = async () => {
       try {
         const collected: CallLogEntry[] = [];
         let offset = 0;
-        for (let page = 0; page < 5; page += 1) {
+        for (let page = 0; page < 2; page += 1) {
           const res = await api.get<{ callLogs: CallLogEntry[]; hasMore?: boolean }>(
-            `/call-logs?conversationId=${conversationId}&limit=100&offset=${offset}`,
+            `/call-logs?conversationId=${conversationId}&limit=50&offset=${offset}`,
           );
           if (cancelled || !Array.isArray(res.callLogs)) return;
           collected.push(...res.callLogs);
@@ -316,18 +348,6 @@ export const ChatThreadView: React.FC<{
     return () => {
       cancelled = true;
       clearInterval(fallbackTimer);
-      if (typingTimerRef.current) {
-        clearTimeout(typingTimerRef.current);
-        typingTimerRef.current = null;
-      }
-      if (isCurrentlyTypingRef.current) {
-        isCurrentlyTypingRef.current = false;
-        lastTypingStartSentAtRef.current = 0;
-        const sock = getSocket();
-        if (sock?.connected && conversationId) {
-          sock.emit('typing:stop', { conversationId });
-        }
-      }
       if (useChatStore.getState().activeConversationId === conversationId) {
         setActiveConversation(null);
       }
@@ -335,7 +355,6 @@ export const ChatThreadView: React.FC<{
   }, [conversationId, openConversationMessages, setActiveConversation]);
 
   // Refresh live peer presence when chat opens or socket connects
-  const peerIdForPresence = conversation?.peer.id;
   useEffect(() => {
     if (!peerIdForPresence) return;
     const sock = getSocket();
@@ -367,21 +386,16 @@ export const ChatThreadView: React.FC<{
     messages.some((m) => Boolean(m.record.expiresAt))
   );
 
-  // Refresh disappearing & edit countdowns when active
+  // Purge expired messages cleanly in background without re-rendering list every tick
   useEffect(() => {
-    if (!hasDisappearing && !editTarget && !contextItem) return;
-    setNowTick(Date.now());
-    const intervalMs = editTarget || contextItem ? 1000 : 5000;
+    if (!hasDisappearing) return;
     const id = setInterval(() => {
       if (AppState.currentState === 'active') {
-        setNowTick(Date.now());
-        if (hasDisappearing) {
-          purgeExpiredLocally();
-        }
+        purgeExpiredLocally();
       }
-    }, intervalMs);
+    }, 5000);
     return () => clearInterval(id);
-  }, [hasDisappearing, editTarget, contextItem, purgeExpiredLocally]);
+  }, [hasDisappearing, purgeExpiredLocally]);
 
   useEffect(() => {
     return () => {
@@ -389,25 +403,19 @@ export const ChatThreadView: React.FC<{
     };
   }, []);
 
-  const showCopyFeedback = (text: string, isError = false) => {
+  const showCopyFeedback = useCallback((text: string, isError = false) => {
     setCopyToast({ text, isError });
     if (copyToastTimerRef.current) clearTimeout(copyToastTimerRef.current);
     copyToastTimerRef.current = setTimeout(() => {
       setCopyToast(null);
     }, 2200);
-  };
+  }, []);
 
   const filteredMessages = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return messages;
     return messages.filter((m) => (m.decrypted?.text ?? '').toLowerCase().includes(q));
   }, [messages, searchQuery]);
-
-  type TimelineRow =
-    | { kind: 'day'; id: string; label: string }
-    | { kind: 'system'; id: string; text: string }
-    | { kind: 'call'; id: string; call: CallLogEntry }
-    | { kind: 'msg'; id: string; item: ChatMessageItem };
 
   const timelineRows = useMemo<TimelineRow[]>(() => {
     const combined: Array<{ sortTs: number; item: TimelineRow; msgDate?: string }> = [];
@@ -450,276 +458,129 @@ export const ChatThreadView: React.FC<{
     return out;
   }, [filteredMessages, systemEvents, mergedConvCallLogs, searchQuery]);
 
-  const emitTyping = (active: boolean) => {
-    const sock = getSocket();
-    if (!sock?.connected || !conversationId) {
-      isCurrentlyTypingRef.current = false;
-      lastTypingStartSentAtRef.current = 0;
-      return;
-    }
-    if (active) {
-      const now = Date.now();
-      if (isCurrentlyTypingRef.current && now - lastTypingStartSentAtRef.current < 2000) {
-        return;
-      }
-      isCurrentlyTypingRef.current = true;
-      lastTypingStartSentAtRef.current = now;
-      sock.emit('typing:start', { conversationId });
-      return;
-    }
-    if (!isCurrentlyTypingRef.current) return;
-    isCurrentlyTypingRef.current = false;
-    lastTypingStartSentAtRef.current = 0;
-    sock.emit('typing:stop', { conversationId });
-  };
-
+  // Smart scroll: scroll to newest message on initial load and when new messages arrive near bottom,
+  // while preserving scroll position when loadOlderMessages prepends older items.
+  const latestMsgRecord = messages[messages.length - 1]?.record;
   useEffect(() => {
-    const sub = AppState.addEventListener('change', (state) => {
-      if (state !== 'active') {
-        if (typingTimerRef.current) {
-          clearTimeout(typingTimerRef.current);
-          typingTimerRef.current = null;
-        }
-        emitTyping(false);
+    if (!latestMsgRecord) return;
+    const prevLast = prevLastMsgIdRef.current;
+    prevLastMsgIdRef.current = latestMsgRecord.id;
+    if (prevLast && prevLast !== latestMsgRecord.id && !searchQuery) {
+      const sentByMe = latestMsgRecord.senderId === myUserId;
+      if (isNearBottomRef.current || sentByMe) {
+        requestAnimationFrame(() => flatListRef.current?.scrollToEnd({ animated: true }));
       }
-    });
-    return () => sub.remove();
-  }, [conversationId]);
+    }
+  }, [latestMsgRecord, myUserId, searchQuery]);
 
-  const handleDraftChange = (val: string) => {
-    setDraft(val);
-    if (!editTarget && conversationId) {
-      void setMeta(`heyvo_draft_${conversationId}`, val).catch(() => undefined);
+  const handleListContentSizeChange = useCallback(() => {
+    if (!hasInitialScrolledRef.current && timelineRows.length > 0 && !searchQuery) {
+      hasInitialScrolledRef.current = true;
+      requestAnimationFrame(() => flatListRef.current?.scrollToEnd({ animated: false }));
     }
-    if (typingTimerRef.current) {
-      clearTimeout(typingTimerRef.current);
-      typingTimerRef.current = null;
-    }
-    if (val.trim().length > 0) {
-      emitTyping(true);
-      typingTimerRef.current = setTimeout(() => emitTyping(false), 2400);
-    } else {
-      emitTyping(false);
-    }
-  };
+  }, [timelineRows.length, searchQuery]);
 
-  const handleUploadLocalFile = async (uri: string, fileName: string, mimeType: string) => {
-    if (stagedAttachments.length >= 5) {
-      Alert.alert('Attachment Limit', 'You can attach up to 5 encrypted files per message.');
-      return;
-    }
-    setUploadingMedia(true);
-    try {
-      const f = new File(uri);
-      const plainBytes = await f.bytes();
-      if (plainBytes.byteLength === 0 || plainBytes.byteLength > 4.5 * 1024 * 1024) {
-        throw new Error('File must be under 4.5 MB before encryption.');
-      }
-      const encrypted = encryptMediaBytes({ plainBytes, fileName, mimeType });
-      const uploaded = await api.uploadEncryptedBinary(
-        conversationId,
-        encrypted.sha256,
-        encrypted.ciphertextBytes,
-      );
-      setStagedAttachments((prev) => [
-        ...prev,
-        {
-          attachment: {
-            mediaId: uploaded.mediaId,
-            fileName: encrypted.fileName,
-            mimeType: encrypted.mimeType,
-            sizeBytes: encrypted.sizeBytes,
-            sha256: uploaded.sha256,
-            keyBase64: encrypted.keyBase64,
-            ivBase64: encrypted.ivBase64,
-          },
-        },
-      ]);
-    } catch (err) {
-      Alert.alert('Upload Failed', err instanceof Error ? err.message : 'Unable to encrypt file.');
-    } finally {
-      setUploadingMedia(false);
-    }
-  };
+  const handleListScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+    const dist = contentSize.height - layoutMeasurement.height - contentOffset.y;
+    isNearBottomRef.current = dist < 140;
+  }, []);
 
-  const pickImageOrVideo = async () => {
-    setAttachSheetOpen(false);
-    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) {
-      Alert.alert('Permission Required', 'Allow photo library access to share encrypted media.');
-      return;
-    }
-    const res = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images', 'videos'],
-      quality: 0.85,
-    });
-    if (res.canceled || !res.assets[0]) return;
-    const asset = res.assets[0];
-    await handleUploadLocalFile(
-      asset.uri,
-      asset.fileName || `media_${Date.now()}.${asset.type === 'video' ? 'mp4' : 'jpg'}`,
-      asset.mimeType || (asset.type === 'video' ? 'video/mp4' : 'image/jpeg'),
-    );
-  };
+  const handleLongPressMessage = useCallback((msg: ChatMessageItem) => {
+    void Haptics.selectionAsync().catch(() => undefined);
+    setContextItem(msg);
+  }, []);
 
-  const pickDocument = async () => {
-    setAttachSheetOpen(false);
-    const res = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true });
-    if (res.canceled || !res.assets[0]) return;
-    const doc = res.assets[0];
-    await handleUploadLocalFile(
-      doc.uri,
-      doc.name || 'document.bin',
-      doc.mimeType || 'application/octet-stream',
-    );
-  };
-
-  const capturePhotoOrVideo = async () => {
-    setAttachSheetOpen(false);
-    const perm = await ImagePicker.requestCameraPermissionsAsync();
-    if (!perm.granted) {
-      Alert.alert('Permission Required', 'Allow camera access to capture encrypted photos or videos.');
-      return;
-    }
-    const res = await ImagePicker.launchCameraAsync({
-      mediaTypes: ['images', 'videos'],
-      quality: 0.85,
-    });
-    if (res.canceled || !res.assets[0]) return;
-    const asset = res.assets[0];
-    await handleUploadLocalFile(
-      asset.uri,
-      asset.fileName || `camera_${Date.now()}.${asset.type === 'video' ? 'mp4' : 'jpg'}`,
-      asset.mimeType || (asset.type === 'video' ? 'video/mp4' : 'image/jpeg'),
-    );
-  };
-
-  const startVoiceRecording = async () => {
-    setAttachSheetOpen(false);
-    try {
-      const perm = await AudioModule.requestRecordingPermissionsAsync();
-      if (!perm.granted) {
-        Alert.alert('Microphone Permission', 'Allow microphone access to record encrypted voice notes.');
-        return;
-      }
-      await AudioModule.setAudioModeAsync({
-        allowsRecording: true,
-        playsInSilentMode: true,
+  const handleRetryOffline = useCallback(
+    (clientMessageId: string) => {
+      void retryOfflineMessage(clientMessageId).catch((err) => {
+        Alert.alert(
+          'Queued for Network',
+          err instanceof Error
+            ? err.message
+            : 'Your message is safely stored in the outbox and will automatically send once internet connectivity resumes.',
+        );
       });
-      await audioRecorder.prepareToRecordAsync();
-      audioRecorder.record();
-    } catch (err) {
-      Alert.alert('Voice Note Error', err instanceof Error ? err.message : 'Unable to start audio recording.');
-    }
-  };
+    },
+    [retryOfflineMessage],
+  );
 
-  const cancelVoiceRecording = async () => {
-    try {
-      await audioRecorder.stop();
-      await AudioModule.setAudioModeAsync({ allowsRecording: false });
-    } catch {
-      // ignore
-    }
-  };
-
-  const stopAndStageVoiceNote = async () => {
-    try {
-      await audioRecorder.stop();
-      await AudioModule.setAudioModeAsync({ allowsRecording: false });
-      const uri = audioRecorder.uri;
-      if (uri) {
-        await handleUploadLocalFile(uri, `voice_${Date.now()}.m4a`, 'audio/m4a');
+  const handleSaveEditComplete = useCallback(
+    async (messageId: string, newText: string) => {
+      if (!conversation) return;
+      await editMessage({
+        conversationId,
+        peerUserId: conversation.peer.id,
+        messageId,
+        newText,
+      });
+      setEditTarget(null);
+      if (preEditReplyRef.current) {
+        setReplyTarget(preEditReplyRef.current);
+        preEditReplyRef.current = null;
       }
-    } catch (err) {
-      Alert.alert('Voice Note Error', err instanceof Error ? err.message : 'Unable to encrypt voice note.');
+    },
+    [conversation, conversationId, editMessage],
+  );
+
+  const handleCancelEdit = useCallback(() => {
+    setEditTarget(null);
+    if (preEditReplyRef.current) {
+      setReplyTarget(preEditReplyRef.current);
+      preEditReplyRef.current = null;
     }
-  };
+  }, []);
 
-  useEffect(() => {
-    return () => {
-      try {
-        void audioRecorder.stop().catch(() => undefined);
-      } catch {
-        // Recorder not active
-      }
-      void AudioModule.setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
-    };
-  }, [audioRecorder]);
-
-  const handleSendOrSaveEdit = async () => {
-    if (!conversation || sendingMessage) return;
-    const trimmed = draft.trim();
-    if (!trimmed && stagedAttachments.length === 0) return;
-
-    setSendingMessage(true);
-    if (typingTimerRef.current) {
-      clearTimeout(typingTimerRef.current);
-      typingTimerRef.current = null;
-    }
-    emitTyping(false);
-
-    try {
-      if (editTarget) {
-        try {
-          await editMessage({
-            conversationId,
-            peerUserId: conversation.peer.id,
-            messageId: editTarget.record.id,
-            newText: trimmed,
-          });
-          setEditTarget(null);
-          setDraft('');
-        } catch (err) {
-          Alert.alert('Edit Unavailable', err instanceof Error ? err.message : 'Edit failed.');
-        }
-        return;
-      }
-
-      const attachments = stagedAttachments.map((s) => s.attachment);
-      const mediaIds = attachments.map((a) => a.mediaId);
-      setDraft('');
-      if (conversationId) {
-        void setMeta(`heyvo_draft_${conversationId}`, '').catch(() => undefined);
-      }
+  const handleSendComposerMessage = useCallback(
+    async (params: {
+      text: string;
+      attachments: EncryptedMediaAttachment[];
+      mediaIds: string[];
+    }) => {
+      if (!conversation) return;
+      const currentReply = replyTarget ?? undefined;
       setReplyTarget(null);
-      setStagedAttachments([]);
-
       await sendMessage({
         conversationId,
         peerUserId: conversation.peer.id,
-        text: trimmed,
-        replyTo: replyTarget ?? undefined,
-        attachments: attachments.length > 0 ? attachments : undefined,
-        mediaIds: mediaIds.length > 0 ? mediaIds : undefined,
+        text: params.text,
+        replyTo: currentReply,
+        attachments: params.attachments.length > 0 ? params.attachments : undefined,
+        mediaIds: params.mediaIds.length > 0 ? params.mediaIds : undefined,
       });
-
       setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 80);
-    } finally {
-      setSendingMessage(false);
-    }
-  };
+    },
+    [conversation, conversationId, replyTarget, sendMessage],
+  );
 
-  const handleCallPeer = async (callType: 'audio' | 'video') => {
-    if (!conversation || startingCall) return;
-    setStartingCall(true);
-    try {
-      const callId = await initiateCall({
-        conversationId,
-        peer: conversation.peer,
-        callType,
-      });
-      if (callId) {
-        router.push(`/call/${callType}/${callId}`);
-      } else {
-        const err = useCallStore.getState().callError ?? 'Unable to start call.';
-        Alert.alert('Call Failed', err);
+  const handleClearReplyTarget = useCallback(() => {
+    setReplyTarget(null);
+  }, []);
+
+  const handleCallPeer = useCallback(
+    async (callType: 'audio' | 'video') => {
+      if (!conversation || startingCall) return;
+      setStartingCall(true);
+      try {
+        const callId = await initiateCall({
+          conversationId,
+          peer: conversation.peer,
+          callType,
+        });
+        if (callId) {
+          router.push(`/call/${callType}/${callId}`);
+        } else {
+          const err = useCallStore.getState().callError ?? 'Unable to start call.';
+          Alert.alert('Call Failed', err);
+        }
+      } finally {
+        setStartingCall(false);
       }
-    } finally {
-      setStartingCall(false);
-    }
-  };
+    },
+    [conversation, conversationId, initiateCall, router, startingCall],
+  );
 
-  const handleBlockToggle = async () => {
+  const handleBlockToggle = useCallback(async () => {
     if (!conversation || blockBusy) return;
     setMenuOpen(false);
     setBlockBusy(true);
@@ -739,9 +600,9 @@ export const ChatThreadView: React.FC<{
     } finally {
       setBlockBusy(false);
     }
-  };
+  }, [blockBusy, conversation]);
 
-  const handleDeleteChat = () => {
+  const handleDeleteChat = useCallback(() => {
     if (!conversation) return;
     setMenuOpen(false);
     Alert.alert(
@@ -781,7 +642,19 @@ export const ChatThreadView: React.FC<{
         },
       ],
     );
-  };
+  }, [conversation, conversationId, deleteConversation]);
+
+  const handleLoadOlder = useCallback(() => {
+    void loadOlderMessages(conversationId);
+  }, [conversationId, loadOlderMessages]);
+
+  const handleRetryMessages = useCallback(() => {
+    void openConversationMessages(conversationId);
+  }, [conversationId, openConversationMessages]);
+
+  const handleOpenSafety = useCallback(() => {
+    setSafetyModalOpen(true);
+  }, []);
 
   if (!conversation) {
     return (
@@ -1030,18 +903,21 @@ export const ChatThreadView: React.FC<{
         <FlatList
           ref={flatListRef}
           data={timelineRows}
-          keyExtractor={(item) => item.id}
+          keyExtractor={keyExtractorTimeline}
           initialNumToRender={12}
           maxToRenderPerBatch={8}
           updateCellsBatchingPeriod={50}
           windowSize={isPowerThrottled ? 5 : 7}
-          removeClippedSubviews={false}
+          removeClippedSubviews={Platform.OS === 'android'}
+          onScroll={handleListScroll}
+          scrollEventThrottle={100}
+          onContentSizeChange={handleListContentSizeChange}
           contentContainerStyle={styles.listContent}
           ListHeaderComponent={
-            hasMoreByConv[conversationId] ? (
+            hasMore ? (
               <Pressable
-                disabled={Boolean(loadingMsgs)}
-                onPress={() => void loadOlderMessages(conversationId)}
+                disabled={loadingMsgs}
+                onPress={handleLoadOlder}
                 style={[styles.loadMoreBtn, { backgroundColor: frostedSurface, borderColor: frostedBorder, borderWidth: 1 }]}
               >
                 {loadingMsgs ? (
@@ -1054,7 +930,7 @@ export const ChatThreadView: React.FC<{
               </Pressable>
             ) : (
               <Pressable
-                onPress={() => setSafetyModalOpen(true)}
+                onPress={handleOpenSafety}
                 style={[
                   styles.e2eeIntroCard,
                   {
@@ -1082,188 +958,25 @@ export const ChatThreadView: React.FC<{
               <SkeletonErrorState
                 title="Couldn't Load Messages"
                 message={messagesError}
-                onRetry={() => void openConversationMessages(conversationId)}
+                onRetry={handleRetryMessages}
               />
             ) : undefined
           }
-          renderItem={({ item }) => {
-            if (item.kind === 'day') {
-              return (
-                <View style={styles.dayPillWrap}>
-                  <View
-                    style={[
-                      styles.dayPill,
-                      {
-                        backgroundColor: frostedSurface,
-                        borderColor: frostedBorder,
-                        borderWidth: 1,
-                      },
-                    ]}
-                  >
-                    <Text style={{ fontSize: 11.5, fontWeight: '700', color: palette.textSecondary }}>
-                      {item.label}
-                    </Text>
-                  </View>
-                </View>
-              );
-            }
-
-            if (item.kind === 'system') {
-              return (
-                <View style={styles.systemWrap}>
-                  <Text style={[styles.systemText, { color: palette.textSecondary }]}>
-                    {item.text}
-                  </Text>
-                </View>
-              );
-            }
-
-            if (item.kind === 'call') {
-              const c = item.call;
-              const isMissed = c.callStatus === 'missed' || c.callStatus === 'declined' || c.callStatus === 'failed';
-              const iconColor = isMissed ? palette.error : palette.primary;
-              const CallIcon =
-                isMissed
-                  ? PhoneMissed
-                  : c.direction === 'incoming'
-                    ? PhoneIncoming
-                    : PhoneOutgoing;
-              const durationSec = resolveCallDurationSeconds(c);
-              const hasTalkDuration = durationSec > 0 || c.callStatus === 'completed';
-              const statusLabel = hasTalkDuration
-                ? `${c.callType === 'video' ? 'Video' : 'Voice'} call · ${formatCallLogDuration(durationSec)}`
-                : `${c.callStatus.charAt(0).toUpperCase()}${c.callStatus.slice(1)} ${c.callType} call`;
-              const detailSubtitle =
-                durationSec > 0
-                  ? `${formatTimeShort(c.startedAt)} · Talked ${formatHumanTalkDuration(durationSec)} · Tap to call back`
-                  : `${formatTimeShort(c.startedAt)} · Tap to call back`;
-              return (
-                <View style={styles.callCardWrap}>
-                  <Pressable
-                    onPress={() => void handleCallPeer(c.callType)}
-                    style={[
-                      styles.callCard,
-                      {
-                        backgroundColor: frostedSurface,
-                        borderColor: frostedBorder,
-                      },
-                    ]}
-                  >
-                    <CallIcon size={16} color={iconColor} />
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ fontSize: 13, fontWeight: '700', color: palette.textPrimary }}>
-                        {statusLabel}
-                      </Text>
-                      <Text style={{ fontSize: 11, color: palette.textMuted }}>
-                        {detailSubtitle}
-                      </Text>
-                    </View>
-                    {c.callType === 'video' ? (
-                      <Video size={16} color={palette.primary} />
-                    ) : (
-                      <Phone size={16} color={palette.primary} />
-                    )}
-                  </Pressable>
-                </View>
-              );
-            }
-
-            const msg = item.item;
-            const isMine = msg.record.senderId === myUserId;
-            const isDeleted =
-              Boolean(msg.record.deletedAt) || Boolean(msg.record.messageMetadata?.isDeletedForEveryone);
-            const countdown = msg.record.expiresAt
-              ? formatRemainingCountdown(msg.record.expiresAt, nowTick)
-              : null;
-
-            return (
-              <Pressable
-                delayLongPress={280}
-                onLongPress={() => {
-                  setNowTick(Date.now());
-                  void Haptics.selectionAsync().catch(() => undefined);
-                  setContextItem(msg);
-                }}
-                accessibilityActions={[{ name: 'longpress', label: 'Message actions' }]}
-                onAccessibilityAction={(e) => {
-                  if (e.nativeEvent.actionName === 'longpress') {
-                    setNowTick(Date.now());
-                    setContextItem(msg);
-                  }
-                }}
-                style={({ pressed }) => [
-                  styles.bubbleRow,
-                  {
-                    justifyContent: isMine ? 'flex-end' : 'flex-start',
-                    opacity: pressed ? 0.88 : 1,
-                  },
-                ]}
-              >
-                {isMine && !isDeleted ? (
-                  <LinearGradient
-                    colors={isDark ? ['#2563EB', '#4F46E5'] : ['#3B82F6', '#4E82F9']}
-                    start={{ x: 0, y: 0 }}
-                    end={{ x: 1, y: 1 }}
-                    style={[
-                      styles.bubbleBase,
-                      styles.bubbleMine,
-                      { maxWidth: layout.maxMessageBubbleWidth },
-                    ]}
-                  >
-                    <BubbleBody
-                      msg={msg}
-                      isMine
-                      peerHandle={getAtHandle(conversation.peer)}
-                      isDeleted={isDeleted}
-                      countdown={countdown}
-                      palette={palette}
-                      onRetry={
-                        (msg.record.deliveryStatus === 'failed' ||
-                          msg.record.deliveryStatus === 'pending' ||
-                          msg.record.deliveryStatus === 'sending') &&
-                        msg.record.clientMessageId
-                          ? async () => {
-                              try {
-                                await retryOfflineMessage(msg.record.clientMessageId);
-                              } catch (err) {
-                                Alert.alert(
-                                  'Queued for Network',
-                                  err instanceof Error
-                                    ? err.message
-                                    : 'Your message is safely stored in the outbox and will automatically send once internet connectivity resumes.',
-                                );
-                              }
-                            }
-                          : undefined
-                      }
-                    />
-                  </LinearGradient>
-                ) : (
-                  <View
-                    style={[
-                      styles.bubbleBase,
-                      styles.bubblePeer,
-                      {
-                        maxWidth: layout.maxMessageBubbleWidth,
-                        backgroundColor: isDark ? 'rgba(20, 32, 58, 0.78)' : 'rgba(255, 255, 255, 0.78)',
-                        borderColor: frostedBorder,
-                        borderWidth: 1,
-                      },
-                    ]}
-                  >
-                    <BubbleBody
-                      msg={msg}
-                      isMine={false}
-                      peerHandle={getAtHandle(conversation.peer)}
-                      isDeleted={isDeleted}
-                      countdown={countdown}
-                      palette={palette}
-                    />
-                  </View>
-                )}
-              </Pressable>
-            );
-          }}
+          renderItem={({ item }) => (
+            <TimelineRowItem
+              row={item}
+              myUserId={myUserId}
+              peerHandle={getAtHandle(conversation.peer)}
+              isDark={isDark}
+              frostedSurface={frostedSurface}
+              frostedBorder={frostedBorder}
+              maxBubbleWidth={layout.maxMessageBubbleWidth}
+              palette={palette}
+              onCallPeer={handleCallPeer}
+              onLongPressMessage={handleLongPressMessage}
+              onRetryOffline={handleRetryOffline}
+            />
+          )}
         />
 
         {isPeerTyping ? (
@@ -1291,158 +1004,20 @@ export const ChatThreadView: React.FC<{
           </View>
         ) : null}
 
-        {/* Floating Translucent Composer */}
-        <View style={styles.composerOuter}>
-          {replyTarget ? (
-            <View style={[styles.contextBanner, { backgroundColor: palette.primarySoft }]}>
-              <Reply size={14} color={palette.primary} />
-              <Text numberOfLines={1} style={{ flex: 1, fontSize: 12.5, color: palette.textPrimary }}>
-                Replying: {replyTarget.snippet}
-              </Text>
-              <Pressable onPress={() => setReplyTarget(null)}>
-                <X size={16} color={palette.textMuted} />
-              </Pressable>
-            </View>
-          ) : null}
-
-          {editTarget ? (
-            <View style={[styles.contextBanner, { backgroundColor: palette.primarySoft }]}>
-              <Pencil size={14} color={palette.primary} />
-              <Text numberOfLines={1} style={{ flex: 1, fontSize: 12.5, color: palette.primary, fontWeight: '700' }}>
-                Editing message ({Math.ceil(getRemainingEditMs(editTarget.record.sentAt, nowTick) / 1000)}s left)
-              </Text>
-              <Pressable
-                onPress={() => {
-                  setEditTarget(null);
-                  setDraft('');
-                }}
-              >
-                <X size={16} color={palette.textMuted} />
-              </Pressable>
-            </View>
-          ) : null}
-
-          {stagedAttachments.length > 0 ? (
-            <View style={styles.stagedRow}>
-              {stagedAttachments.map((st, idx) => (
-                <View
-                  key={st.attachment.mediaId}
-                  style={[styles.stagedChip, { backgroundColor: palette.primarySoft }]}
-                >
-                  <Text numberOfLines={1} style={{ fontSize: 12, color: palette.primary, maxWidth: 120 }}>
-                    {st.attachment.fileName}
-                  </Text>
-                  <Pressable
-                    onPress={() =>
-                      setStagedAttachments((prev) => prev.filter((_, i) => i !== idx))
-                    }
-                  >
-                    <X size={14} color={palette.primary} />
-                  </Pressable>
-                </View>
-              ))}
-            </View>
-          ) : null}
-
-          {recorderState.isRecording ? (
-            <View style={[styles.recordingBar, { backgroundColor: palette.errorSoft }]}>
-              <View style={[styles.recordDot, { backgroundColor: palette.error }]} />
-              <Text style={{ flex: 1, fontSize: 13.5, fontWeight: '700', color: palette.error }}>
-                Recording voice note · {Math.max(0, Math.round((recorderState.durationMillis ?? 0) / 1000))}s
-              </Text>
-              <Pressable onPress={() => void cancelVoiceRecording()} style={styles.attachBtn}>
-                <X size={18} color={palette.error} />
-              </Pressable>
-              <Pressable
-                onPress={() => void stopAndStageVoiceNote()}
-                style={[styles.sendBtn, { backgroundColor: palette.error }]}
-              >
-                <Square size={16} color="#FFFFFF" fill="#FFFFFF" />
-              </Pressable>
-            </View>
-          ) : (
-            <View style={styles.inputRow}>
-              {!editTarget ? (
-                <Pressable
-                  onPress={() => setAttachSheetOpen(true)}
-                  disabled={uploadingMedia}
-                  accessibilityRole="button"
-                  accessibilityLabel="Add attachment or voice note"
-                  style={[
-                    styles.attachBtn,
-                    {
-                      backgroundColor: isDark
-                        ? 'rgba(20, 34, 64, 0.56)'
-                        : 'rgba(255, 255, 255, 0.64)',
-                      borderColor: frostedBorder,
-                    },
-                  ]}
-                >
-                  {uploadingMedia ? (
-                    <ActivityIndicator size="small" color={palette.primary} />
-                  ) : (
-                    <Plus size={20} strokeWidth={2.2} color={palette.textPrimary} />
-                  )}
-                </Pressable>
-              ) : null}
-
-              <TextInput
-                ref={composerInputRef}
-                value={draft}
-                onChangeText={handleDraftChange}
-                placeholder={editTarget ? 'Update message…' : 'Message'}
-                placeholderTextColor={isDark ? 'rgba(148, 163, 184, 0.72)' : '#64748B'}
-                multiline
-                style={[
-                  styles.composerInput,
-                  {
-                    backgroundColor: isDark
-                      ? 'rgba(20, 34, 64, 0.56)'
-                      : 'rgba(255, 255, 255, 0.68)',
-                    color: palette.textPrimary,
-                    borderColor: frostedBorder,
-                  },
-                ]}
-              />
-
-              {draft.trim() || stagedAttachments.length > 0 || editTarget ? (
-                <Pressable
-                  onPress={() => void handleSendOrSaveEdit()}
-                  accessibilityRole="button"
-                  accessibilityLabel={editTarget ? 'Save edited message' : 'Send message'}
-                  style={[
-                    styles.sendBtn,
-                    {
-                      backgroundColor: isDark
-                        ? 'rgba(59, 130, 246, 0.88)'
-                        : 'rgba(59, 130, 246, 0.86)',
-                    },
-                  ]}
-                >
-                  {editTarget ? <Check size={18} color="#FFFFFF" /> : <Send size={17} color="#FFFFFF" />}
-                </Pressable>
-              ) : (
-                <Pressable
-                  onPress={() => composerInputRef.current?.focus()}
-                  onLongPress={() => void startVoiceRecording()}
-                  disabled={uploadingMedia}
-                  accessibilityRole="button"
-                  accessibilityLabel="Send or long press for voice note"
-                  style={[
-                    styles.sendBtn,
-                    {
-                      backgroundColor: isDark
-                        ? 'rgba(59, 130, 246, 0.34)'
-                        : 'rgba(136, 179, 250, 0.52)',
-                    },
-                  ]}
-                >
-                  <Send size={17} color="#FFFFFF" />
-                </Pressable>
-              )}
-            </View>
-          )}
-        </View>
+        <ChatComposer
+          conversationId={conversationId}
+          palette={palette}
+          isDark={isDark}
+          frostedBorder={frostedBorder}
+          replyTarget={replyTarget}
+          editTarget={editTarget}
+          attachSheetOpen={attachSheetOpen}
+          onSetAttachSheetOpen={setAttachSheetOpen}
+          onClearReply={handleClearReplyTarget}
+          onCancelEdit={handleCancelEdit}
+          onSaveEdit={handleSaveEditComplete}
+          onSend={handleSendComposerMessage}
+        />
         </KeyboardAvoidingView>
       </SafeAreaView>
 
@@ -1494,42 +1069,7 @@ export const ChatThreadView: React.FC<{
         </Pressable>
       </Modal>
 
-      {/* Attachment Picker Sheet */}
-      <Modal
-        visible={attachSheetOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setAttachSheetOpen(false)}
-      >
-        <Pressable style={styles.menuBackdrop} onPress={() => setAttachSheetOpen(false)}>
-          <GlassCard style={[styles.menuSheet, { backgroundColor: palette.bgElevated }]} accentBorder>
-            <MenuAction
-              icon={<Camera size={18} color={palette.primary} />}
-              label="Take Photo or Video (Encrypted)"
-              onPress={() => void capturePhotoOrVideo()}
-              palette={palette}
-            />
-            <MenuAction
-              icon={<ImageIcon size={18} color={palette.primary} />}
-              label="Photo or Video Library (Encrypted)"
-              onPress={() => void pickImageOrVideo()}
-              palette={palette}
-            />
-            <MenuAction
-              icon={<Mic size={18} color={palette.primary} />}
-              label="Record Voice Note (Encrypted)"
-              onPress={() => void startVoiceRecording()}
-              palette={palette}
-            />
-            <MenuAction
-              icon={<FileUp size={18} color={palette.primary} />}
-              label="Document or Audio File (Encrypted)"
-              onPress={() => void pickDocument()}
-              palette={palette}
-            />
-          </GlassCard>
-        </Pressable>
-      </Modal>
+      {/* Attachment picker modal is rendered inside ChatComposer */}
 
       {/* Long-Press Message Context Sheet */}
       <Modal
@@ -1540,6 +1080,7 @@ export const ChatThreadView: React.FC<{
       >
         <Pressable style={styles.menuBackdrop} onPress={() => setContextItem(null)}>
           {contextItem ? (() => {
+            const contextNowMs = Date.now();
             const isCtxDeleted =
               Boolean(contextItem.record.deletedAt) ||
               Boolean(contextItem.record.messageMetadata?.isDeletedForEveryone);
@@ -1559,10 +1100,10 @@ export const ChatThreadView: React.FC<{
                 deletedAt: contextItem.record.deletedAt,
                 expiredAt: contextItem.record.expiredAt,
                 isDeletedForEveryone: contextItem.record.messageMetadata?.isDeletedForEveryone,
-                nowMs: nowTick,
+                nowMs: contextNowMs,
               });
             const editRemSec = ctxEditAllowed
-              ? Math.ceil(getRemainingEditMs(contextItem.record.sentAt, nowTick) / 1000)
+              ? Math.ceil(getRemainingEditMs(contextItem.record.sentAt, contextNowMs) / 1000)
               : 0;
 
             return (
@@ -1605,8 +1146,10 @@ export const ChatThreadView: React.FC<{
                       icon={<Pencil size={18} color={palette.primary} />}
                       label={`Edit (${editRemSec >= 60 ? `${Math.ceil(editRemSec / 60)}m` : `${editRemSec}s`} left)`}
                       onPress={() => {
+                        if (replyTarget && !editTarget) {
+                          preEditReplyRef.current = replyTarget;
+                        }
                         setEditTarget(contextItem);
-                        setDraft(contextItem.decrypted?.text ?? '');
                         setReplyTarget(null);
                         setContextItem(null);
                       }}
@@ -1858,15 +1401,757 @@ export const ChatThreadView: React.FC<{
   );
 };
 
+const ExpiryCountdownBadge = memo<{
+  expiresAt: string;
+  isMine: boolean;
+  warningColor: string;
+}>(({ expiresAt, isMine, warningColor }) => {
+  const [label, setLabel] = useState(() => formatRemainingCountdown(expiresAt, Date.now()));
+
+  useEffect(() => {
+    setLabel(formatRemainingCountdown(expiresAt, Date.now()));
+    const id = setInterval(() => {
+      if (AppState.currentState === 'active') {
+        setLabel(formatRemainingCountdown(expiresAt, Date.now()));
+      }
+    }, 1000);
+    return () => clearInterval(id);
+  }, [expiresAt]);
+
+  if (!label) return null;
+  return (
+    <Text
+      style={{
+        fontSize: 10.5,
+        fontWeight: '700',
+        color: isMine ? '#E0F2FE' : warningColor,
+      }}
+    >
+      ⏱ {label}
+    </Text>
+  );
+});
+
+const TimelineRowItem = memo<{
+  row: TimelineRow;
+  myUserId?: string;
+  peerHandle?: string;
+  isDark: boolean;
+  frostedSurface: string;
+  frostedBorder: string;
+  maxBubbleWidth: number;
+  palette: ReturnType<typeof useThemeStore.getState>['palette'];
+  onCallPeer: (callType: 'audio' | 'video') => Promise<void>;
+  onLongPressMessage: (msg: ChatMessageItem) => void;
+  onRetryOffline: (clientMessageId: string) => void;
+}>(({
+  row,
+  myUserId,
+  peerHandle,
+  isDark,
+  frostedSurface,
+  frostedBorder,
+  maxBubbleWidth,
+  palette,
+  onCallPeer,
+  onLongPressMessage,
+  onRetryOffline,
+}) => {
+  if (row.kind === 'day') {
+    return (
+      <View style={styles.dayPillWrap}>
+        <View
+          style={[
+            styles.dayPill,
+            {
+              backgroundColor: frostedSurface,
+              borderColor: frostedBorder,
+              borderWidth: 1,
+            },
+          ]}
+        >
+          <Text style={{ fontSize: 11.5, fontWeight: '700', color: palette.textSecondary }}>
+            {row.label}
+          </Text>
+        </View>
+      </View>
+    );
+  }
+
+  if (row.kind === 'system') {
+    return (
+      <View style={styles.systemWrap}>
+        <Text style={[styles.systemText, { color: palette.textSecondary }]}>
+          {row.text}
+        </Text>
+      </View>
+    );
+  }
+
+  if (row.kind === 'call') {
+    const c = row.call;
+    const isMissed = c.callStatus === 'missed' || c.callStatus === 'declined' || c.callStatus === 'failed';
+    const iconColor = isMissed ? palette.error : palette.primary;
+    const CallIcon =
+      isMissed
+        ? PhoneMissed
+        : c.direction === 'incoming'
+          ? PhoneIncoming
+          : PhoneOutgoing;
+    const durationSec = resolveCallDurationSeconds(c);
+    const hasTalkDuration = durationSec > 0 || c.callStatus === 'completed';
+    const statusLabel = hasTalkDuration
+      ? `${c.callType === 'video' ? 'Video' : 'Voice'} call · ${formatCallLogDuration(durationSec)}`
+      : `${c.callStatus.charAt(0).toUpperCase()}${c.callStatus.slice(1)} ${c.callType} call`;
+    const detailSubtitle =
+      durationSec > 0
+        ? `${formatTimeShort(c.startedAt)} · Talked ${formatHumanTalkDuration(durationSec)} · Tap to call back`
+        : `${formatTimeShort(c.startedAt)} · Tap to call back`;
+    return (
+      <View style={styles.callCardWrap}>
+        <Pressable
+          onPress={() => void onCallPeer(c.callType)}
+          style={[
+            styles.callCard,
+            {
+              backgroundColor: frostedSurface,
+              borderColor: frostedBorder,
+            },
+          ]}
+        >
+          <CallIcon size={16} color={iconColor} />
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontSize: 13, fontWeight: '700', color: palette.textPrimary }}>
+              {statusLabel}
+            </Text>
+            <Text style={{ fontSize: 11, color: palette.textMuted }}>
+              {detailSubtitle}
+            </Text>
+          </View>
+          {c.callType === 'video' ? (
+            <Video size={16} color={palette.primary} />
+          ) : (
+            <Phone size={16} color={palette.primary} />
+          )}
+        </Pressable>
+      </View>
+    );
+  }
+
+  const msg = row.item;
+  const isMine = msg.record.senderId === myUserId;
+  const isDeleted =
+    Boolean(msg.record.deletedAt) || Boolean(msg.record.messageMetadata?.isDeletedForEveryone);
+  const rawDeliveryStatus = msg.record.deliveryStatus as string;
+  const needsRetry =
+    isMine &&
+    (rawDeliveryStatus === 'failed' ||
+      rawDeliveryStatus === 'pending' ||
+      rawDeliveryStatus === 'sending') &&
+    Boolean(msg.record.clientMessageId);
+
+  return (
+    <Pressable
+      delayLongPress={280}
+      onLongPress={() => onLongPressMessage(msg)}
+      accessibilityActions={[{ name: 'longpress', label: 'Message actions' }]}
+      onAccessibilityAction={(e) => {
+        if (e.nativeEvent.actionName === 'longpress') {
+          onLongPressMessage(msg);
+        }
+      }}
+      style={({ pressed }) => [
+        styles.bubbleRow,
+        {
+          justifyContent: isMine ? 'flex-end' : 'flex-start',
+          opacity: pressed ? 0.88 : 1,
+        },
+      ]}
+    >
+      {isMine && !isDeleted ? (
+        <LinearGradient
+          colors={isDark ? ['#2563EB', '#4F46E5'] : ['#3B82F6', '#4E82F9']}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={[
+            styles.bubbleBase,
+            styles.bubbleMine,
+            { maxWidth: maxBubbleWidth },
+          ]}
+        >
+          <BubbleBody
+            msg={msg}
+            isMine
+            peerHandle={peerHandle}
+            isDeleted={isDeleted}
+            palette={palette}
+            onRetry={needsRetry ? () => onRetryOffline(msg.record.clientMessageId) : undefined}
+          />
+        </LinearGradient>
+      ) : (
+        <View
+          style={[
+            styles.bubbleBase,
+            styles.bubblePeer,
+            {
+              maxWidth: maxBubbleWidth,
+              backgroundColor: isDark ? 'rgba(20, 32, 58, 0.78)' : 'rgba(255, 255, 255, 0.78)',
+              borderColor: frostedBorder,
+              borderWidth: 1,
+            },
+          ]}
+        >
+          <BubbleBody
+            msg={msg}
+            isMine={false}
+            peerHandle={peerHandle}
+            isDeleted={isDeleted}
+            palette={palette}
+          />
+        </View>
+      )}
+    </Pressable>
+  );
+});
+
+const ChatComposer = memo<{
+  conversationId: string;
+  palette: ReturnType<typeof useThemeStore.getState>['palette'];
+  isDark: boolean;
+  frostedBorder: string;
+  replyTarget: DecryptedMessageContent['replyTo'] | null;
+  editTarget: ChatMessageItem | null;
+  attachSheetOpen: boolean;
+  onSetAttachSheetOpen: (open: boolean) => void;
+  onClearReply: () => void;
+  onCancelEdit: () => void;
+  onSaveEdit: (messageId: string, newText: string) => Promise<void>;
+  onSend: (params: {
+    text: string;
+    attachments: EncryptedMediaAttachment[];
+    mediaIds: string[];
+  }) => Promise<void>;
+}>(({
+  conversationId,
+  palette,
+  isDark,
+  frostedBorder,
+  replyTarget,
+  editTarget,
+  attachSheetOpen,
+  onSetAttachSheetOpen,
+  onClearReply,
+  onCancelEdit,
+  onSaveEdit,
+  onSend,
+}) => {
+  const [draft, setDraft] = useState('');
+  const [stagedAttachments, setStagedAttachments] = useState<StagedAttachment[]>([]);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [sendingMessage, setSendingMessage] = useState(false);
+  const [editTick, setEditTick] = useState(Date.now());
+  const composerInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const preEditDraftRef = useRef<string | null>(null);
+  const draftRef = useRef('');
+  draftRef.current = draft;
+
+  const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTypingStartSentAtRef = useRef<number>(0);
+  const isCurrentlyTypingRef = useRef<boolean>(false);
+
+  const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const recorderState = useAudioRecorderState(audioRecorder, 250);
+
+  const emitTyping = useCallback(
+    (active: boolean) => {
+      const sock = getSocket();
+      if (!sock?.connected || !conversationId) {
+        isCurrentlyTypingRef.current = false;
+        lastTypingStartSentAtRef.current = 0;
+        return;
+      }
+      if (active) {
+        const now = Date.now();
+        if (isCurrentlyTypingRef.current && now - lastTypingStartSentAtRef.current < 2000) {
+          return;
+        }
+        isCurrentlyTypingRef.current = true;
+        lastTypingStartSentAtRef.current = now;
+        sock.emit('typing:start', { conversationId });
+        return;
+      }
+      if (!isCurrentlyTypingRef.current) return;
+      isCurrentlyTypingRef.current = false;
+      lastTypingStartSentAtRef.current = 0;
+      sock.emit('typing:stop', { conversationId });
+    },
+    [conversationId],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    setStagedAttachments([]);
+    preEditDraftRef.current = null;
+    void getMeta(`heyvo_draft_${conversationId}`)
+      .then((savedDraft) => {
+        if (!cancelled) {
+          setDraft(savedDraft ?? '');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setDraft('');
+      });
+
+    return () => {
+      cancelled = true;
+      if (typingTimerRef.current) {
+        clearTimeout(typingTimerRef.current);
+        typingTimerRef.current = null;
+      }
+      if (isCurrentlyTypingRef.current) {
+        isCurrentlyTypingRef.current = false;
+        lastTypingStartSentAtRef.current = 0;
+        const sock = getSocket();
+        if (sock?.connected && conversationId) {
+          sock.emit('typing:stop', { conversationId });
+        }
+      }
+    };
+  }, [conversationId]);
+
+  useEffect(() => {
+    if (editTarget) {
+      if (preEditDraftRef.current === null) {
+        preEditDraftRef.current = draftRef.current;
+      }
+      setDraft(editTarget.decrypted?.text ?? '');
+      setEditTick(Date.now());
+      const id = setInterval(() => {
+        if (AppState.currentState === 'active') setEditTick(Date.now());
+      }, 1000);
+      requestAnimationFrame(() => composerInputRef.current?.focus());
+      return () => clearInterval(id);
+    }
+    if (preEditDraftRef.current !== null) {
+      const restored = preEditDraftRef.current;
+      preEditDraftRef.current = null;
+      setDraft(restored);
+      if (conversationId) {
+        void setMeta(`heyvo_draft_${conversationId}`, restored).catch(() => undefined);
+      }
+    }
+    return undefined;
+  }, [editTarget, conversationId]);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') {
+        if (typingTimerRef.current) {
+          clearTimeout(typingTimerRef.current);
+          typingTimerRef.current = null;
+        }
+        emitTyping(false);
+      }
+    });
+    return () => sub.remove();
+  }, [emitTyping]);
+
+  useEffect(() => {
+    return () => {
+      try {
+        void audioRecorder.stop().catch(() => undefined);
+      } catch {
+        // Recorder not active
+      }
+      void AudioModule.setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
+    };
+  }, [audioRecorder]);
+
+  const handleDraftChange = (val: string) => {
+    setDraft(val);
+    if (!editTarget && conversationId) {
+      void setMeta(`heyvo_draft_${conversationId}`, val).catch(() => undefined);
+    }
+    if (typingTimerRef.current) {
+      clearTimeout(typingTimerRef.current);
+      typingTimerRef.current = null;
+    }
+    if (val.trim().length > 0) {
+      emitTyping(true);
+      typingTimerRef.current = setTimeout(() => emitTyping(false), 2400);
+    } else {
+      emitTyping(false);
+    }
+  };
+
+  const handleUploadLocalFile = async (uri: string, fileName: string, mimeType: string) => {
+    if (stagedAttachments.length >= 5) {
+      Alert.alert('Attachment Limit', 'You can attach up to 5 encrypted files per message.');
+      return;
+    }
+    setUploadingMedia(true);
+    try {
+      const f = new File(uri);
+      const plainBytes = await f.bytes();
+      if (plainBytes.byteLength === 0 || plainBytes.byteLength > 4.5 * 1024 * 1024) {
+        throw new Error('File must be under 4.5 MB before encryption.');
+      }
+      const encrypted = encryptMediaBytes({ plainBytes, fileName, mimeType });
+      const uploaded = await api.uploadEncryptedBinary(
+        conversationId,
+        encrypted.sha256,
+        encrypted.ciphertextBytes,
+      );
+      setStagedAttachments((prev) => [
+        ...prev,
+        {
+          attachment: {
+            mediaId: uploaded.mediaId,
+            fileName: encrypted.fileName,
+            mimeType: encrypted.mimeType,
+            sizeBytes: encrypted.sizeBytes,
+            sha256: uploaded.sha256,
+            keyBase64: encrypted.keyBase64,
+            ivBase64: encrypted.ivBase64,
+          },
+        },
+      ]);
+    } catch (err) {
+      Alert.alert('Upload Failed', err instanceof Error ? err.message : 'Unable to encrypt file.');
+    } finally {
+      setUploadingMedia(false);
+    }
+  };
+
+  const pickImageOrVideo = async () => {
+    onSetAttachSheetOpen(false);
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      Alert.alert('Permission Required', 'Allow photo library access to share encrypted media.');
+      return;
+    }
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images', 'videos'],
+      quality: 0.85,
+    });
+    if (res.canceled || !res.assets[0]) return;
+    const asset = res.assets[0];
+    await handleUploadLocalFile(
+      asset.uri,
+      asset.fileName || `media_${Date.now()}.${asset.type === 'video' ? 'mp4' : 'jpg'}`,
+      asset.mimeType || (asset.type === 'video' ? 'video/mp4' : 'image/jpeg'),
+    );
+  };
+
+  const pickDocument = async () => {
+    onSetAttachSheetOpen(false);
+    const res = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true });
+    if (res.canceled || !res.assets[0]) return;
+    const doc = res.assets[0];
+    await handleUploadLocalFile(
+      doc.uri,
+      doc.name || 'document.bin',
+      doc.mimeType || 'application/octet-stream',
+    );
+  };
+
+  const capturePhotoOrVideo = async () => {
+    onSetAttachSheetOpen(false);
+    const perm = await ImagePicker.requestCameraPermissionsAsync();
+    if (!perm.granted) {
+      Alert.alert('Permission Required', 'Allow camera access to capture encrypted photos or videos.');
+      return;
+    }
+    const res = await ImagePicker.launchCameraAsync({
+      mediaTypes: ['images', 'videos'],
+      quality: 0.85,
+    });
+    if (res.canceled || !res.assets[0]) return;
+    const asset = res.assets[0];
+    await handleUploadLocalFile(
+      asset.uri,
+      asset.fileName || `camera_${Date.now()}.${asset.type === 'video' ? 'mp4' : 'jpg'}`,
+      asset.mimeType || (asset.type === 'video' ? 'video/mp4' : 'image/jpeg'),
+    );
+  };
+
+  const startVoiceRecording = async () => {
+    onSetAttachSheetOpen(false);
+    try {
+      const perm = await AudioModule.requestRecordingPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('Microphone Permission', 'Allow microphone access to record encrypted voice notes.');
+        return;
+      }
+      await AudioModule.setAudioModeAsync({
+        allowsRecording: true,
+        playsInSilentMode: true,
+      });
+      await audioRecorder.prepareToRecordAsync();
+      audioRecorder.record();
+    } catch (err) {
+      Alert.alert('Voice Note Error', err instanceof Error ? err.message : 'Unable to start audio recording.');
+    }
+  };
+
+  const cancelVoiceRecording = async () => {
+    try {
+      await audioRecorder.stop();
+      await AudioModule.setAudioModeAsync({ allowsRecording: false });
+    } catch {
+      // ignore
+    }
+  };
+
+  const stopAndStageVoiceNote = async () => {
+    try {
+      await audioRecorder.stop();
+      await AudioModule.setAudioModeAsync({ allowsRecording: false });
+      const uri = audioRecorder.uri;
+      if (uri) {
+        await handleUploadLocalFile(uri, `voice_${Date.now()}.m4a`, 'audio/m4a');
+      }
+    } catch (err) {
+      Alert.alert('Voice Note Error', err instanceof Error ? err.message : 'Unable to encrypt voice note.');
+    }
+  };
+
+  const handleSendOrSaveEdit = async () => {
+    if (sendingMessage) return;
+    const trimmed = draft.trim();
+    if (!trimmed && stagedAttachments.length === 0) return;
+
+    setSendingMessage(true);
+    if (typingTimerRef.current) {
+      clearTimeout(typingTimerRef.current);
+      typingTimerRef.current = null;
+    }
+    emitTyping(false);
+
+    try {
+      if (editTarget) {
+        try {
+          await onSaveEdit(editTarget.record.id, trimmed);
+        } catch (err) {
+          Alert.alert('Edit Unavailable', err instanceof Error ? err.message : 'Edit failed.');
+        }
+        return;
+      }
+
+      const attachments = stagedAttachments.map((s) => s.attachment);
+      const mediaIds = attachments.map((a) => a.mediaId);
+      setDraft('');
+      if (conversationId) {
+        void setMeta(`heyvo_draft_${conversationId}`, '').catch(() => undefined);
+      }
+      setStagedAttachments([]);
+
+      await onSend({
+        text: trimmed,
+        attachments,
+        mediaIds,
+      });
+    } finally {
+      setSendingMessage(false);
+    }
+  };
+
+  return (
+    <>
+      <View style={styles.composerOuter}>
+        {replyTarget ? (
+          <View style={[styles.contextBanner, { backgroundColor: palette.primarySoft }]}>
+            <Reply size={14} color={palette.primary} />
+            <Text numberOfLines={1} style={{ flex: 1, fontSize: 12.5, color: palette.textPrimary }}>
+              Replying: {replyTarget.snippet}
+            </Text>
+            <Pressable onPress={onClearReply}>
+              <X size={16} color={palette.textMuted} />
+            </Pressable>
+          </View>
+        ) : null}
+
+        {editTarget ? (
+          <View style={[styles.contextBanner, { backgroundColor: palette.primarySoft }]}>
+            <Pencil size={14} color={palette.primary} />
+            <Text numberOfLines={1} style={{ flex: 1, fontSize: 12.5, color: palette.primary, fontWeight: '700' }}>
+              Editing message ({Math.ceil(getRemainingEditMs(editTarget.record.sentAt, editTick) / 1000)}s left)
+            </Text>
+            <Pressable onPress={onCancelEdit}>
+              <X size={16} color={palette.textMuted} />
+            </Pressable>
+          </View>
+        ) : null}
+
+        {stagedAttachments.length > 0 ? (
+          <View style={styles.stagedRow}>
+            {stagedAttachments.map((st, idx) => (
+              <View
+                key={st.attachment.mediaId}
+                style={[styles.stagedChip, { backgroundColor: palette.primarySoft }]}
+              >
+                <Text numberOfLines={1} style={{ fontSize: 12, color: palette.primary, maxWidth: 120 }}>
+                  {st.attachment.fileName}
+                </Text>
+                <Pressable
+                  onPress={() =>
+                    setStagedAttachments((prev) => prev.filter((_, i) => i !== idx))
+                  }
+                >
+                  <X size={14} color={palette.primary} />
+                </Pressable>
+              </View>
+            ))}
+          </View>
+        ) : null}
+
+        {recorderState.isRecording ? (
+          <View style={[styles.recordingBar, { backgroundColor: palette.errorSoft }]}>
+            <View style={[styles.recordDot, { backgroundColor: palette.error }]} />
+            <Text style={{ flex: 1, fontSize: 13.5, fontWeight: '700', color: palette.error }}>
+              Recording voice note · {Math.max(0, Math.round((recorderState.durationMillis ?? 0) / 1000))}s
+            </Text>
+            <Pressable onPress={() => void cancelVoiceRecording()} style={styles.attachBtn}>
+              <X size={18} color={palette.error} />
+            </Pressable>
+            <Pressable
+              onPress={() => void stopAndStageVoiceNote()}
+              style={[styles.sendBtn, { backgroundColor: palette.error }]}
+            >
+              <Square size={16} color="#FFFFFF" fill="#FFFFFF" />
+            </Pressable>
+          </View>
+        ) : (
+          <View style={styles.inputRow}>
+            {!editTarget ? (
+              <Pressable
+                onPress={() => onSetAttachSheetOpen(true)}
+                disabled={uploadingMedia}
+                accessibilityRole="button"
+                accessibilityLabel="Add attachment or voice note"
+                style={[
+                  styles.attachBtn,
+                  {
+                    backgroundColor: isDark
+                      ? 'rgba(20, 34, 64, 0.56)'
+                      : 'rgba(255, 255, 255, 0.64)',
+                    borderColor: frostedBorder,
+                  },
+                ]}
+              >
+                {uploadingMedia ? (
+                  <ActivityIndicator size="small" color={palette.primary} />
+                ) : (
+                  <Plus size={20} strokeWidth={2.2} color={palette.textPrimary} />
+                )}
+              </Pressable>
+            ) : null}
+
+            <TextInput
+              ref={composerInputRef}
+              value={draft}
+              onChangeText={handleDraftChange}
+              placeholder={editTarget ? 'Update message…' : 'Message'}
+              placeholderTextColor={isDark ? 'rgba(148, 163, 184, 0.72)' : '#64748B'}
+              multiline
+              style={[
+                styles.composerInput,
+                {
+                  backgroundColor: isDark
+                    ? 'rgba(20, 34, 64, 0.56)'
+                    : 'rgba(255, 255, 255, 0.68)',
+                  color: palette.textPrimary,
+                  borderColor: frostedBorder,
+                },
+              ]}
+            />
+
+            {draft.trim() || stagedAttachments.length > 0 || editTarget ? (
+              <Pressable
+                onPress={() => void handleSendOrSaveEdit()}
+                accessibilityRole="button"
+                accessibilityLabel={editTarget ? 'Save edited message' : 'Send message'}
+                style={[
+                  styles.sendBtn,
+                  {
+                    backgroundColor: isDark
+                      ? 'rgba(59, 130, 246, 0.88)'
+                      : 'rgba(59, 130, 246, 0.86)',
+                  },
+                ]}
+              >
+                {editTarget ? <Check size={18} color="#FFFFFF" /> : <Send size={17} color="#FFFFFF" />}
+              </Pressable>
+            ) : (
+              <Pressable
+                onPress={() => composerInputRef.current?.focus()}
+                onLongPress={() => void startVoiceRecording()}
+                disabled={uploadingMedia}
+                accessibilityRole="button"
+                accessibilityLabel="Send or long press for voice note"
+                style={[
+                  styles.sendBtn,
+                  {
+                    backgroundColor: isDark
+                      ? 'rgba(59, 130, 246, 0.34)'
+                      : 'rgba(136, 179, 250, 0.52)',
+                  },
+                ]}
+              >
+                <Send size={17} color="#FFFFFF" />
+              </Pressable>
+            )}
+          </View>
+        )}
+      </View>
+
+      <Modal
+        visible={attachSheetOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => onSetAttachSheetOpen(false)}
+      >
+        <Pressable style={styles.menuBackdrop} onPress={() => onSetAttachSheetOpen(false)}>
+          <GlassCard style={[styles.menuSheet, { backgroundColor: palette.bgElevated }]} accentBorder>
+            <MenuAction
+              icon={<Camera size={18} color={palette.primary} />}
+              label="Take Photo or Video (Encrypted)"
+              onPress={() => void capturePhotoOrVideo()}
+              palette={palette}
+            />
+            <MenuAction
+              icon={<ImageIcon size={18} color={palette.primary} />}
+              label="Photo or Video Library (Encrypted)"
+              onPress={() => void pickImageOrVideo()}
+              palette={palette}
+            />
+            <MenuAction
+              icon={<Mic size={18} color={palette.primary} />}
+              label="Record Voice Note (Encrypted)"
+              onPress={() => void startVoiceRecording()}
+              palette={palette}
+            />
+            <MenuAction
+              icon={<FileUp size={18} color={palette.primary} />}
+              label="Document or Audio File (Encrypted)"
+              onPress={() => void pickDocument()}
+              palette={palette}
+            />
+          </GlassCard>
+        </Pressable>
+      </Modal>
+    </>
+  );
+});
+
 const BubbleBody = memo<{
   msg: ChatMessageItem;
   isMine: boolean;
   peerHandle?: string;
   isDeleted: boolean;
-  countdown: string | null;
   palette: ReturnType<typeof useThemeStore.getState>['palette'];
   onRetry?: () => void;
-}>(({ msg, isMine, peerHandle, isDeleted, countdown, palette, onRetry }) => {
+}>(({ msg, isMine, peerHandle, isDeleted, palette, onRetry }) => {
   if (isDeleted) {
     return (
       <Text
@@ -1931,16 +2216,12 @@ const BubbleBody = memo<{
       ) : null}
 
       <View style={styles.metaFooter}>
-        {countdown ? (
-          <Text
-            style={{
-              fontSize: 10.5,
-              fontWeight: '700',
-              color: isMine ? '#E0F2FE' : palette.warning,
-            }}
-          >
-            ⏱ {countdown}
-          </Text>
+        {msg.record.expiresAt ? (
+          <ExpiryCountdownBadge
+            expiresAt={msg.record.expiresAt}
+            isMine={isMine}
+            warningColor={palette.warning}
+          />
         ) : null}
         {msg.record.isEdited ? (
           <Text

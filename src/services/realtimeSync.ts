@@ -241,7 +241,6 @@ function attachSocketListeners(sock: Socket): void {
     useCallStore.getState().handleCallConnectedEvent(data);
   });
   sock.on('call:peer_reconnecting', (data) => {
-    useChatStore.getState();
     useCallStore.getState().handlePeerReconnectingEvent(data);
   });
   sock.on('call:peer_reconnected', (data) => {
@@ -313,17 +312,29 @@ export function bindRealtimeEvents(onNavigate: (href: string) => void): () => vo
   const existingSock = getSocket();
   if (existingSock) {
     attachSocketListeners(existingSock);
+    if (existingSock.connected) {
+      void useCallStore.getState().recoverActiveCall();
+    }
   } else {
     void useAuthStore.getState().ensureSocketConnected();
   }
 
+  void useCallStore.getState().processPendingNativeCallAction().then(() => {
+    const active = useCallStore.getState().activeCall;
+    if (active) {
+      activeNavigateHandler?.(`/call/${active.callType}/${active.callId}`);
+    }
+  });
+
   setSocketReconnectHandler(() => {
     performRealtimeSync(true);
     void useCallStore.getState().recoverActiveCall();
+    void useCallStore.getState().processPendingNativeCallAction();
   });
 
   setOnForegroundResumeHandler(() => {
     performRealtimeSync(false);
+    void useCallStore.getState().recoverActiveCall();
   });
 
   if (!initialized) {
@@ -331,6 +342,10 @@ export function bindRealtimeEvents(onNavigate: (href: string) => void): () => vo
 
     void setupNativeCallKeep({
       onAnswerCall: (callId) => {
+        if (!useAuthStore.getState().isAuthenticated) {
+          useCallStore.getState().queueNativeCallAction('answer', callId);
+          return;
+        }
         void useCallStore.getState().acceptIncomingCall(callId).then(() => {
           const active = useCallStore.getState().activeCall;
           if (active) {
@@ -339,6 +354,10 @@ export function bindRealtimeEvents(onNavigate: (href: string) => void): () => vo
         });
       },
       onEndCall: (callId) => {
+        if (!useAuthStore.getState().isAuthenticated) {
+          useCallStore.getState().queueNativeCallAction('decline', callId);
+          return;
+        }
         const state = useCallStore.getState();
         if (state.incomingCall?.callId === callId) {
           void state.rejectIncomingCall(callId);
@@ -356,6 +375,10 @@ export function bindRealtimeEvents(onNavigate: (href: string) => void): () => vo
         useCallStore.getState().handleAudioRouteChanged(output, routeType);
       },
       onShowIncomingCallUi: ({ callUUID }) => {
+        if (!useAuthStore.getState().isAuthenticated) {
+          useCallStore.getState().queueNativeCallAction('open', callUUID);
+          return;
+        }
         void useCallStore.getState().handlePushIncomingCall(callUUID);
       },
     });
@@ -376,10 +399,7 @@ export function bindRealtimeEvents(onNavigate: (href: string) => void): () => vo
       } else if (data?.type === 'call_ended' && data.callId) {
         useCallStore.getState().handleCallEndedOrRejected({ callId: data.callId });
       } else if (data?.type === 'message' && data.conversationId) {
-        void useChatStore.getState().loadConversations();
-        if (useChatStore.getState().activeConversationId === data.conversationId) {
-          void useChatStore.getState().openConversationMessages(data.conversationId);
-        }
+        performRealtimeSync(false);
       }
     });
 
