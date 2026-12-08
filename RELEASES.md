@@ -13,13 +13,36 @@ HEYVO adheres strictly to [Semantic Versioning (SemVer 2.0.0)](https://semver.or
 
 | Platform | Latest Stable Version | Build Number / Version Code | Release Date | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **Android** | `2.3.0` | `11` | December 4, 2026 | Release Build (`debug.keystore` fallback unless CI secrets provided) |
-| **iOS** | `2.3.0` | `11` | December 4, 2026 | Unsigned `arm64` IPA / ZIP (Signed with Apple Secrets) |
+| **Android** | `2.4.0` | `12` | December 8, 2026 | Release Build (`debug.keystore` fallback unless CI secrets provided) |
+| **iOS** | `2.4.0` | `12` | December 8, 2026 | Unsigned `arm64` IPA (Signed with Apple Distribution secrets) |
 | **Website** | `1.2.2` | `7` | December 2, 2026 | Active Stable Production |
 
 ---
 
 ## Release Notes
+
+### [2.4.0] — 2026-12-08
+
+**Classification**: Minor Release (Website Parity Completion: Multi-Media Preview & Zoom Lightbox, Drafts, Forwarding, Unread Divider, Interactive Onboarding Tour & Cross-Platform Call/Mute/Notification Sync)
+
+#### New Features & Enhancements
+- **Media Sending Preview & Zoomable Photo Lightbox**:
+  - Added `PhotoSendingPreviewModal` with multi-select photo/video picking (up to 5 items), thumbnail strip management, caption input, and E2EE encryption/upload only on confirmation.
+  - Added `PhotoLightboxModal` with `1x`–`4x` zoom controls, double-tap & native pinch zoom, 90° rotation, file info header, and OS Share / Preview export for decrypted images.
+- **Drafts, Message Forwarding, Unread Separator & Jump-to-Latest**:
+  - Added per-conversation persistent message drafts (`draftsByConversation` + keystore persistence), E2EE text message forwarding with searchable recipient modal (`forwardMessage`), `Unread Messages` divider anchor (`findFirstUnreadMessageId`), and floating `"Jump to latest"` button (`chat-jump-latest-btn`).
+- **Interactive Onboarding Tour & Cross-Device Sync**:
+  - Added 5-step Sapphire-Glass `OnboardingTourModal` (`useOnboardingStore`) synced with `PATCH /users/me/onboarding` and Socket.IO `user:onboarding-updated`, plus a replay trigger in Help Center.
+- **Calling Mute/Camera Sync, Permission Guard & Notification Dismissal**:
+  - Added visible peer muted and camera-off badges across full-screen calls, audio calls, compact HUD, and dual-video PiP, blocked false mute toggles when mic permission/hardware is unavailable (`micUnavailableReason`), re-emitted `call:mute_state` on call connect/reconnect/state sync, and dismissed matching incoming-call notifications on answer/reject/cancel/end.
+- **Android Biometric SecurityLevel Fix**:
+  - Replaced deprecated `LocalAuthentication.SecurityLevel.BIOMETRIC` access in `appLockService.ts` with `BIOMETRIC_STRONG` / `BIOMETRIC_WEAK` / numeric level checks.
+
+#### Known Issues
+- **Android Keystore Signing**: Local release builds use `debug.keystore` fallback unless production `ANDROID_KEYSTORE_*` secrets are supplied.
+- **iOS Code Signing**: Local builds without an `Apple Distribution` certificate and matching `com.heyvo.app` provisioning profile produce an unsigned `arm64` IPA (`HEYVO-iOS-v2.4.0-unsigned.ipa`) requiring distribution signing before sideload or TestFlight upload.
+
+---
 
 ### [2.3.0] — 2026-12-04
 

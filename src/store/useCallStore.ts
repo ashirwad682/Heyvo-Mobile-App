@@ -50,6 +50,7 @@ export interface ActiveCallSession {
   connectedAt: string | null;
   muted: boolean;
   peerMuted: boolean;
+  micUnavailableReason?: string | null;
   cameraEnabled: boolean;
   speakerOn: boolean;
   screenSharing?: boolean;
@@ -654,6 +655,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
           connectedAt: null,
           muted: false,
           peerMuted: false,
+          micUnavailableReason: null,
           cameraEnabled: callType === 'video',
           speakerOn: initialRoute ? initialRoute.type === 'speaker' : defaultSpeaker,
           screenSharing: false,
@@ -675,9 +677,14 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
       });
 
       const localStream = await controller.startLocalMedia(callType);
+      const audioTracks = localStream?.getAudioTracks?.() ?? [];
+      const micUnavailableReason =
+        audioTracks.length === 0 || audioTracks.every((t: any) => t?.readyState === 'ended')
+          ? 'Microphone track unavailable on this device.'
+          : null;
       set((s) =>
         s.activeCall?.callId === callId
-          ? { activeCall: { ...s.activeCall, localStream } }
+          ? { activeCall: { ...s.activeCall, localStream, micUnavailableReason } }
           : s,
       );
       await controller.createPeerConnection(
@@ -851,6 +858,10 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
           connectedAt: null,
           muted: false,
           peerMuted: false,
+          micUnavailableReason:
+            (localStream?.getAudioTracks?.() ?? []).length === 0
+              ? 'Microphone track unavailable on this device.'
+              : null,
           cameraEnabled: meta.callType === 'video',
           speakerOn: initialRoute ? initialRoute.type === 'speaker' : defaultSpeaker,
           screenSharing: false,
@@ -979,6 +990,10 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
   toggleMute: () => {
     const active = get().activeCall;
     if (!active) return;
+    if (active.micUnavailableReason) {
+      set({ callError: active.micUnavailableReason });
+      return;
+    }
     const nextMuted = !active.muted;
     rtcController?.setMuted(nextMuted);
     getSocket()?.emit('call:mute_state', { callId: active.callId, muted: nextMuted });
@@ -1461,6 +1476,9 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     const active = get().activeCall;
     if (!active || active.callId !== callId) return;
     reportNativeCallConnected(callId);
+    if (active.muted) {
+      getSocket()?.emit('call:mute_state', { callId, muted: true });
+    }
     set({
       activeCall: {
         ...active,
@@ -1489,6 +1507,9 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
   handlePeerReconnectedEvent: ({ callId }) => {
     const current = get().activeCall;
     if (!current || current.callId !== callId) return;
+    if (current.muted) {
+      getSocket()?.emit('call:mute_state', { callId, muted: true });
+    }
     set({
       activeCall: {
         ...current,
@@ -1572,6 +1593,9 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
       void rtcController.createOffer().catch(() => undefined);
     } else if (active.status === 'reconnecting' || active.recoveringConnection) {
       void get().restartIce();
+    }
+    if (active.muted && (finalStatus === 'connected' || finalStatus === 'connecting')) {
+      getSocket()?.emit('call:mute_state', { callId, muted: true });
     }
   },
 

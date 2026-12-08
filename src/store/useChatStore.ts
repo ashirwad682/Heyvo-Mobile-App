@@ -64,6 +64,7 @@ interface ChatStoreState {
   messagesErrorByConversation: Record<string, string | null>;
   typingByConversation: Record<string, boolean>;
   presenceByUser: Record<string, { isOnline: boolean; lastSeenAt: string | null }>;
+  draftsByConversation: Record<string, string>;
   offlineQueueCount: number;
   filterTab: 'all' | 'unread';
   loadingConversations: boolean;
@@ -71,6 +72,12 @@ interface ChatStoreState {
   identityAlerts: IdentityChangeAlert[];
 
   setFilterTab: (tab: 'all' | 'unread') => void;
+  setDraft: (conversationId: string, text: string) => void;
+  clearDraft: (conversationId: string) => void;
+  forwardMessage: (params: {
+    sourceMessage: ChatMessageItem;
+    targetPeerUserId: string;
+  }) => Promise<string>;
   setActiveConversation: (conversationId: string | null) => void;
   dismissIdentityAlerts: () => void;
   hydrateOfflineCache: () => Promise<void>;
@@ -259,6 +266,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
   messagesErrorByConversation: {},
   typingByConversation: {},
   presenceByUser: {},
+  draftsByConversation: {},
   offlineQueueCount: 0,
   filterTab: 'all',
   loadingConversations: false,
@@ -266,6 +274,52 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
   identityAlerts: [],
 
   setFilterTab: (tab) => set({ filterTab: tab }),
+
+  setDraft: (conversationId, text) =>
+    set((s) => {
+      if (!conversationId) return s;
+      if (!text) {
+        if (!(conversationId in s.draftsByConversation)) return s;
+        const next = { ...s.draftsByConversation };
+        delete next[conversationId];
+        return { draftsByConversation: next };
+      }
+      return {
+        draftsByConversation: {
+          ...s.draftsByConversation,
+          [conversationId]: text,
+        },
+      };
+    }),
+
+  clearDraft: (conversationId) =>
+    set((s) => {
+      if (!conversationId || !(conversationId in s.draftsByConversation)) return s;
+      const next = { ...s.draftsByConversation };
+      delete next[conversationId];
+      return { draftsByConversation: next };
+    }),
+
+  forwardMessage: async ({ sourceMessage, targetPeerUserId }) => {
+    if (
+      sourceMessage.record.deletedAt ||
+      sourceMessage.record.messageMetadata?.isDeletedForEveryone ||
+      sourceMessage.record.expirationStatus === 'expired'
+    ) {
+      throw new Error('Expired or deleted messages cannot be forwarded.');
+    }
+    const text = sourceMessage.decrypted?.text?.trim() ?? '';
+    if (!text) {
+      throw new Error('Only text messages can be forwarded securely.');
+    }
+    const targetConv = await get().openOrCreateConversation(targetPeerUserId);
+    await get().sendMessage({
+      conversationId: targetConv.id,
+      peerUserId: targetPeerUserId,
+      text,
+    });
+    return targetConv.id;
+  },
 
   setActiveConversation: (conversationId) => {
     const prevConvId = get().activeConversationId;
@@ -1588,6 +1642,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       messagesErrorByConversation: {},
       typingByConversation: {},
       presenceByUser: {},
+      draftsByConversation: {},
       offlineQueueCount: 0,
       conversationsError: null,
       identityAlerts: [],
@@ -2323,6 +2378,7 @@ registerMobileSessionCleanup(() => {
     messagesErrorByConversation: {},
     typingByConversation: {},
     presenceByUser: {},
+    draftsByConversation: {},
     identityAlerts: [],
     offlineQueueCount: 0,
   });

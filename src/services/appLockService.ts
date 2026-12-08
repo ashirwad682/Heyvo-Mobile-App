@@ -65,9 +65,15 @@ export async function getBiometricCapabilities(): Promise<BiometricCapabilities>
       biometricLabel = 'Iris Recognition';
     }
 
+    const levelMap = LocalAuthentication.SecurityLevel as unknown as Record<string, number | undefined>;
     const supportsDeviceCredentials =
       securityLevel === LocalAuthentication.SecurityLevel.SECRET ||
-      securityLevel === LocalAuthentication.SecurityLevel.BIOMETRIC;
+      (typeof levelMap.BIOMETRIC_STRONG === 'number' &&
+        securityLevel === levelMap.BIOMETRIC_STRONG) ||
+      (typeof levelMap.BIOMETRIC_WEAK === 'number' &&
+        securityLevel === levelMap.BIOMETRIC_WEAK) ||
+      securityLevel === 2 ||
+      securityLevel === 3;
 
     return {
       hasHardware,

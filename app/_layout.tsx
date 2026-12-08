@@ -19,6 +19,7 @@ import { AppLockOverlay } from '../src/components/AppLockOverlay';
 import { AppUpdateModal } from '../src/components/AppUpdateModal';
 import { FirstTimeSecuritySetupModal } from '../src/components/FirstTimeSecuritySetupModal';
 import { IncomingCallOverlay } from '../src/components/IncomingCallOverlay';
+import { OnboardingTourModal } from '../src/components/OnboardingTourModal';
 import { PrivacyCurtainOverlay } from '../src/components/PrivacyCurtainOverlay';
 import { PERIODIC_ACTIVE_CHECK_MS } from '../src/services/appUpdateService';
 import { subscribeAndroidPipChanged, syncAndroidAutoEnterPip } from '../src/services/androidPipService';
@@ -288,6 +289,7 @@ function RootShellContainer() {
       <AppLockOverlay />
       <IncomingCallOverlay />
       <FirstTimeSecuritySetupModal />
+      <OnboardingTourModal />
     </View>
   );
 }

@@ -520,9 +520,16 @@ export default function ActiveCallScreen() {
               </Pressable>
 
               <View style={styles.videoCenterHeader}>
-                <Text numberOfLines={1} style={styles.videoHeaderName}>
-                  {getPrimaryDisplayName(activeCall?.peer, 'Connecting')}
-                </Text>
+                <View style={styles.headerNameRow}>
+                  <Text numberOfLines={1} style={styles.videoHeaderName}>
+                    {getPrimaryDisplayName(activeCall?.peer, 'Connecting')}
+                  </Text>
+                  {activeCall?.peerMuted ? (
+                    <View style={styles.peerMutedIconPill} testID="video-peer-muted-icon">
+                      <MicOff size={12} color="#FCA5A5" />
+                    </View>
+                  ) : null}
+                </View>
                 <Text numberOfLines={1} style={styles.videoHeaderTimer}>
                   {statusText}
                 </Text>
@@ -600,15 +607,22 @@ export default function ActiveCallScreen() {
               </Pressable>
 
               <View style={styles.audioCenterHeader}>
-                <Text
-                  numberOfLines={1}
-                  style={[
-                    styles.audioHeaderName,
-                    { color: isLightAudioSurface ? '#0B1220' : '#F8FAFC' },
-                  ]}
-                >
-                  {getPrimaryDisplayName(activeCall?.peer, 'Connecting')}
-                </Text>
+                <View style={styles.headerNameRow}>
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      styles.audioHeaderName,
+                      { color: isLightAudioSurface ? '#0B1220' : '#F8FAFC' },
+                    ]}
+                  >
+                    {getPrimaryDisplayName(activeCall?.peer, 'Connecting')}
+                  </Text>
+                  {activeCall?.peerMuted ? (
+                    <View style={styles.peerMutedIconPill} testID="audio-peer-muted-icon">
+                      <MicOff size={12} color="#EF4444" />
+                    </View>
+                  ) : null}
+                </View>
                 <Text
                   numberOfLines={1}
                   style={[
@@ -788,10 +802,21 @@ export default function ActiveCallScreen() {
                     avatarUrl={activeCall?.peer.avatarUrl}
                     size={layout.isLandscape || layout.isShortScreen ? 72 : 88}
                   />
+                  {activeCall?.peerMuted ? (
+                    <View style={styles.avatarMutedBadge}>
+                      <MicOff size={13} color="#FFFFFF" />
+                    </View>
+                  ) : null}
                 </View>
                 <Text style={styles.videoAvatarName}>
                   {getPrimaryDisplayName(activeCall?.peer, 'Connecting')}
                 </Text>
+                {activeCall?.status === 'connected' ? (
+                  <View style={styles.peerCameraOffPill} testID="video-peer-camera-off">
+                    <VideoOff size={12} color="#CBD5E1" />
+                    <Text style={styles.peerCameraOffText}>Camera is off</Text>
+                  </View>
+                ) : null}
                 {callError ? <Text style={styles.errorBanner}>{callError}</Text> : null}
               </View>
             ) : null}
@@ -856,6 +881,11 @@ export default function ActiveCallScreen() {
                     avatarUrl={activeCall?.peer.avatarUrl}
                     size={layout.isLandscape || layout.isShortScreen ? 104 : 144}
                   />
+                  {activeCall?.peerMuted ? (
+                    <View style={styles.avatarMutedBadge}>
+                      <MicOff size={14} color="#FFFFFF" />
+                    </View>
+                  ) : null}
                 </View>
               </View>
 
@@ -1076,10 +1106,23 @@ export default function ActiveCallScreen() {
                   style={[
                     styles.videoDockCircle,
                     activeCall?.muted && styles.videoDockCircleActive,
+                    Boolean(activeCall?.micUnavailableReason) && {
+                      backgroundColor: 'rgba(239, 68, 68, 0.28)',
+                      borderWidth: 1,
+                      borderColor: '#FCA5A5',
+                    },
                   ]}
-                  accessibilityLabel={activeCall?.muted ? 'Unmute microphone' : 'Mute microphone'}
+                  accessibilityLabel={
+                    activeCall?.micUnavailableReason
+                      ? 'Microphone permission or hardware unavailable'
+                      : activeCall?.muted
+                        ? 'Unmute microphone'
+                        : 'Mute microphone'
+                  }
                 >
-                  {activeCall?.muted ? (
+                  {activeCall?.micUnavailableReason ? (
+                    <MicOff size={22} color="#FCA5A5" />
+                  ) : activeCall?.muted ? (
                     <MicOff size={22} color="#111827" />
                   ) : (
                     <Mic size={22} color="#FFFFFF" />
@@ -1236,7 +1279,9 @@ export default function ActiveCallScreen() {
 
                   <AudioGridButton
                     icon={
-                      activeCall?.muted ? (
+                      activeCall?.micUnavailableReason ? (
+                        <MicOff size={22} color="#EF4444" />
+                      ) : activeCall?.muted ? (
                         <MicOff
                           size={22}
                           color={isLightAudioSurface ? '#FFFFFF' : '#111827'}
@@ -1248,10 +1293,22 @@ export default function ActiveCallScreen() {
                         />
                       )
                     }
-                    label={activeCall?.muted ? 'Unmute' : 'Mute'}
-                    active={Boolean(activeCall?.muted)}
+                    label={
+                      activeCall?.micUnavailableReason
+                        ? 'Mic Blocked'
+                        : activeCall?.muted
+                          ? 'Unmute'
+                          : 'Mute'
+                    }
+                    active={Boolean(activeCall?.muted) && !activeCall?.micUnavailableReason}
                     lightSurface={isLightAudioSurface}
-                    accessibilityLabel={activeCall?.muted ? 'Unmute microphone' : 'Mute microphone'}
+                    accessibilityLabel={
+                      activeCall?.micUnavailableReason
+                        ? 'Microphone unavailable'
+                        : activeCall?.muted
+                          ? 'Unmute microphone'
+                          : 'Mute microphone'
+                    }
                     onPress={toggleMute}
                   />
                 </View>
@@ -1378,14 +1435,21 @@ export default function ActiveCallScreen() {
                 />
               ) : (
                 <View style={styles.pipRemoteFallback}>
-                  <AvatarBadge
-                    username={activeCall?.peer.username ?? 'Call'}
-                    displayName={activeCall?.peer.displayName}
-                    avatarUrl={activeCall?.peer.avatarUrl}
-                    size={40}
-                  />
+                  <View style={{ position: 'relative' }}>
+                    <AvatarBadge
+                      username={activeCall?.peer.username ?? 'Call'}
+                      displayName={activeCall?.peer.displayName}
+                      avatarUrl={activeCall?.peer.avatarUrl}
+                      size={40}
+                    />
+                    {activeCall?.peerMuted ? (
+                      <View style={styles.pipFallbackMutedDot} testID="pip-fallback-peer-muted">
+                        <MicOff size={10} color="#FFFFFF" />
+                      </View>
+                    ) : null}
+                  </View>
                   <Text numberOfLines={1} style={styles.pipFallbackLabel}>
-                    {getPrimaryDisplayName(activeCall?.peer, 'Connecting')}
+                    {activeCall?.status === 'connected' ? 'Camera off' : getPrimaryDisplayName(activeCall?.peer, 'Connecting')}
                   </Text>
                 </View>
               )
@@ -2022,6 +2086,35 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     textAlign: 'center',
   },
+  pipFallbackMutedDot: {
+    position: 'absolute',
+    right: -3,
+    bottom: -3,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: '#EF4444',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderColor: '#23262A',
+  },
+  peerCameraOffPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.14)',
+  },
+  peerCameraOffText: {
+    color: '#CBD5E1',
+    fontSize: 12,
+    fontWeight: '600',
+  },
   localCameraOffStage: {
     alignItems: 'center',
     justifyContent: 'center',
@@ -2374,6 +2467,36 @@ const styles = StyleSheet.create({
     width: 56,
     height: 56,
     borderRadius: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerNameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    maxWidth: '100%',
+  },
+  peerMutedIconPill: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: 'rgba(239, 68, 68, 0.18)',
+    borderWidth: 1,
+    borderColor: 'rgba(239, 68, 68, 0.36)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarMutedBadge: {
+    position: 'absolute',
+    right: 2,
+    bottom: 2,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#EF4444',
+    borderWidth: 2,
+    borderColor: '#111827',
     alignItems: 'center',
     justifyContent: 'center',
   },

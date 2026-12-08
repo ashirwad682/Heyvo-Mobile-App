@@ -4,3 +4,5 @@ export const getExpoPushTokenAsync = async () => ({ data: 'ExponentPushToken[moc
 export const setNotificationHandler = () => undefined;
 export const addNotificationReceivedListener = () => ({ remove: () => undefined });
 export const addNotificationResponseReceivedListener = () => ({ remove: () => undefined });
+export const getPresentedNotificationsAsync = async () => [];
+export const dismissNotificationAsync = async () => undefined;

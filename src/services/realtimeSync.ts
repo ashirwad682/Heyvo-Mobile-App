@@ -5,7 +5,7 @@
 import NetInfo from '@react-native-community/netinfo';
 import * as Notifications from 'expo-notifications';
 import type { Socket } from 'socket.io-client';
-import type { CallLogEntry, ThemePreference } from '@aevra/shared';
+import type { CallLogEntry, OnboardingStatus, ThemePreference } from '@aevra/shared';
 import { setOnTokensRefreshedHandler } from './api';
 import {
   getSocket,
@@ -28,6 +28,7 @@ import { checkAndReplenishPreKeys } from '../crypto/e2eeManager';
 import { useCallLogStore } from '../store/useCallLogStore';
 import { useCallStore } from '../store/useCallStore';
 import { useChatStore } from '../store/useChatStore';
+import { useOnboardingStore } from '../store/useOnboardingStore';
 import { useThemeStore } from '../store/useThemeStore';
 
 const handleConnectPrefetchIce = () => {
@@ -55,6 +56,7 @@ const REALTIME_SOCKET_EVENTS = [
   'user:online',
   'user:offline',
   'user:appearance-updated',
+  'user:onboarding-updated',
   'user:profile-updated',
   'session:revoked',
   'call:incoming',
@@ -188,6 +190,12 @@ function attachSocketListeners(sock: Socket): void {
   sock.on('user:appearance-updated', ({ themePreference }: { themePreference: ThemePreference }) => {
     useThemeStore.getState().applyServerPreference(themePreference);
   });
+  sock.on(
+    'user:onboarding-updated',
+    ({ status, step }: { status: OnboardingStatus; step: number }) => {
+      useOnboardingStore.getState().applyRemoteSync(status, step);
+    },
+  );
   sock.on(
     'user:profile-updated',
     ({

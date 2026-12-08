@@ -11,6 +11,7 @@ import {
   toNativeAudioRouteType,
   type AudioOutputRoute,
 } from './callMediaUtils';
+import { dismissIncomingCallNotifications } from './pushNotifications';
 
 let callKeepConfigured = false;
 let callKeepListenersBound = false;
@@ -326,6 +327,7 @@ export function reportNativeCallConnected(callId: string): void {
       NativeModules?.HeyvoIncomingCall?.cancelIncomingCallNotification?.(uuid);
     } catch {}
   }
+  void dismissIncomingCallNotifications(uuid);
   if (!CallKeep || typeof CallKeep.setCurrentCallActive !== 'function') return;
   try {
     activeNativeAudioCallId = uuid;
@@ -347,6 +349,7 @@ export function endNativeCallUi(callId: string): void {
       NativeModules?.HeyvoIncomingCall?.cancelIncomingCallNotification?.(uuid);
     } catch {}
   }
+  void dismissIncomingCallNotifications(uuid);
   if (!CallKeep) return;
   try {
     if (typeof CallKeep.endCall === 'function') {

@@ -514,6 +514,15 @@ export const ActiveCallBanner: React.FC<ActiveCallBannerProps> = ({ onCompactLay
                 <Text style={[styles.peerName, { color: palette.textPrimary }]} numberOfLines={1}>
                   {peerName}
                 </Text>
+                {activeCall.peerMuted ? (
+                  <View
+                    style={styles.bannerMutedBadge}
+                    testID="mobile-banner-peer-muted-icon"
+                    accessibilityLabel={`${peerName} is muted`}
+                  >
+                    <MicOff size={10} color="#EF4444" />
+                  </View>
+                ) : null}
                 <View style={[styles.typeBadge, { backgroundColor: palette.primarySoft }]}>
                   {isVideoMode ? (
                     <Video size={10} color={palette.primary} />
@@ -742,6 +751,15 @@ export const ActiveCallBanner: React.FC<ActiveCallBannerProps> = ({ onCompactLay
         )}
 
         {/* Smaller Interactive Inset Tile (Local by default, Remote when swapped) */}
+        {activeCall.peerMuted ? (
+          <View
+            style={styles.pipPeerMutedPill}
+            pointerEvents="none"
+            testID="mobile-pip-peer-muted-icon"
+          >
+            <MicOff size={12} color="#FCA5A5" />
+          </View>
+        ) : null}
         <Pressable
           onPress={(e) => {
             e.stopPropagation();
@@ -943,6 +961,28 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  bannerMutedBadge: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: 'rgba(239, 68, 68, 0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pipPeerMutedPill: {
+    position: 'absolute',
+    top: 8,
+    left: 8,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: 'rgba(15, 23, 42, 0.78)',
+    borderWidth: 1,
+    borderColor: 'rgba(248, 113, 113, 0.45)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 4,
   },
   systemPipOverlay: {
     zIndex: 1200,

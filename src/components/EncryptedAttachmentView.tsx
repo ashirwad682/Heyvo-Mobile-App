@@ -7,18 +7,17 @@ import {
   Alert,
   Image,
   Linking,
-  Modal,
   Pressable,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
 import { File, Paths } from 'expo-file-system';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
 import { useVideoPlayer, VideoView } from 'expo-video';
-import { FileText, Pause, Play, X } from 'lucide-react-native';
+import { FileText, Pause, Play } from 'lucide-react-native';
 import type { EncryptedMediaAttachment } from '@aevra/shared';
+import { PhotoLightboxModal } from './PhotoLightboxModal';
 import {
   decryptMediaBytes,
   getCachedMediaUri,
@@ -38,26 +37,6 @@ function sanitizeFileName(raw: string, fallbackExt = '.bin'): string {
   if (!clean) return `media${fallbackExt}`;
   return clean;
 }
-
-const LightboxCloseButton: React.FC<{ onPress: () => void }> = ({ onPress }) => {
-  const insets = useSafeAreaInsets();
-  return (
-    <Pressable
-      onPress={onPress}
-      hitSlop={12}
-      accessibilityLabel="Close image viewer"
-      style={[
-        styles.lightboxClose,
-        {
-          top: Math.max(16, insets.top + 12),
-          right: Math.max(16, insets.right + 12),
-        },
-      ]}
-    >
-      <X size={26} color="#FFFFFF" />
-    </Pressable>
-  );
-};
 
 const InlineAudioPlayer: React.FC<{
   uri: string;
@@ -312,15 +291,16 @@ export const EncryptedAttachmentView = memo<{
   if (isImage && localUri) {
     return (
       <>
-        <Pressable onPress={() => setLightbox(true)}>
+        <Pressable onPress={() => setLightbox(true)} testID="encrypted-image-thumb-btn">
           <Image source={{ uri: localUri }} style={styles.imageThumb} resizeMode="cover" />
         </Pressable>
-        <Modal visible={lightbox} transparent statusBarTranslucent animationType="fade" onRequestClose={() => setLightbox(false)}>
-          <View style={styles.lightboxBg}>
-            <LightboxCloseButton onPress={() => setLightbox(false)} />
-            <Image source={{ uri: localUri }} style={styles.lightboxImage} resizeMode="contain" />
-          </View>
-        </Modal>
+        <PhotoLightboxModal
+          visible={lightbox}
+          uri={localUri}
+          fileName={attachment.fileName}
+          sizeBytes={attachment.sizeBytes}
+          onClose={() => setLightbox(false)}
+        />
       </>
     );
   }
@@ -469,22 +449,5 @@ const styles = StyleSheet.create({
     padding: SPACING.sm,
     borderRadius: RADII.md,
     minWidth: 200,
-  },
-  lightboxBg: {
-    flex: 1,
-    backgroundColor: 'rgba(2, 6, 23, 0.96)',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  lightboxClose: {
-    position: 'absolute',
-    top: 52,
-    right: 20,
-    zIndex: 10,
-    padding: 8,
-  },
-  lightboxImage: {
-    width: '100%',
-    height: '82%',
   },
 });

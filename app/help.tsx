@@ -24,11 +24,13 @@ import {
   Phone,
   Search,
   Shield,
+  Sparkles,
   UserPlus,
   X,
 } from 'lucide-react-native';
 import { GlassCard, ScreenHeader, SettingsAmbientBackground } from '../src/components/GlassPrimitives';
 import { useAuthStore } from '../src/store/useAuthStore';
+import { useOnboardingStore } from '../src/store/useOnboardingStore';
 import { useThemeStore } from '../src/store/useThemeStore';
 import { RADII, SPACING } from '../src/theme/tokens';
 
@@ -161,6 +163,39 @@ export default function HelpCenterScreen() {
         />
 
         <ScrollView contentContainerStyle={styles.scroll}>
+          <GlassCard style={styles.card} accentBorder>
+            <View style={styles.topicHead}>
+              <Sparkles size={19} color={palette.primary} />
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 11.5, fontWeight: '700', color: palette.primary }}>
+                  INTERACTIVE GUIDE
+                </Text>
+                <Text style={{ fontSize: 15.5, fontWeight: '800', color: palette.textPrimary }}>
+                  Interactive App Tour
+                </Text>
+              </View>
+            </View>
+            <Text style={{ fontSize: 13.5, color: palette.textSecondary }}>
+              Walk through HEYVO chats, encryption indicators, drafts, forwarding, and cross-platform audio/video calls step by step.
+            </Text>
+            <Pressable
+              onPress={() => useOnboardingStore.getState().startTour(0)}
+              testID="help-start-tour-btn"
+              style={[
+                styles.topicAction,
+                {
+                  backgroundColor: palette.primarySoft,
+                  borderColor: palette.glassAccentBorder,
+                },
+              ]}
+            >
+              <Text style={{ fontSize: 13, fontWeight: '700', color: palette.primary }}>
+                Start Interactive Tour
+              </Text>
+              <ChevronRight size={15} color={palette.primary} />
+            </Pressable>
+          </GlassCard>
+
           <View
             style={[
               styles.searchWrap,

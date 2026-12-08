@@ -40,8 +40,10 @@ import {
   Ban,
   Camera,
   Check,
+  ChevronDown,
   Copy,
   FileUp,
+  Forward,
   Image as ImageIcon,
   Info,
   Lock,
@@ -109,6 +111,7 @@ import {
 } from './GlassPrimitives';
 import { useThermalStore } from '../store/useThermalStore';
 import { MessageInfoModal } from './MessageInfoModal';
+import { PhotoSendingPreviewModal, type PendingMediaItem } from './PhotoSendingPreviewModal';
 import {
   ChatMessagesSkeleton,
   ChatThreadSkeleton,
@@ -120,8 +123,12 @@ interface StagedAttachment {
   attachment: EncryptedMediaAttachment;
 }
 
+import { findFirstUnreadMessageId } from '../utils/chatUnread';
+export { findFirstUnreadMessageId };
+
 type TimelineRow =
   | { kind: 'day'; id: string; label: string }
+  | { kind: 'unread'; id: string; count: number }
   | { kind: 'system'; id: string; text: string }
   | { kind: 'call'; id: string; call: CallLogEntry }
   | { kind: 'msg'; id: string; item: ChatMessageItem };
@@ -191,6 +198,8 @@ export const ChatThreadView: React.FC<{
   const retryOfflineMessage = useChatStore((s) => s.retryOfflineMessage);
   const purgeExpiredLocally = useChatStore((s) => s.purgeExpiredLocally);
   const setActiveConversation = useChatStore((s) => s.setActiveConversation);
+  const forwardMessage = useChatStore((s) => s.forwardMessage);
+  const allConversations = useChatStore((s) => s.conversations);
   const initiateCall = useCallStore((s) => s.initiateCall);
   const globalCallLogs = useCallLogStore((s) => s.logs);
 
@@ -208,6 +217,9 @@ export const ChatThreadView: React.FC<{
   const [safetyModalOpen, setSafetyModalOpen] = useState(false);
   const [disappearingOpen, setDisappearingOpen] = useState(false);
   const [contextItem, setContextItem] = useState<ChatMessageItem | null>(null);
+  const [forwardTargetItem, setForwardTargetItem] = useState<ChatMessageItem | null>(null);
+  const [forwardSearch, setForwardSearch] = useState('');
+  const [forwardingBusyId, setForwardingBusyId] = useState<string | null>(null);
   const [deleteConfirmItem, setDeleteConfirmItem] = useState<ChatMessageItem | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -217,6 +229,9 @@ export const ChatThreadView: React.FC<{
   const [attachSheetOpen, setAttachSheetOpen] = useState(false);
   const [loadingConvFallback, setLoadingConvFallback] = useState(false);
   const [convLoadFailed, setConvLoadFailed] = useState(false);
+  const [latchedUnreadHint, setLatchedUnreadHint] = useState(0);
+  const [isScrolledUp, setIsScrolledUp] = useState(false);
+  const [newIncomingWhileUp, setNewIncomingWhileUp] = useState(0);
 
   const flatListRef = useRef<FlatList<TimelineRow>>(null);
   const isNearBottomRef = useRef(true);
@@ -232,6 +247,11 @@ export const ChatThreadView: React.FC<{
       }
       if (infoMessageId) {
         setInfoMessageId(null);
+        return true;
+      }
+      if (forwardTargetItem && !forwardingBusyId) {
+        setForwardTargetItem(null);
+        setForwardSearch('');
         return true;
       }
       if (contextItem) {
@@ -270,6 +290,8 @@ export const ChatThreadView: React.FC<{
     deleteConfirmItem,
     deleteBusy,
     infoMessageId,
+    forwardTargetItem,
+    forwardingBusyId,
     contextItem,
     attachSheetOpen,
     menuOpen,
@@ -302,9 +324,17 @@ export const ChatThreadView: React.FC<{
     hasInitialScrolledRef.current = false;
     prevLastMsgIdRef.current = null;
     isNearBottomRef.current = true;
+    setIsScrolledUp(false);
+    setNewIncomingWhileUp(0);
     setEditTarget(null);
     setReplyTarget(null);
+    setForwardTargetItem(null);
+    setForwardSearch('');
     preEditReplyRef.current = null;
+    const convAtOpen = useChatStore
+      .getState()
+      .conversations.find((c) => c.id === conversationId);
+    setLatchedUnreadHint(convAtOpen?.unreadCount ?? 0);
   }, [conversationId]);
 
   useEffect(() => {
@@ -446,6 +476,10 @@ export const ChatThreadView: React.FC<{
     }
     combined.sort((a, b) => a.sortTs - b.sortTs);
 
+    const unreadAnchor = !searchQuery.trim()
+      ? findFirstUnreadMessageId(filteredMessages, myUserId, latchedUnreadHint)
+      : { firstUnreadId: null, displayCount: 0 };
+
     const out: TimelineRow[] = [];
     let lastDay = '';
     for (const entry of combined) {
@@ -453,10 +487,21 @@ export const ChatThreadView: React.FC<{
         lastDay = entry.msgDate;
         out.push({ kind: 'day', id: `day-${entry.msgDate}-${entry.item.id}`, label: entry.msgDate });
       }
+      if (
+        unreadAnchor.firstUnreadId &&
+        entry.item.kind === 'msg' &&
+        entry.item.id === unreadAnchor.firstUnreadId
+      ) {
+        out.push({
+          kind: 'unread',
+          id: `unread-${unreadAnchor.firstUnreadId}`,
+          count: unreadAnchor.displayCount,
+        });
+      }
       out.push(entry.item);
     }
     return out;
-  }, [filteredMessages, systemEvents, mergedConvCallLogs, searchQuery]);
+  }, [filteredMessages, systemEvents, mergedConvCallLogs, searchQuery, myUserId, latchedUnreadHint]);
 
   // Smart scroll: scroll to newest message on initial load and when new messages arrive near bottom,
   // while preserving scroll position when loadOlderMessages prepends older items.
@@ -469,6 +514,8 @@ export const ChatThreadView: React.FC<{
       const sentByMe = latestMsgRecord.senderId === myUserId;
       if (isNearBottomRef.current || sentByMe) {
         requestAnimationFrame(() => flatListRef.current?.scrollToEnd({ animated: true }));
+      } else {
+        setNewIncomingWhileUp((c) => c + 1);
       }
     }
   }, [latestMsgRecord, myUserId, searchQuery]);
@@ -483,7 +530,18 @@ export const ChatThreadView: React.FC<{
   const handleListScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     const dist = contentSize.height - layoutMeasurement.height - contentOffset.y;
-    isNearBottomRef.current = dist < 140;
+    const nearBottom = dist < 140;
+    isNearBottomRef.current = nearBottom;
+    setIsScrolledUp(!nearBottom);
+    if (nearBottom) {
+      setNewIncomingWhileUp(0);
+    }
+  }, []);
+
+  const handleJumpToLatest = useCallback(() => {
+    setIsScrolledUp(false);
+    setNewIncomingWhileUp(0);
+    flatListRef.current?.scrollToEnd({ animated: true });
   }, []);
 
   const handleLongPressMessage = useCallback((msg: ChatMessageItem) => {
@@ -548,6 +606,7 @@ export const ChatThreadView: React.FC<{
         attachments: params.attachments.length > 0 ? params.attachments : undefined,
         mediaIds: params.mediaIds.length > 0 ? params.mediaIds : undefined,
       });
+      setLatchedUnreadHint(0);
       setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 80);
     },
     [conversation, conversationId, replyTarget, sendMessage],
@@ -777,7 +836,31 @@ export const ChatThreadView: React.FC<{
                 <Text numberOfLines={1} style={[styles.peerTitle, { color: palette.textPrimary }]}>
                   {getPrimaryDisplayName(conversation.peer)}
                 </Text>
-                {isPeerTyping ? (
+                {isScrolledUp && timelineRows.length > 0 ? (
+          <Pressable
+            onPress={handleJumpToLatest}
+            style={[
+              styles.jumpLatestBtn,
+              {
+                backgroundColor: isDark ? 'rgba(30, 41, 59, 0.92)' : 'rgba(255, 255, 255, 0.95)',
+                borderColor: frostedBorder,
+              },
+            ]}
+            accessibilityLabel="Jump to latest message"
+            testID="chat-jump-latest-btn"
+          >
+            {newIncomingWhileUp > 0 ? (
+              <View style={[styles.jumpUnreadBadge, { backgroundColor: palette.primary }]}>
+                <Text style={styles.jumpUnreadText}>
+                  {newIncomingWhileUp > 99 ? '99+' : newIncomingWhileUp}
+                </Text>
+              </View>
+            ) : null}
+            <ChevronDown size={18} color={palette.primary} />
+          </Pressable>
+        ) : null}
+
+        {isPeerTyping ? (
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 1 }}>
                     <TypingDots size={4.5} gap={2.5} color={palette.primary} />
                     <Text
@@ -978,6 +1061,30 @@ export const ChatThreadView: React.FC<{
             />
           )}
         />
+
+        {isScrolledUp && timelineRows.length > 0 ? (
+          <Pressable
+            onPress={handleJumpToLatest}
+            style={[
+              styles.jumpLatestBtn,
+              {
+                backgroundColor: isDark ? 'rgba(30, 41, 59, 0.92)' : 'rgba(255, 255, 255, 0.95)',
+                borderColor: frostedBorder,
+              },
+            ]}
+            accessibilityLabel="Jump to latest message"
+            testID="chat-jump-latest-btn"
+          >
+            {newIncomingWhileUp > 0 ? (
+              <View style={[styles.jumpUnreadBadge, { backgroundColor: palette.primary }]}>
+                <Text style={styles.jumpUnreadText}>
+                  {newIncomingWhileUp > 99 ? '99+' : newIncomingWhileUp}
+                </Text>
+              </View>
+            ) : null}
+            <ChevronDown size={18} color={palette.primary} />
+          </Pressable>
+        ) : null}
 
         {isPeerTyping ? (
           <View style={styles.typingIndicatorRow}>
@@ -1196,6 +1303,20 @@ export const ChatThreadView: React.FC<{
                     />
                   ) : null}
 
+                  {!isCtxDeleted && ctxText.length > 0 && !isCtxLocal ? (
+                    <MenuAction
+                      icon={<Forward size={18} color={palette.primary} />}
+                      label="Forward"
+                      onPress={() => {
+                        const target = contextItem;
+                        setContextItem(null);
+                        setForwardSearch('');
+                        setForwardTargetItem(target);
+                      }}
+                      palette={palette}
+                    />
+                  ) : null}
+
                   <View style={[styles.menuDivider, { backgroundColor: palette.borderSubtle }]} />
 
                   <MenuAction
@@ -1214,6 +1335,134 @@ export const ChatThreadView: React.FC<{
               </Pressable>
             );
           })() : null}
+        </Pressable>
+      </Modal>
+
+      {/* Forward Message Picker Modal */}
+      <Modal
+        visible={Boolean(forwardTargetItem)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!forwardingBusyId) {
+            setForwardTargetItem(null);
+            setForwardSearch('');
+          }
+        }}
+      >
+        <Pressable
+          style={styles.menuBackdrop}
+          onPress={() => {
+            if (!forwardingBusyId) {
+              setForwardTargetItem(null);
+              setForwardSearch('');
+            }
+          }}
+        >
+          <Pressable onPress={(e) => e.stopPropagation()}>
+            <GlassCard style={[styles.menuSheet, { backgroundColor: palette.bgElevated, maxHeight: 440 }]} accentBorder>
+              <Text style={[styles.confirmTitle, { color: palette.textPrimary }]}>
+                Forward Message
+              </Text>
+              <Text numberOfLines={2} style={{ fontSize: 12.5, color: palette.textSecondary, marginBottom: 4 }}>
+                {forwardTargetItem?.decrypted?.text ?? ''}
+              </Text>
+              <TextInput
+                value={forwardSearch}
+                onChangeText={setForwardSearch}
+                placeholder="Search contacts or chats…"
+                placeholderTextColor={palette.textMuted}
+                style={[
+                  styles.forwardSearchInput,
+                  {
+                    backgroundColor: palette.bgSecondary,
+                    borderColor: palette.borderSubtle,
+                    color: palette.textPrimary,
+                  },
+                ]}
+              />
+              <FlatList
+                data={allConversations.filter((c) => {
+                  const q = forwardSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    c.peer.username.toLowerCase().includes(q) ||
+                    (c.peer.displayName ?? '').toLowerCase().includes(q)
+                  );
+                })}
+                keyExtractor={(item) => item.id}
+                style={{ maxHeight: 240 }}
+                ListEmptyComponent={
+                  <Text style={{ paddingVertical: 14, textAlign: 'center', fontSize: 13, color: palette.textMuted }}>
+                    No matching conversations
+                  </Text>
+                }
+                renderItem={({ item }) => (
+                  <Pressable
+                    disabled={Boolean(forwardingBusyId)}
+                    onPress={async () => {
+                      if (!forwardTargetItem || forwardingBusyId) return;
+                      setForwardingBusyId(item.id);
+                      try {
+                        await forwardMessage({
+                          sourceMessage: forwardTargetItem,
+                          targetPeerUserId: item.peer.id,
+                        });
+                        setForwardTargetItem(null);
+                        setForwardSearch('');
+                        showCopyFeedback(`Forwarded to ${getPrimaryDisplayName(item.peer)}`);
+                      } catch (err) {
+                        showCopyFeedback(
+                          err instanceof Error ? err.message : 'Unable to forward message',
+                          true,
+                        );
+                      } finally {
+                        setForwardingBusyId(null);
+                      }
+                    }}
+                    style={({ pressed }) => [
+                      styles.forwardRow,
+                      {
+                        borderBottomColor: palette.borderSubtle,
+                        opacity: pressed || forwardingBusyId === item.id ? 0.65 : 1,
+                      },
+                    ]}
+                  >
+                    <AvatarBadge
+                      username={item.peer.username}
+                      displayName={item.peer.displayName}
+                      avatarUrl={item.peer.avatarUrl}
+                      size={34}
+                      variant="soft"
+                    />
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text numberOfLines={1} style={{ fontSize: 14, fontWeight: '700', color: palette.textPrimary }}>
+                        {getPrimaryDisplayName(item.peer)}
+                      </Text>
+                      <Text numberOfLines={1} style={{ fontSize: 12, color: palette.textMuted }}>
+                        @{item.peer.username}
+                      </Text>
+                    </View>
+                    {forwardingBusyId === item.id ? (
+                      <ActivityIndicator size="small" color={palette.primary} />
+                    ) : (
+                      <Forward size={16} color={palette.primary} />
+                    )}
+                  </Pressable>
+                )}
+              />
+              <Pressable
+                disabled={Boolean(forwardingBusyId)}
+                onPress={() => {
+                  setForwardTargetItem(null);
+                  setForwardSearch('');
+                }}
+                style={[styles.confirmBtn, { borderColor: palette.borderSubtle, marginTop: 6 }]}
+              >
+                <Text style={[styles.confirmBtnText, { color: palette.textPrimary }]}>Cancel</Text>
+              </Pressable>
+            </GlassCard>
+          </Pressable>
         </Pressable>
       </Modal>
 
@@ -1478,6 +1727,28 @@ const TimelineRowItem = memo<{
     );
   }
 
+  if (row.kind === 'unread') {
+    return (
+      <View style={styles.unreadDividerWrap} testID="chat-unread-divider">
+        <View style={[styles.unreadDividerLine, { backgroundColor: palette.primarySoft }]} />
+        <View
+          style={[
+            styles.unreadDividerPill,
+            {
+              backgroundColor: palette.primarySoft,
+              borderColor: palette.glassAccentBorder,
+            },
+          ]}
+        >
+          <Text style={{ fontSize: 11, fontWeight: '800', color: palette.primary }}>
+            {row.count === 1 ? '1 Unread Message' : `${row.count} Unread Messages`}
+          </Text>
+        </View>
+        <View style={[styles.unreadDividerLine, { backgroundColor: palette.primarySoft }]} />
+      </View>
+    );
+  }
+
   if (row.kind === 'system') {
     return (
       <View style={styles.systemWrap}>
@@ -1645,8 +1916,11 @@ const ChatComposer = memo<{
   onSaveEdit,
   onSend,
 }) => {
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState(
+    () => useChatStore.getState().draftsByConversation[conversationId] ?? '',
+  );
   const [stagedAttachments, setStagedAttachments] = useState<StagedAttachment[]>([]);
+  const [previewMediaItems, setPreviewMediaItems] = useState<PendingMediaItem[]>([]);
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [sendingMessage, setSendingMessage] = useState(false);
   const [editTick, setEditTick] = useState(Date.now());
@@ -1691,16 +1965,18 @@ const ChatComposer = memo<{
   useEffect(() => {
     let cancelled = false;
     setStagedAttachments([]);
+    setPreviewMediaItems([]);
     preEditDraftRef.current = null;
+    const inMemDraft = useChatStore.getState().draftsByConversation[conversationId] ?? '';
+    setDraft(inMemDraft);
     void getMeta(`heyvo_draft_${conversationId}`)
       .then((savedDraft) => {
-        if (!cancelled) {
-          setDraft(savedDraft ?? '');
+        if (!cancelled && !inMemDraft && savedDraft) {
+          setDraft(savedDraft);
+          useChatStore.getState().setDraft(conversationId, savedDraft);
         }
       })
-      .catch(() => {
-        if (!cancelled) setDraft('');
-      });
+      .catch(() => undefined);
 
     return () => {
       cancelled = true;
@@ -1737,6 +2013,7 @@ const ChatComposer = memo<{
       preEditDraftRef.current = null;
       setDraft(restored);
       if (conversationId) {
+        useChatStore.getState().setDraft(conversationId, restored);
         void setMeta(`heyvo_draft_${conversationId}`, restored).catch(() => undefined);
       }
     }
@@ -1770,6 +2047,7 @@ const ChatComposer = memo<{
   const handleDraftChange = (val: string) => {
     setDraft(val);
     if (!editTarget && conversationId) {
+      useChatStore.getState().setDraft(conversationId, val);
       void setMeta(`heyvo_draft_${conversationId}`, val).catch(() => undefined);
     }
     if (typingTimerRef.current) {
@@ -1784,6 +2062,33 @@ const ChatComposer = memo<{
     }
   };
 
+  const encryptAndUploadLocalFile = async (
+    uri: string,
+    fileName: string,
+    mimeType: string,
+  ): Promise<EncryptedMediaAttachment> => {
+    const f = new File(uri);
+    const plainBytes = await f.bytes();
+    if (plainBytes.byteLength === 0 || plainBytes.byteLength > 4.5 * 1024 * 1024) {
+      throw new Error('File must be under 4.5 MB before encryption.');
+    }
+    const encrypted = encryptMediaBytes({ plainBytes, fileName, mimeType });
+    const uploaded = await api.uploadEncryptedBinary(
+      conversationId,
+      encrypted.sha256,
+      encrypted.ciphertextBytes,
+    );
+    return {
+      mediaId: uploaded.mediaId,
+      fileName: encrypted.fileName,
+      mimeType: encrypted.mimeType,
+      sizeBytes: encrypted.sizeBytes,
+      sha256: uploaded.sha256,
+      keyBase64: encrypted.keyBase64,
+      ivBase64: encrypted.ivBase64,
+    };
+  };
+
   const handleUploadLocalFile = async (uri: string, fileName: string, mimeType: string) => {
     if (stagedAttachments.length >= 5) {
       Alert.alert('Attachment Limit', 'You can attach up to 5 encrypted files per message.');
@@ -1791,31 +2096,8 @@ const ChatComposer = memo<{
     }
     setUploadingMedia(true);
     try {
-      const f = new File(uri);
-      const plainBytes = await f.bytes();
-      if (plainBytes.byteLength === 0 || plainBytes.byteLength > 4.5 * 1024 * 1024) {
-        throw new Error('File must be under 4.5 MB before encryption.');
-      }
-      const encrypted = encryptMediaBytes({ plainBytes, fileName, mimeType });
-      const uploaded = await api.uploadEncryptedBinary(
-        conversationId,
-        encrypted.sha256,
-        encrypted.ciphertextBytes,
-      );
-      setStagedAttachments((prev) => [
-        ...prev,
-        {
-          attachment: {
-            mediaId: uploaded.mediaId,
-            fileName: encrypted.fileName,
-            mimeType: encrypted.mimeType,
-            sizeBytes: encrypted.sizeBytes,
-            sha256: uploaded.sha256,
-            keyBase64: encrypted.keyBase64,
-            ivBase64: encrypted.ivBase64,
-          },
-        },
-      ]);
+      const attachment = await encryptAndUploadLocalFile(uri, fileName, mimeType);
+      setStagedAttachments((prev) => [...prev, { attachment }]);
     } catch (err) {
       Alert.alert('Upload Failed', err instanceof Error ? err.message : 'Unable to encrypt file.');
     } finally {
@@ -1832,15 +2114,88 @@ const ChatComposer = memo<{
     }
     const res = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images', 'videos'],
+      allowsMultipleSelection: true,
+      selectionLimit: Math.max(1, 5 - stagedAttachments.length),
       quality: 0.85,
     });
-    if (res.canceled || !res.assets[0]) return;
-    const asset = res.assets[0];
-    await handleUploadLocalFile(
-      asset.uri,
-      asset.fileName || `media_${Date.now()}.${asset.type === 'video' ? 'mp4' : 'jpg'}`,
-      asset.mimeType || (asset.type === 'video' ? 'video/mp4' : 'image/jpeg'),
-    );
+    if (res.canceled || !res.assets?.length) return;
+    const picked: PendingMediaItem[] = res.assets.slice(0, 5).map((asset, i) => ({
+      uri: asset.uri,
+      fileName:
+        asset.fileName ||
+        `media_${Date.now()}_${i}.${asset.type === 'video' ? 'mp4' : 'jpg'}`,
+      mimeType:
+        asset.mimeType || (asset.type === 'video' ? 'video/mp4' : 'image/jpeg'),
+      isVideo: asset.type === 'video',
+    }));
+    setPreviewMediaItems(picked);
+  };
+
+  const handleAddMorePreviewMedia = async () => {
+    const remaining = Math.max(0, 5 - previewMediaItems.length);
+    if (remaining === 0) return;
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) return;
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images', 'videos'],
+      allowsMultipleSelection: true,
+      selectionLimit: remaining,
+      quality: 0.85,
+    });
+    if (res.canceled || !res.assets?.length) return;
+    const extra: PendingMediaItem[] = res.assets.slice(0, remaining).map((asset, i) => ({
+      uri: asset.uri,
+      fileName:
+        asset.fileName ||
+        `media_${Date.now()}_${i}.${asset.type === 'video' ? 'mp4' : 'jpg'}`,
+      mimeType:
+        asset.mimeType || (asset.type === 'video' ? 'video/mp4' : 'image/jpeg'),
+      isVideo: asset.type === 'video',
+    }));
+    setPreviewMediaItems((prev) => [...prev, ...extra].slice(0, 5));
+  };
+
+  const handleConfirmPreviewMedia = async (
+    caption: string,
+    finalItems: PendingMediaItem[],
+  ) => {
+    if (uploadingMedia || sendingMessage || finalItems.length === 0) return;
+    setUploadingMedia(true);
+    setSendingMessage(true);
+    try {
+      const uploadedAttachments: EncryptedMediaAttachment[] = [
+        ...stagedAttachments.map((s) => s.attachment),
+      ];
+      for (const item of finalItems) {
+        if (uploadedAttachments.length >= 5) break;
+        const att = await encryptAndUploadLocalFile(
+          item.uri,
+          item.fileName,
+          item.mimeType,
+        );
+        uploadedAttachments.push(att);
+      }
+      setPreviewMediaItems([]);
+      setStagedAttachments([]);
+      setDraft('');
+      if (conversationId) {
+        useChatStore.getState().clearDraft(conversationId);
+        void setMeta(`heyvo_draft_${conversationId}`, '').catch(() => undefined);
+      }
+      await onSend({
+        text: caption.trim(),
+        attachments: uploadedAttachments,
+        mediaIds: uploadedAttachments.map((a) => a.mediaId),
+      });
+    } catch (err) {
+      Alert.alert(
+        'Upload Failed',
+        err instanceof Error ? err.message : 'Unable to encrypt & send selected media.',
+      );
+    } finally {
+      setUploadingMedia(false);
+      setSendingMessage(false);
+    }
   };
 
   const pickDocument = async () => {
@@ -1868,11 +2223,17 @@ const ChatComposer = memo<{
     });
     if (res.canceled || !res.assets[0]) return;
     const asset = res.assets[0];
-    await handleUploadLocalFile(
-      asset.uri,
-      asset.fileName || `camera_${Date.now()}.${asset.type === 'video' ? 'mp4' : 'jpg'}`,
-      asset.mimeType || (asset.type === 'video' ? 'video/mp4' : 'image/jpeg'),
-    );
+    setPreviewMediaItems([
+      {
+        uri: asset.uri,
+        fileName:
+          asset.fileName ||
+          `camera_${Date.now()}.${asset.type === 'video' ? 'mp4' : 'jpg'}`,
+        mimeType:
+          asset.mimeType || (asset.type === 'video' ? 'video/mp4' : 'image/jpeg'),
+        isVideo: asset.type === 'video',
+      },
+    ]);
   };
 
   const startVoiceRecording = async () => {
@@ -1942,6 +2303,7 @@ const ChatComposer = memo<{
       const mediaIds = attachments.map((a) => a.mediaId);
       setDraft('');
       if (conversationId) {
+        useChatStore.getState().clearDraft(conversationId);
         void setMeta(`heyvo_draft_${conversationId}`, '').catch(() => undefined);
       }
       setStagedAttachments([]);
@@ -2104,6 +2466,16 @@ const ChatComposer = memo<{
           </View>
         )}
       </View>
+
+      <PhotoSendingPreviewModal
+        visible={previewMediaItems.length > 0}
+        items={previewMediaItems}
+        initialCaption={draft}
+        submitting={uploadingMedia || sendingMessage}
+        onAddMore={() => void handleAddMorePreviewMedia()}
+        onConfirm={(caption, finalItems) => void handleConfirmPreviewMedia(caption, finalItems)}
+        onCancel={() => setPreviewMediaItems([])}
+      />
 
       <Modal
         visible={attachSheetOpen}
@@ -2557,4 +2929,69 @@ const styles = StyleSheet.create({
     elevation: 6,
   },
   copyToastText: { color: '#FFFFFF', fontSize: 12.5, fontWeight: '700' },
+  unreadDividerWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginVertical: 10,
+    paddingHorizontal: 8,
+  },
+  unreadDividerLine: {
+    flex: 1,
+    height: 1,
+  },
+  unreadDividerPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  jumpLatestBtn: {
+    position: 'absolute',
+    right: 16,
+    bottom: 86,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#020617',
+    shadowOpacity: 0.16,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 5,
+    zIndex: 20,
+  },
+  jumpUnreadBadge: {
+    position: 'absolute',
+    top: -6,
+    right: -4,
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 4,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  jumpUnreadText: {
+    color: '#FFFFFF',
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  forwardSearchInput: {
+    height: 40,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    fontSize: 13.5,
+    marginBottom: 4,
+  },
+  forwardRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 9,
+    borderBottomWidth: 1,
+  },
 });

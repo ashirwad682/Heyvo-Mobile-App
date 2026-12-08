@@ -214,3 +214,32 @@ export async function savePushPreferences(
   const res = await api.patch<{ preferences: PushNotificationPreferences }>('/push/preferences', prefs);
   return res.preferences;
 }
+
+export async function dismissIncomingCallNotifications(callId?: string): Promise<void> {
+  try {
+    if (
+      typeof Notifications.getPresentedNotificationsAsync !== 'function' ||
+      typeof Notifications.dismissNotificationAsync !== 'function'
+    ) {
+      return;
+    }
+    const presented = await Notifications.getPresentedNotificationsAsync();
+    const targetNorm = callId ? callId.toLowerCase() : null;
+    await Promise.all(
+      presented
+        .filter((item) => {
+          const data = item?.request?.content?.data as NotificationTapPayload | undefined;
+          if (data?.type !== 'incoming_call') return false;
+          if (!targetNorm) return true;
+          const itemCallId =
+            typeof data.callId === 'string' ? data.callId.toLowerCase() : '';
+          return itemCallId === targetNorm;
+        })
+        .map((item) =>
+          Notifications.dismissNotificationAsync(item.request.identifier).catch(() => undefined),
+        ),
+    );
+  } catch {
+    // Non-fatal in test/simulator environments without notification center APIs
+  }
+}

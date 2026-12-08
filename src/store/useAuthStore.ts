@@ -43,6 +43,7 @@ import {
   unregisterPushTokensOnLogout,
 } from '../services/pushNotifications';
 import { connectSocket, disconnectSocket, getSocket, updateSocketAuthToken } from '../services/socket';
+import { useOnboardingStore } from './useOnboardingStore';
 import { useThemeStore } from './useThemeStore';
 
 const CACHED_SELF_PROFILE_KEY = 'cached_self_profile_v1';
@@ -149,6 +150,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       void checkAndReplenishPreKeys();
       void registerDevicePushTokens();
       void get().loadPushPreferences();
+      void useOnboardingStore.getState().syncFromUser(meRes.user);
     } catch (err) {
       const status = err && typeof err === 'object' ? (err as { status?: number }).status : undefined;
       if (status === 401 || status === 403) {
@@ -240,6 +242,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     });
 
     void registerDevicePushTokens();
+    void useOnboardingStore.getState().syncFromUser(res.user);
     return { user: res.user, recoveryKey };
   },
 
@@ -317,6 +320,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     void checkAndReplenishPreKeys();
     void registerDevicePushTokens();
     void get().loadPushPreferences();
+    void useOnboardingStore.getState().syncFromUser(res.user);
     return res.user;
   },
 
@@ -324,6 +328,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     const res = await api.get<{ user: UserSelfProfile }>('/users/me');
     await setMeta(CACHED_SELF_PROFILE_KEY, JSON.stringify(res.user)).catch(() => undefined);
     set({ user: res.user, isOfflineSession: false });
+    void useOnboardingStore.getState().syncFromUser(res.user);
   },
 
   updatePrivacySettings: async (patch) => {
