@@ -8,6 +8,7 @@ import {
   Alert,
   BackHandler,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -92,9 +93,13 @@ export function FirstTimeSecuritySetupModal() {
 
   const biometricName =
     capabilities?.biometricType === 'face'
-      ? 'Face ID'
+      ? Platform.OS === 'ios'
+        ? 'Face ID'
+        : 'Face Unlock'
       : capabilities?.biometricType === 'fingerprint'
-        ? 'Fingerprint'
+        ? Platform.OS === 'ios'
+          ? 'Touch ID'
+          : 'Fingerprint'
         : 'Biometrics';
 
   const handleDigitPress = (digit: string) => {
@@ -258,7 +263,7 @@ export function FirstTimeSecuritySetupModal() {
                       Device Passcode / Pattern
                     </Text>
                     <Text style={[styles.methodDesc, { color: palette.textSecondary }]}>
-                      Use your phone's native lock screen screen passcode, PIN, or pattern.
+                      Use your phone's native lock screen passcode, PIN, or pattern.
                     </Text>
                   </View>
                   {selectedMethod === 'device_credential' ? (

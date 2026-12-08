@@ -240,6 +240,24 @@ export async function verifyAppLockPin(pin: string): Promise<boolean> {
   return false;
 }
 
+let nativeBiometricPromptDepth = 0;
+let lastNativeBiometricFinishedAt = 0;
+
+/**
+ * Returns true while an OS-level biometric / device-credential prompt is open.
+ * Used to ignore transient iOS AppState inactive/active transitions caused by Face ID sheets.
+ */
+export function isNativeBiometricAuthActive(): boolean {
+  return nativeBiometricPromptDepth > 0;
+}
+
+/**
+ * Timestamp (ms) when the most recent native biometric prompt closed.
+ */
+export function getLastNativeBiometricFinishedAt(): number {
+  return lastNativeBiometricFinishedAt;
+}
+
 /**
  * Authenticate using native OS biometric prompt or device credential.
  */
@@ -248,6 +266,7 @@ export async function authenticateNativeBiometric(params?: {
   fallbackLabel?: string;
   disableDeviceFallback?: boolean;
 }): Promise<{ success: boolean; error?: string }> {
+  nativeBiometricPromptDepth += 1;
   try {
     const res = await LocalAuthentication.authenticateAsync({
       promptMessage: params?.promptMessage ?? 'Unlock HEYVO',
@@ -257,8 +276,7 @@ export async function authenticateNativeBiometric(params?: {
     });
 
     if (res.success) {
-      await resetFailedAttempts();
-      await recordUnlockSuccess();
+      await Promise.all([resetFailedAttempts(), recordUnlockSuccess()]);
       return { success: true };
     }
 
@@ -271,6 +289,9 @@ export async function authenticateNativeBiometric(params?: {
       success: false,
       error: err instanceof Error ? err.message : 'Biometric authentication failed.',
     };
+  } finally {
+    nativeBiometricPromptDepth = Math.max(0, nativeBiometricPromptDepth - 1);
+    lastNativeBiometricFinishedAt = Date.now();
   }
 }
 
@@ -344,4 +365,37 @@ export function shouldLockOnResume(params: {
     default:
       return true;
   }
+}
+
+export function shouldRenderAppLockOverlay(params: {
+  isAuthenticated: boolean;
+  isLocked: boolean;
+  isSetupComplete: boolean;
+  hasIncomingCall: boolean;
+  hasActiveCall: boolean;
+  pathname?: string | null;
+}): boolean {
+  if (!params.isAuthenticated || !params.isLocked || !params.isSetupComplete) {
+    return false;
+  }
+  // Allow answering incoming calls and viewing the dedicated /call/* screen over App Lock
+  // while keeping Chats and Settings protected if the call is minimized.
+  if (params.hasIncomingCall) {
+    return false;
+  }
+  if (params.hasActiveCall && String(params.pathname ?? '').startsWith('/call/')) {
+    return false;
+  }
+  return true;
+}
+
+export function shouldUseNativeLockPrompt(params: {
+  method: AppLockMethod;
+  capabilities: BiometricCapabilities | null;
+}): boolean {
+  if (params.method === 'pin') return false;
+  if (params.method === 'device_credential') {
+    return Boolean(params.capabilities?.supportsDeviceCredentials);
+  }
+  return Boolean(params.capabilities?.isEnrolled);
 }

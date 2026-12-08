@@ -10,6 +10,7 @@ import {
   Modal,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -62,11 +63,14 @@ export default function CallsScreen() {
   const filter = useCallLogStore((s) => s.filter);
   const search = useCallLogStore((s) => s.search);
   const loading = useCallLogStore((s) => s.loading);
+  const refreshing = useCallLogStore((s) => s.refreshing);
+  const loadingMore = useCallLogStore((s) => s.loadingMore);
   const error = useCallLogStore((s) => s.error);
   const hasMore = useCallLogStore((s) => s.hasMore);
   const setFilter = useCallLogStore((s) => s.setFilter);
   const setSearch = useCallLogStore((s) => s.setSearch);
   const loadCallLogs = useCallLogStore((s) => s.loadCallLogs);
+  const refreshCallLogs = useCallLogStore((s) => s.refreshCallLogs);
   const loadMore = useCallLogStore((s) => s.loadMore);
   const bulkDeleteLogs = useCallLogStore((s) => s.bulkDeleteLogs);
   const initiateCall = useCallStore((s) => s.initiateCall);
@@ -129,8 +133,8 @@ export default function CallsScreen() {
 
   const keyExtractorCall = useCallback((item: CallLogEntry) => item.id, []);
   const handleRefreshCalls = useCallback(() => {
-    void loadCallLogs(true);
-  }, [loadCallLogs]);
+    void refreshCallLogs();
+  }, [refreshCallLogs]);
   const handleEndReachedCalls = useCallback(() => {
     if (hasMore && !loading) void loadMore();
   }, [hasMore, loading, loadMore]);
@@ -241,14 +245,30 @@ export default function CallsScreen() {
         <FlatList
           data={logs}
           keyExtractor={keyExtractorCall}
-          initialNumToRender={14}
-          maxToRenderPerBatch={10}
-          windowSize={7}
+          initialNumToRender={16}
+          maxToRenderPerBatch={12}
+          updateCellsBatchingPeriod={30}
+          windowSize={9}
+          keyboardShouldPersistTaps="handled"
           removeClippedSubviews={Platform.OS === 'android'}
-          refreshing={loading}
-          onRefresh={handleRefreshCalls}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={handleRefreshCalls}
+              tintColor={palette.primary}
+              colors={[palette.primary]}
+              progressBackgroundColor={palette.bgElevated}
+            />
+          }
           onEndReached={handleEndReachedCalls}
           onEndReachedThreshold={0.4}
+          ListFooterComponent={
+            loadingMore ? (
+              <View style={{ paddingVertical: 14, alignItems: 'center' }}>
+                <ActivityIndicator size="small" color={palette.primary} />
+              </View>
+            ) : undefined
+          }
           contentContainerStyle={{
             paddingHorizontal: layout.horizontalPadding,
             paddingTop: 12,

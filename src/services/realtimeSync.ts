@@ -6,7 +6,7 @@ import NetInfo from '@react-native-community/netinfo';
 import * as Notifications from 'expo-notifications';
 import type { Socket } from 'socket.io-client';
 import type { CallLogEntry, OnboardingStatus, ThemePreference } from '@aevra/shared';
-import { setOnTokensRefreshedHandler } from './api';
+import { api, setOnTokensRefreshedHandler } from './api';
 import {
   getSocket,
   setOnForegroundResumeHandler,
@@ -17,7 +17,7 @@ import {
 } from './socket';
 
 let activeNavigateHandler: ((href: string) => void) | null = null;
-import { setupNativeCallKeep } from './nativeCallBridge';
+import { endNativeCallUi, setupNativeCallKeep } from './nativeCallBridge';
 import {
   syncPendingIosVoipToken,
   type NotificationTapPayload,
@@ -303,6 +303,24 @@ function attachSocketListeners(sock: Socket): void {
   });
 }
 
+export function handleNativeEndCallAction(callId: string): void {
+  if (!useAuthStore.getState().isAuthenticated) {
+    useCallStore.getState().queueNativeCallAction('decline', callId);
+    return;
+  }
+  const state = useCallStore.getState();
+  const target = callId.trim().toLowerCase();
+  if (state.incomingCall?.callId.trim().toLowerCase() === target) {
+    void state.rejectIncomingCall(callId);
+  } else if (state.activeCall?.callId.trim().toLowerCase() === target) {
+    void state.endActiveCall();
+  } else {
+    endNativeCallUi(callId);
+    getSocket()?.emit('call:reject', { callId, reason: 'rejected' });
+    void api.post('/calls/reject', { callId, reason: 'rejected' }).catch(() => undefined);
+  }
+}
+
 export function bindRealtimeEvents(onNavigate: (href: string) => void): () => void {
   activeNavigateHandler = onNavigate;
   setOnTokensRefreshedHandler((freshToken) => {
@@ -327,17 +345,16 @@ export function bindRealtimeEvents(onNavigate: (href: string) => void): () => vo
     void useAuthStore.getState().ensureSocketConnected();
   }
 
-  void useCallStore.getState().processPendingNativeCallAction().then(() => {
-    const active = useCallStore.getState().activeCall;
-    if (active) {
-      activeNavigateHandler?.(`/call/${active.callType}/${active.callId}`);
-    }
+  void useCallStore.getState().processPendingNativeCallAction((href) => {
+    activeNavigateHandler?.(href);
   });
 
   setSocketReconnectHandler(() => {
     performRealtimeSync(true);
     void useCallStore.getState().recoverActiveCall();
-    void useCallStore.getState().processPendingNativeCallAction();
+    void useCallStore.getState().processPendingNativeCallAction((href) => {
+      activeNavigateHandler?.(href);
+    });
   });
 
   setOnForegroundResumeHandler(() => {
@@ -362,16 +379,7 @@ export function bindRealtimeEvents(onNavigate: (href: string) => void): () => vo
         });
       },
       onEndCall: (callId) => {
-        if (!useAuthStore.getState().isAuthenticated) {
-          useCallStore.getState().queueNativeCallAction('decline', callId);
-          return;
-        }
-        const state = useCallStore.getState();
-        if (state.incomingCall?.callId === callId) {
-          void state.rejectIncomingCall(callId);
-        } else if (state.activeCall?.callId === callId) {
-          void state.endActiveCall();
-        }
+        handleNativeEndCallAction(callId);
       },
       onToggleMute: (_callId, muted) => {
         const active = useCallStore.getState().activeCall;
@@ -389,7 +397,13 @@ export function bindRealtimeEvents(onNavigate: (href: string) => void): () => vo
         }
         void useCallStore.getState().handlePushIncomingCall(callUUID);
       },
+    }).then(() => {
+      void useCallStore.getState().processPendingNativeCallAction((href) => {
+        activeNavigateHandler?.(href);
+      });
     });
+
+    void useCallStore.getState().recoverActiveCall();
 
     netInfoUnsub = NetInfo.addEventListener((state) => {
       const online = Boolean(state.isConnected && state.isInternetReachable !== false);

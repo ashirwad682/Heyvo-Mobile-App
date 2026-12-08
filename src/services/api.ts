@@ -39,6 +39,21 @@ export function setOnTokensRefreshedHandler(cb: ((accessToken: string) => void) 
   onTokensRefreshedCallback = cb;
 }
 
+function syncNativeIncomingCallAuth(accessToken: string | null): void {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const rn = require('react-native');
+    const os = rn?.Platform?.OS;
+    if (os === 'android') {
+      rn?.NativeModules?.HeyvoIncomingCall?.syncAuthContext?.(getApiBaseUrl(), accessToken ?? null);
+    } else if (os === 'ios') {
+      rn?.NativeModules?.HeyvoAudioRouter?.syncAuthContext?.(getApiBaseUrl(), accessToken ?? null);
+    }
+  } catch {
+    // Ignore in unit tests or when native module is unavailable
+  }
+}
+
 export async function hydrateAuthTokens(): Promise<{
   accessToken: string | null;
   refreshToken: string | null;
@@ -49,6 +64,7 @@ export async function hydrateAuthTokens(): Promise<{
   ]);
   inMemoryAccessToken = access;
   inMemoryRefreshToken = refresh;
+  syncNativeIncomingCallAuth(access);
   return { accessToken: access, refreshToken: refresh };
 }
 
@@ -60,6 +76,7 @@ export async function persistAuthTokens(accessToken: string, refreshToken: strin
     secureStore.setItem(ACCESS_TOKEN_KEY, accessToken),
     secureStore.setItem(REFRESH_TOKEN_KEY, refreshToken),
   ]);
+  syncNativeIncomingCallAuth(accessToken);
 }
 
 export async function clearPersistedAuthTokens(): Promise<void> {
@@ -70,6 +87,7 @@ export async function clearPersistedAuthTokens(): Promise<void> {
     secureStore.deleteItem(ACCESS_TOKEN_KEY),
     secureStore.deleteItem(REFRESH_TOKEN_KEY),
   ]);
+  syncNativeIncomingCallAuth(null);
 }
 
 export function getAccessToken(): string | null {

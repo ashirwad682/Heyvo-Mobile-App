@@ -4,7 +4,7 @@
  */
 import * as Device from 'expo-device';
 import * as Notifications from 'expo-notifications';
-import { Platform, Settings } from 'react-native';
+import { NativeEventEmitter, NativeModules, Platform, Settings } from 'react-native';
 import type { PushNotificationPreferences } from '@aevra/shared';
 import { api } from './api';
 
@@ -70,6 +70,14 @@ export async function setupAndroidNotificationChannels(): Promise<void> {
       name: 'Incoming Voice & Video Calls',
       importance: Notifications.AndroidImportance.MAX,
       vibrationPattern: [0, 450, 250, 450],
+      lightColor: '#2B7FFF',
+      sound: 'default',
+      bypassDnd: true,
+    }),
+    Notifications.setNotificationChannelAsync('heyvo_incoming_calls_v2', {
+      name: 'Incoming Voice & Video Calls (Priority)',
+      importance: Notifications.AndroidImportance.MAX,
+      vibrationPattern: [0, 700, 350, 700],
       lightColor: '#2B7FFF',
       sound: 'default',
       bypassDnd: true,
@@ -153,6 +161,8 @@ export async function registerDevicePushTokens(): Promise<{
     }
   }
 
+  bindIosVoipTokenListener();
+
   if (Platform.OS === 'ios') {
     const voipToken = readStoredIosVoipToken();
     if (voipToken) {
@@ -165,6 +175,25 @@ export async function registerDevicePushTokens(): Promise<{
 }
 
 let lastUploadedVoipToken: string | null = null;
+let voipListenerBound = false;
+
+export function bindIosVoipTokenListener(): void {
+  if (Platform.OS !== 'ios' || voipListenerBound) return;
+  try {
+    const router = NativeModules?.HeyvoAudioRouter;
+    if (!router || typeof NativeEventEmitter !== 'function') return;
+    const emitter = new NativeEventEmitter(router);
+    emitter.addListener('HeyvoVoipTokenUpdated', (evt: { token?: string }) => {
+      const token = typeof evt?.token === 'string' ? evt.token.trim() : '';
+      if (token.length >= 16) {
+        void registerVoipPushKitToken(token);
+      }
+    });
+    voipListenerBound = true;
+  } catch {
+    // Non-fatal in Vitest or simulator without native module
+  }
+}
 
 export function readStoredIosVoipToken(): string | null {
   if (Platform.OS !== 'ios') return null;
@@ -177,6 +206,7 @@ export function readStoredIosVoipToken(): string | null {
 }
 
 export async function syncPendingIosVoipToken(): Promise<void> {
+  bindIosVoipTokenListener();
   const token = readStoredIosVoipToken();
   if (!token || token === lastUploadedVoipToken) return;
   await registerVoipPushKitToken(token);

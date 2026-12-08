@@ -112,14 +112,21 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       void get().forceClearSession('session_expired');
     });
 
+    const syncSideEffects = (user: UserSelfProfile) => {
+      void checkAndReplenishPreKeys();
+      void registerDevicePushTokens();
+      void get().loadPushPreferences();
+      void useOnboardingStore.getState().syncFromUser(user);
+    };
+
     try {
       await useThemeStore.getState().hydrateTheme().catch(() => undefined);
-      await loadRuntimeServerUrlOverride().catch(() => null);
-      const { accessToken, refreshToken } = await hydrateAuthTokens().catch(() => ({
-        accessToken: null,
-        refreshToken: null,
-      }));
-      const localDevice = await getLocalDeviceState().catch(() => null);
+      const [, { accessToken, refreshToken }, localDevice, cachedRaw] = await Promise.all([
+        loadRuntimeServerUrlOverride().catch(() => null),
+        hydrateAuthTokens().catch(() => ({ accessToken: null, refreshToken: null })),
+        getLocalDeviceState().catch(() => null),
+        getMeta(CACHED_SELF_PROFILE_KEY).catch(() => null),
+      ]);
 
       if (!accessToken && !refreshToken) {
         set({
@@ -128,6 +135,56 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           isHydrated: true,
           isAuthenticated: false,
         });
+        return;
+      }
+
+      let cachedUser: UserSelfProfile | null = null;
+      if (cachedRaw) {
+        try {
+          cachedUser = JSON.parse(cachedRaw) as UserSelfProfile;
+        } catch {
+          cachedUser = null;
+        }
+      }
+
+      // Instant stale-while-revalidate boot: render cached user & encrypted chats right away
+      // instead of blocking splash on cloud server cold-start latency.
+      if (cachedUser) {
+        if (accessToken) {
+          connectSocket(accessToken);
+        }
+        if (cachedUser.themePreference) {
+          useThemeStore.getState().applyServerPreference(cachedUser.themePreference);
+        }
+        set({
+          user: cachedUser,
+          deviceId: localDevice?.deviceId ?? null,
+          isHydrated: true,
+          isAuthenticated: true,
+          isOfflineSession: false,
+        });
+
+        void (async () => {
+          try {
+            const meRes = await api.get<{ user: UserSelfProfile }>('/users/me');
+            const latestToken = (await hydrateAuthTokens().catch(() => ({ accessToken: null }))).accessToken;
+            if (latestToken) connectSocket(latestToken);
+            if (meRes.user.themePreference) {
+              useThemeStore.getState().applyServerPreference(meRes.user.themePreference);
+            }
+            await setMeta(CACHED_SELF_PROFILE_KEY, JSON.stringify(meRes.user)).catch(() => undefined);
+            set({ user: meRes.user, isOfflineSession: false });
+            syncSideEffects(meRes.user);
+          } catch (bgErr) {
+            const status =
+              bgErr && typeof bgErr === 'object' ? (bgErr as { status?: number }).status : undefined;
+            if (status === 401 || status === 403) {
+              await get().forceClearSession('session_expired');
+            } else {
+              set({ isOfflineSession: true });
+            }
+          }
+        })();
         return;
       }
 
@@ -147,10 +204,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         isOfflineSession: false,
       });
 
-      void checkAndReplenishPreKeys();
-      void registerDevicePushTokens();
-      void get().loadPushPreferences();
-      void useOnboardingStore.getState().syncFromUser(meRes.user);
+      syncSideEffects(meRes.user);
     } catch (err) {
       const status = err && typeof err === 'object' ? (err as { status?: number }).status : undefined;
       if (status === 401 || status === 403) {

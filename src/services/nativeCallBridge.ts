@@ -2,7 +2,7 @@
  * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
  * Proprietary Software — HEYVO Mobile Application.
  */
-import { NativeEventEmitter, NativeModules, Platform } from 'react-native';
+import { Linking, NativeEventEmitter, NativeModules, Platform } from 'react-native';
 import type { CallStateCheckResponse } from '@aevra/shared';
 import { api } from './api';
 import {
@@ -45,8 +45,27 @@ function getExpoAudio(): any {
   }
 }
 
+function getWebRtcNativeModule(): any {
+  try {
+    return NativeModules?.WebRTCModule ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export async function applyMobileAudioMode(speakerOn: boolean): Promise<void> {
   lastAudioSpeakerRoute = speakerOn;
+  // Prefer native HeyvoAudioRouter so expo-audio never overrides AVAudioSession.mode (.voiceChat)
+  // or Android AudioManager communication routing needed for two-way WebRTC audio.
+  const router = getHeyvoAudioRouter();
+  if (router && typeof router.selectAudioRoute === 'function') {
+    try {
+      await router.selectAudioRoute(speakerOn ? 'Speaker' : 'Phone', null);
+      return;
+    } catch {
+      // Fall through to expo-audio only if native router fails
+    }
+  }
   const expoAudio = getExpoAudio();
   if (!expoAudio) return;
   try {
@@ -183,10 +202,23 @@ export async function setupNativeCallKeep(handlers: {
         },
       );
       CallKeep.addEventListener('didActivateAudioSession', () => {
+        if (Platform.OS === 'ios') {
+          try {
+            getWebRtcNativeModule()?.audioSessionDidActivate?.();
+          } catch {
+            // Ignore when WebRTCModule synchronous helper is unavailable
+          }
+        }
         void applyMobileAudioMode(lastAudioSpeakerRoute);
       });
       CallKeep.addEventListener('didDeactivateAudioSession', () => {
-        // Audio session released cleanly by CallKit/TelecomManager
+        if (Platform.OS === 'ios') {
+          try {
+            getWebRtcNativeModule()?.audioSessionDidDeactivate?.();
+          } catch {
+            // Ignore when WebRTCModule synchronous helper is unavailable
+          }
+        }
       });
       callKeepListenersBound = true;
     }
@@ -219,23 +251,27 @@ export async function setupNativeCallKeep(handlers: {
     if (Platform.OS === 'android') {
       const incomingMod = NativeModules?.HeyvoIncomingCall;
       if (incomingMod) {
-        try {
-          const emitter = new NativeEventEmitter(incomingMod);
-          emitter.addListener(
-            'HeyvoIncomingCallAction',
-            (evt: { action?: string; callId?: string }) => {
-              const uuid = evt?.callId ? normalizeCallUuid(evt.callId) : '';
-              if (!uuid) return;
-              if (evt.action === 'answer') {
-                handlers.onAnswerCall(uuid);
-              } else if (evt.action === 'decline') {
-                handlers.onEndCall(uuid);
-              } else if (evt.action === 'open') {
-                handlers.onShowIncomingCallUi?.({ callUUID: uuid });
-              }
-            },
-          );
-        } catch {}
+        if (!androidIncomingListenersBound) {
+          androidIncomingListenersBound = true;
+          try {
+            const emitter = new NativeEventEmitter(incomingMod);
+            emitter.addListener(
+              'HeyvoIncomingCallAction',
+              (evt: { action?: string; callId?: string }) => {
+                const uuid = evt?.callId ? normalizeCallUuid(evt.callId) : '';
+                if (!uuid) return;
+                if (evt.action === 'answer') {
+                  handlers.onAnswerCall(uuid);
+                } else if (evt.action === 'decline') {
+                  handlers.onEndCall(uuid);
+                } else if (evt.action === 'open') {
+                  handlers.onShowIncomingCallUi?.({ callUUID: uuid });
+                }
+              },
+            );
+          } catch {}
+        }
+        markAndroidIncomingCallListenersReady();
         if (typeof incomingMod.consumeInitialCallAction === 'function') {
           void Promise.resolve(incomingMod.consumeInitialCallAction())
             .then((evt: { action?: string; callId?: string } | null) => {
@@ -258,6 +294,96 @@ export async function setupNativeCallKeep(handlers: {
     return true;
   } catch {
     return false;
+  }
+}
+
+let androidIncomingListenersBound = false;
+
+export function markAndroidIncomingCallListenersReady(): void {
+  if (Platform.OS !== 'android') return;
+  try {
+    NativeModules?.HeyvoIncomingCall?.markCallListenersReady?.();
+  } catch {
+    // Ignore when native module unavailable
+  }
+}
+
+export function startNativeOutgoingRingback(): void {
+  try {
+    getHeyvoAudioRouter()?.startRingbackTone?.();
+  } catch {
+    // Ignore when native router unavailable
+  }
+}
+
+export function stopNativeOutgoingRingback(): void {
+  try {
+    getHeyvoAudioRouter()?.stopRingbackTone?.();
+  } catch {
+    // Ignore when native router unavailable
+  }
+}
+
+export function startNativeIncomingRingtone(callId?: string): void {
+  try {
+    if (Platform.OS === 'android') {
+      NativeModules?.HeyvoIncomingCall?.startIncomingRingtone?.(callId ?? null);
+      return;
+    }
+    if (Platform.OS === 'ios') {
+      // On iOS CallKit plays the system ringtone natively; only use fallback if AudioRouter exists and CallKit isn't active
+      getHeyvoAudioRouter()?.startIncomingRingtone?.();
+    }
+  } catch {
+    // Ignore when native module unavailable
+  }
+}
+
+export function stopNativeIncomingRingtone(): void {
+  try {
+    if (Platform.OS === 'android') {
+      NativeModules?.HeyvoIncomingCall?.stopIncomingRingtone?.();
+    }
+    getHeyvoAudioRouter()?.stopIncomingRingtone?.();
+  } catch {
+    // Ignore when native module unavailable
+  }
+}
+
+export interface CallNotificationDiagnostics {
+  notificationsEnabled: boolean;
+  fullScreenIntentAllowed: boolean;
+  androidApiLevel: number;
+}
+
+export async function getCallNotificationDiagnostics(): Promise<CallNotificationDiagnostics | null> {
+  if (Platform.OS !== 'android') return null;
+  try {
+    const fn = NativeModules?.HeyvoIncomingCall?.getCallNotificationPermissionStatus;
+    if (typeof fn !== 'function') return null;
+    const result = await fn();
+    if (!result || typeof result !== 'object') return null;
+    return {
+      notificationsEnabled: Boolean(result.notificationsEnabled),
+      fullScreenIntentAllowed: Boolean(result.fullScreenIntentAllowed),
+      androidApiLevel: Number(result.androidApiLevel ?? 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function openCallNotificationSettings(): void {
+  try {
+    if (Platform.OS === 'android') {
+      NativeModules?.HeyvoIncomingCall?.openFullScreenIntentSettings?.();
+      return;
+    }
+    if (Platform.OS === 'ios') {
+      void Linking?.openSettings?.().catch(() => undefined);
+    }
+  } catch {
+    // Ignore
   }
 }
 
@@ -322,6 +448,8 @@ export function reportNativeCallConnected(callId: string): void {
   const CallKeep = getCallKeep();
   const uuid = normalizeCallUuid(callId);
   if (!uuid) return;
+  stopNativeOutgoingRingback();
+  stopNativeIncomingRingtone();
   if (Platform.OS === 'android') {
     try {
       NativeModules?.HeyvoIncomingCall?.cancelIncomingCallNotification?.(uuid);
@@ -340,6 +468,8 @@ export function reportNativeCallConnected(callId: string): void {
 export function endNativeCallUi(callId: string): void {
   const CallKeep = getCallKeep();
   const uuid = normalizeCallUuid(callId);
+  stopNativeOutgoingRingback();
+  stopNativeIncomingRingtone();
   if (activeNativeAudioCallId === uuid) {
     activeNativeAudioCallId = null;
   }

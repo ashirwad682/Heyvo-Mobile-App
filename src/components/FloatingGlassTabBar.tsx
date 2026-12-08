@@ -320,7 +320,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     width: 28,
-    height: 22,
+    height: 24,
   },
   badgePill: {
     position: 'absolute',

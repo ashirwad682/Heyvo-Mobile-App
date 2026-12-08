@@ -7,6 +7,7 @@ import * as Device from 'expo-device';
 import { secureStore } from '../crypto/secureStorage';
 
 const SERVER_URL_OVERRIDE_KEY = 'heyvo_server_url_override_v1';
+const OFFICIAL_BACKEND_URL = 'https://heyvo.onrender.com';
 const LOCAL_DEV_CLEARTEXT_HOSTS = new Set(['localhost', '127.0.0.1', '10.0.2.2']);
 let runtimeServerUrlOverride: string | null = null;
 
@@ -37,24 +38,24 @@ function getDefaultBaseUrl(): string {
   if (isProductionBuild()) {
     const prodEnv = process.env.EXPO_PUBLIC_API_URL?.trim();
     if (prodEnv && prodEnv.startsWith('https://')) return prodEnv.replace(/\/+$/, '');
-    return 'https://heyvo.onrender.com';
+    return OFFICIAL_BACKEND_URL;
   }
 
   // On physical devices, loopbacks (10.0.2.2 / 127.0.0.1) are unreachable
   if (isPhysicalDevice()) {
     const prodEnv = process.env.EXPO_PUBLIC_API_URL?.trim();
     if (prodEnv && prodEnv.startsWith('https://')) return prodEnv.replace(/\/+$/, '');
-    return 'https://heyvo.onrender.com';
+    return OFFICIAL_BACKEND_URL;
   }
 
   if (Platform.OS === 'android') {
     const androidEnv = process.env.EXPO_PUBLIC_ANDROID_API_URL?.trim();
     if (androidEnv) return androidEnv.replace(/\/+$/, '');
-    return 'http://10.0.2.2:4000';
+    return OFFICIAL_BACKEND_URL;
   }
   const fromEnv = process.env.EXPO_PUBLIC_API_URL?.trim();
   if (fromEnv) return fromEnv.replace(/\/+$/, '');
-  return 'http://127.0.0.1:4000';
+  return OFFICIAL_BACKEND_URL;
 }
 
 export function validateServerUrl(rawUrl: string): string {
@@ -96,7 +97,7 @@ export function getSocketBaseUrl(): string {
   if (isProductionBuild()) {
     const prodSock = process.env.EXPO_PUBLIC_SOCKET_URL?.trim();
     if (prodSock && prodSock.startsWith('https://')) return prodSock.replace(/\/+$/, '');
-    return 'https://heyvo.onrender.com';
+    return OFFICIAL_BACKEND_URL;
   }
   if (Platform.OS === 'android') {
     const androidSock = process.env.EXPO_PUBLIC_ANDROID_SOCKET_URL?.trim();

@@ -12,9 +12,14 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.MediaPlayer
 import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
 import com.facebook.react.ReactPackage
 import com.facebook.react.bridge.Arguments
@@ -25,12 +30,26 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.facebook.react.uimanager.ViewManager
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 class HeyvoIncomingCallModule(private val reactContext: ReactApplicationContext) :
   ReactContextBaseJavaModule(reactContext) {
 
   init {
     activeReactContext = reactContext
+    jsListenerReady = false
+  }
+
+  override fun invalidate() {
+    super.invalidate()
+    jsListenerReady = false
+    if (activeReactContext === reactContext) {
+      activeReactContext = null
+    }
   }
 
   override fun getName(): String = "HeyvoIncomingCall"
@@ -45,9 +64,19 @@ class HeyvoIncomingCallModule(private val reactContext: ReactApplicationContext)
     const val EXTRA_CALL_TYPE = "heyvo_call_type"
     const val EVENT_CALL_ACTION = "HeyvoIncomingCallAction"
     private const val NOTIFICATION_ID_BASE = 74000
+    private const val PREFS_NAME = "heyvo_native_call_auth"
+    private const val PREF_API_BASE = "api_base_url"
+    private const val PREF_ACCESS_TOKEN = "access_token"
+
+    private val networkExecutor = Executors.newSingleThreadExecutor()
+    private val endedCallTimestamps = ConcurrentHashMap<String, Long>()
+    private val ringtoneLock = Any()
 
     @Volatile
     private var activeReactContext: ReactApplicationContext? = null
+
+    @Volatile
+    private var jsListenerReady = false
 
     @Volatile
     private var pendingActionCallId: String? = null
@@ -55,13 +84,149 @@ class HeyvoIncomingCallModule(private val reactContext: ReactApplicationContext)
     @Volatile
     private var pendingActionType: String? = null
 
+    @Volatile
+    private var activeRingingCallId: String? = null
+
+    @Volatile
+    private var incomingMediaPlayer: MediaPlayer? = null
+
     fun notificationIdForCall(callId: String): Int =
       NOTIFICATION_ID_BASE + (callId.lowercase().hashCode() and 0x0FFF)
 
+    fun isCallEndedRecently(callId: String): Boolean {
+      val key = callId.trim().lowercase()
+      val ts = endedCallTimestamps[key] ?: return false
+      if (System.currentTimeMillis() - ts > 180_000L) {
+        endedCallTimestamps.remove(key)
+        return false
+      }
+      return true
+    }
+
+    fun markCallEndedAndCancel(context: Context, callId: String) {
+      val key = callId.trim().lowercase()
+      if (key.isNotEmpty()) {
+        endedCallTimestamps[key] = System.currentTimeMillis()
+        cancelNotification(context, key)
+      }
+    }
+
+    fun startIncomingRingtone(context: Context, callId: String) {
+      val normalized = callId.trim().lowercase()
+      if (normalized.isEmpty()) return
+      synchronized(ringtoneLock) {
+        if (activeRingingCallId == normalized && incomingMediaPlayer != null) {
+          return
+        }
+        stopIncomingRingtoneLocked()
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (am != null && am.ringerMode != AudioManager.RINGER_MODE_NORMAL) {
+          activeRingingCallId = normalized
+          return
+        }
+        val uri =
+          RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            ?: return
+        try {
+          val player = MediaPlayer().apply {
+            setAudioAttributes(
+              AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            )
+            setDataSource(context.applicationContext, uri)
+            isLooping = true
+            prepare()
+            start()
+          }
+          incomingMediaPlayer = player
+          activeRingingCallId = normalized
+        } catch (_: Exception) {
+          stopIncomingRingtoneLocked()
+        }
+      }
+    }
+
+    fun stopIncomingRingtone() {
+      synchronized(ringtoneLock) {
+        stopIncomingRingtoneLocked()
+      }
+    }
+
+    private fun stopIncomingRingtoneLocked() {
+      activeRingingCallId = null
+      val player = incomingMediaPlayer
+      incomingMediaPlayer = null
+      if (player != null) {
+        try {
+          if (player.isPlaying) {
+            player.stop()
+          }
+        } catch (_: Exception) {}
+        try {
+          player.release()
+        } catch (_: Exception) {}
+      }
+    }
+
+    fun postCallSignalAsync(
+      context: Context,
+      path: String,
+      callId: String,
+      reason: String? = null,
+      onComplete: (() -> Unit)? = null
+    ) {
+      val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      val baseUrl = prefs.getString(PREF_API_BASE, null)?.trim()?.trimEnd('/')
+      val token = prefs.getString(PREF_ACCESS_TOKEN, null)?.trim()
+      if (baseUrl.isNullOrEmpty() || token.isNullOrEmpty()) {
+        onComplete?.invoke()
+        return
+      }
+
+      networkExecutor.execute {
+        var conn: HttpURLConnection? = null
+        try {
+          val endpoint = URL("$baseUrl$path")
+          conn = (endpoint.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 8000
+            readTimeout = 8000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Authorization", "Bearer $token")
+          }
+          val escapedCallId = callId.replace("\"", "")
+          val jsonBody = if (reason != null) {
+            """{"callId":"$escapedCallId","reason":"${reason.replace("\"", "")}"}"""
+          } else {
+            """{"callId":"$escapedCallId"}"""
+          }
+          OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+            writer.write(jsonBody)
+            writer.flush()
+          }
+          conn.responseCode
+        } catch (_: Exception) {
+          // Best-effort native push acknowledgement/decline
+        } finally {
+          conn?.disconnect()
+          onComplete?.invoke()
+        }
+      }
+    }
+
     fun cancelNotification(context: Context, callId: String) {
+      val normalized = callId.trim().lowercase()
+      if (activeRingingCallId == null || activeRingingCallId == normalized) {
+        stopIncomingRingtone()
+      }
       try {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        nm.cancel(notificationIdForCall(callId))
+        nm.cancel(notificationIdForCall(normalized))
       } catch (_: Exception) {
       }
     }
@@ -69,10 +234,13 @@ class HeyvoIncomingCallModule(private val reactContext: ReactApplicationContext)
     fun dispatchCallAction(context: Context, action: String, callId: String) {
       val normalizedId = callId.trim().lowercase()
       if (normalizedId.isEmpty()) return
+      if (action == "decline") {
+        endedCallTimestamps[normalizedId] = System.currentTimeMillis()
+      }
       cancelNotification(context, normalizedId)
 
       val ctx = activeReactContext
-      if (ctx != null && ctx.hasActiveReactInstance()) {
+      if (ctx != null && ctx.hasActiveReactInstance() && jsListenerReady) {
         val params = Arguments.createMap().apply {
           putString("action", action)
           putString("callId", normalizedId)
@@ -130,7 +298,7 @@ class HeyvoIncomingCallModule(private val reactContext: ReactApplicationContext)
     ) {
       val ctx = context.applicationContext
       val normalizedId = callId.trim().lowercase()
-      if (normalizedId.isEmpty()) return
+      if (normalizedId.isEmpty() || isCallEndedRecently(normalizedId)) return
 
       ensureChannel(ctx)
 
@@ -177,7 +345,8 @@ class HeyvoIncomingCallModule(private val reactContext: ReactApplicationContext)
         .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
         .setOngoing(true)
         .setAutoCancel(false)
-        .setDefaults(NotificationCompat.DEFAULT_SOUND or NotificationCompat.DEFAULT_VIBRATE)
+        .setOnlyAlertOnce(true)
+        .setDefaults(NotificationCompat.DEFAULT_VIBRATE)
         .setContentIntent(fullScreenPi)
         .setFullScreenIntent(fullScreenPi, true)
 
@@ -193,8 +362,12 @@ class HeyvoIncomingCallModule(private val reactContext: ReactApplicationContext)
           .addAction(0, "Answer", answerPi)
       }
 
+      val built = builder.build()
+      built.flags = built.flags or Notification.FLAG_INSISTENT
+
       val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-      nm.notify(notificationIdForCall(normalizedId), builder.build())
+      nm.notify(notificationIdForCall(normalizedId), built)
+      startIncomingRingtone(ctx, normalizedId)
     }
   }
 
@@ -206,6 +379,20 @@ class HeyvoIncomingCallModule(private val reactContext: ReactApplicationContext)
   @ReactMethod
   fun removeListeners(count: Int) {
     // Required for NativeEventEmitter
+  }
+
+  @ReactMethod
+  fun markCallListenersReady() {
+    jsListenerReady = true
+  }
+
+  @ReactMethod
+  fun syncAuthContext(apiBaseUrl: String?, accessToken: String?) {
+    val prefs = reactContext.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    prefs.edit().apply {
+      if (apiBaseUrl.isNullOrBlank()) remove(PREF_API_BASE) else putString(PREF_API_BASE, apiBaseUrl.trim())
+      if (accessToken.isNullOrBlank()) remove(PREF_ACCESS_TOKEN) else putString(PREF_ACCESS_TOKEN, accessToken.trim())
+    }.apply()
   }
 
   @ReactMethod
@@ -232,7 +419,59 @@ class HeyvoIncomingCallModule(private val reactContext: ReactApplicationContext)
 
   @ReactMethod
   fun cancelIncomingCallNotification(callId: String) {
-    cancelNotification(reactContext.applicationContext, callId)
+    markCallEndedAndCancel(reactContext.applicationContext, callId)
+  }
+
+  @ReactMethod
+  fun startIncomingRingtone(callId: String) {
+    startIncomingRingtone(reactContext.applicationContext, callId)
+  }
+
+  @ReactMethod
+  fun stopIncomingRingtone() {
+    stopIncomingRingtone()
+  }
+
+  @ReactMethod
+  fun getCallNotificationPermissionStatus(promise: Promise) {
+    try {
+      val ctx = reactContext.applicationContext
+      val notifEnabled = NotificationManagerCompat.from(ctx).areNotificationsEnabled()
+      val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+      val fullScreenAllowed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        nm?.canUseFullScreenIntent() ?: true
+      } else {
+        true
+      }
+      val map = Arguments.createMap().apply {
+        putBoolean("notificationsEnabled", notifEnabled)
+        putBoolean("fullScreenIntentAllowed", fullScreenAllowed)
+        putBoolean("canUseFullScreenIntent", fullScreenAllowed)
+        putInt("androidApiLevel", Build.VERSION.SDK_INT)
+      }
+      promise.resolve(map)
+    } catch (e: Exception) {
+      promise.reject("PERM_CHECK_FAILED", e)
+    }
+  }
+
+  @ReactMethod
+  fun openFullScreenIntentSettings() {
+    try {
+      val ctx = reactContext.applicationContext
+      val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        Intent(
+          Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+          Uri.parse("package:${ctx.packageName}")
+        )
+      } else {
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+          putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+        }
+      }
+      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      ctx.startActivity(intent)
+    } catch (_: Exception) {}
   }
 }
 
@@ -240,7 +479,18 @@ class HeyvoIncomingCallReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     val action = intent.getStringExtra(HeyvoIncomingCallModule.EXTRA_CALL_ACTION) ?: return
     val callId = intent.getStringExtra(HeyvoIncomingCallModule.EXTRA_CALL_ID) ?: return
-    HeyvoIncomingCallModule.dispatchCallAction(context.applicationContext, action, callId)
+    val appCtx = context.applicationContext
+
+    if (action == "decline") {
+      val pendingResult = goAsync()
+      HeyvoIncomingCallModule.dispatchCallAction(appCtx, action, callId)
+      HeyvoIncomingCallModule.postCallSignalAsync(appCtx, "/calls/reject", callId, "rejected") {
+        pendingResult.finish()
+      }
+      return
+    }
+
+    HeyvoIncomingCallModule.dispatchCallAction(appCtx, action, callId)
   }
 }
 

@@ -40,6 +40,12 @@ import {
   upsertCachedMessages,
   type OfflineQueuedMessage,
 } from '../services/localCache';
+import {
+  loadHiddenChatsMap,
+  markConversationsHidden,
+  shouldHideConversationSummary,
+  unhideConversations,
+} from '../services/hiddenChatsStorage';
 import { setActiveConversationForPushSuppression } from '../services/pushNotifications';
 import { emitSocketWithAck, getSocket } from '../services/socket';
 import { canEditMessage } from '../utils/time';
@@ -68,8 +74,10 @@ interface ChatStoreState {
   offlineQueueCount: number;
   filterTab: 'all' | 'unread';
   loadingConversations: boolean;
+  refreshingConversations: boolean;
   conversationsError: string | null;
   identityAlerts: IdentityChangeAlert[];
+  hiddenConversationAt: Record<string, number>;
 
   setFilterTab: (tab: 'all' | 'unread') => void;
   setDraft: (conversationId: string, text: string) => void;
@@ -81,7 +89,7 @@ interface ChatStoreState {
   setActiveConversation: (conversationId: string | null) => void;
   dismissIdentityAlerts: () => void;
   hydrateOfflineCache: () => Promise<void>;
-  loadConversations: () => Promise<void>;
+  loadConversations: (options?: { manual?: boolean }) => Promise<void>;
   fetchConversationById: (conversationId: string) => Promise<ConversationSummary | null>;
   openOrCreateConversation: (peerUserId: string) => Promise<ConversationSummary>;
   openConversationMessages: (conversationId: string) => Promise<void>;
@@ -114,6 +122,10 @@ interface ChatStoreState {
   deleteConversation: (conversationId: string, scope?: 'me' | 'everyone') => Promise<void>;
   deleteConversationWithPeer: (peerUserId: string, scope?: 'me' | 'everyone') => Promise<void>;
   deleteAllConversations: () => Promise<number>;
+  deleteConversationsFromList: (
+    conversationIds: string[],
+    scope?: 'me' | 'everyone',
+  ) => Promise<{ deletedCount: number; failedIds: string[] }>;
   flushOfflineQueue: () => Promise<void>;
   retryOfflineMessage: (clientMessageId: string) => Promise<void>;
   transmitMessagePayload: (queued: OfflineQueuedMessage) => Promise<EncryptedMessageRecord>;
@@ -255,6 +267,22 @@ function statusRank(status: string | undefined): number {
   return 0;
 }
 
+async function mapInParallelBatches<T, R>(
+  items: T[],
+  fn: (item: T) => Promise<R>,
+  batchSize = 10,
+): Promise<R[]> {
+  const results: R[] = [];
+  for (let i = 0; i < items.length; i += batchSize) {
+    const chunk = items.slice(i, i + batchSize);
+    const out = await Promise.all(chunk.map(fn));
+    results.push(...out);
+  }
+  return results;
+}
+
+let inFlightLoadConversations: Promise<void> | null = null;
+
 export const useChatStore = create<ChatStoreState>((set, get) => ({
   conversations: [],
   conversationPreviews: {},
@@ -270,8 +298,10 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
   offlineQueueCount: 0,
   filterTab: 'all',
   loadingConversations: false,
+  refreshingConversations: false,
   conversationsError: null,
   identityAlerts: [],
+  hiddenConversationAt: {},
 
   setFilterTab: (tab) => set({ filterTab: tab }),
 
@@ -339,69 +369,131 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
   dismissIdentityAlerts: () => set({ identityAlerts: [] }),
 
   hydrateOfflineCache: async () => {
-    const [cachedConvs, queue] = await Promise.all([loadCachedConversations(), loadOfflineQueue()]);
     const myUserId = useAuthStore.getState().user?.id;
-    const previews: Record<string, string> = {};
-    for (const c of cachedConvs) {
-      if (c.lastMessage) {
-        const res = await decryptIncomingMessage(c.lastMessage, myUserId);
-        previews[c.id] = summarizePreview(res.content, c.lastMessage);
-      } else {
-        previews[c.id] = 'No messages yet';
-      }
-    }
+    const [cachedConvs, queue, hiddenMap] = await Promise.all([
+      loadCachedConversations(),
+      loadOfflineQueue(),
+      loadHiddenChatsMap(myUserId),
+    ]);
+    const visibleConvs = cachedConvs.filter(
+      (c) => !shouldHideConversationSummary(c, hiddenMap[c.id]),
+    );
+    const previewEntries = await mapInParallelBatches(visibleConvs, async (c) => {
+      if (!c.lastMessage) return [c.id, 'No messages yet'] as const;
+      const res = await decryptIncomingMessage(c.lastMessage, myUserId);
+      return [c.id, summarizePreview(res.content, c.lastMessage)] as const;
+    });
+    const previews = Object.fromEntries(previewEntries);
     set({
-      conversations: cachedConvs,
+      conversations: visibleConvs,
       conversationPreviews: previews,
       offlineQueueCount: queue.length,
+      hiddenConversationAt: hiddenMap,
     });
   },
 
-  loadConversations: async () => {
-    if (get().conversations.length === 0) {
-      await get().hydrateOfflineCache();
+  loadConversations: async (options) => {
+    const isManual = Boolean(options?.manual);
+    if (!isManual && inFlightLoadConversations) {
+      return inFlightLoadConversations;
     }
-    set({ loadingConversations: true, conversationsError: null });
-    try {
-      const res = await api.get<{ conversations: ConversationSummary[] }>('/conversations');
-      if (!useAuthStore.getState().isAuthenticated) return;
-      const myUserId = useAuthStore.getState().user?.id;
-      const previews: Record<string, string> = {};
-      const presenceUpdates: Record<string, { isOnline: boolean; lastSeenAt: string | null }> = {
-        ...get().presenceByUser,
-      };
-      const alerts: IdentityChangeAlert[] = [];
 
-      for (const c of res.conversations) {
-        presenceUpdates[c.peer.id] = {
-          isOnline: Boolean(c.peer.isOnline),
-          lastSeenAt: c.peer.lastSeenAt ?? null,
+    const run = async () => {
+      if (get().conversations.length === 0) {
+        await get().hydrateOfflineCache();
+      }
+      const hadVisible = get().conversations.length > 0;
+      set({
+        loadingConversations: !hadVisible,
+        refreshingConversations: isManual,
+        conversationsError: null,
+      });
+      try {
+        const res = await api.get<{ conversations: ConversationSummary[] }>('/conversations');
+        if (!useAuthStore.getState().isAuthenticated) return;
+        const myUserId = useAuthStore.getState().user?.id;
+        const initialHiddenMap = await loadHiddenChatsMap(myUserId);
+        const idsToUnhide: string[] = [];
+        for (const c of res.conversations) {
+          if (c.id in initialHiddenMap && !shouldHideConversationSummary(c, initialHiddenMap[c.id])) {
+            idsToUnhide.push(c.id);
+          }
+        }
+        const nextHiddenMap =
+          idsToUnhide.length > 0
+            ? await unhideConversations(myUserId, idsToUnhide)
+            : initialHiddenMap;
+        const visibleConversations = res.conversations.filter(
+          (c) => !shouldHideConversationSummary(c, nextHiddenMap[c.id]),
+        );
+
+        const prevByConvId = new Map(get().conversations.map((c) => [c.id, c]));
+        const prevPreviews = get().conversationPreviews;
+        const presenceUpdates: Record<string, { isOnline: boolean; lastSeenAt: string | null }> = {
+          ...get().presenceByUser,
         };
-        if (c.lastMessage) {
+        const alerts: IdentityChangeAlert[] = [];
+
+        const previewEntries = await mapInParallelBatches(visibleConversations, async (c) => {
+          presenceUpdates[c.peer.id] = {
+            isOnline: Boolean(c.peer.isOnline),
+            lastSeenAt: c.peer.lastSeenAt ?? null,
+          };
+          if (!c.lastMessage) {
+            return [c.id, 'No messages yet'] as const;
+          }
+          const prevConv = prevByConvId.get(c.id);
+          const existingPreview = prevPreviews[c.id];
+          if (
+            prevConv?.lastMessage?.id === c.lastMessage.id &&
+            !c.lastMessage.editedAt &&
+            existingPreview &&
+            existingPreview !== 'No messages yet'
+          ) {
+            return [c.id, existingPreview] as const;
+          }
           const dec = await decryptIncomingMessage(c.lastMessage, myUserId);
           if (dec.identityChanged) alerts.push(dec.identityChanged);
-          previews[c.id] = summarizePreview(dec.content, c.lastMessage);
-        } else {
-          previews[c.id] = 'No messages yet';
-        }
-      }
+          return [c.id, summarizePreview(dec.content, c.lastMessage)] as const;
+        });
 
-      await saveCachedConversations(res.conversations);
-      set((s) => ({
-        conversations: res.conversations,
-        conversationPreviews: { ...s.conversationPreviews, ...previews },
-        presenceByUser: presenceUpdates,
-        loadingConversations: false,
-        conversationsError: null,
-        identityAlerts: alerts.length > 0 ? [...s.identityAlerts, ...alerts] : s.identityAlerts,
-      }));
-    } catch (err) {
-      set({
-        loadingConversations: false,
-        conversationsError:
-          err instanceof Error ? err.message : 'Unable to load conversations. Check your connection.',
-      });
+        const previews = Object.fromEntries(previewEntries);
+        set((s) => ({
+          conversations: visibleConversations,
+          conversationPreviews: { ...s.conversationPreviews, ...previews },
+          presenceByUser: presenceUpdates,
+          hiddenConversationAt: nextHiddenMap,
+          loadingConversations: false,
+          refreshingConversations: false,
+          conversationsError: null,
+          identityAlerts: alerts.length > 0 ? [...s.identityAlerts, ...alerts] : s.identityAlerts,
+        }));
+        void saveCachedConversations(visibleConversations).catch(() => undefined);
+      } catch (err) {
+        set({
+          loadingConversations: false,
+          refreshingConversations: false,
+          conversationsError:
+            err instanceof Error ? err.message : 'Unable to load conversations. Check your connection.',
+        });
+      } finally {
+        set((s) =>
+          s.loadingConversations || s.refreshingConversations
+            ? { loadingConversations: false, refreshingConversations: false }
+            : s,
+        );
+      }
+    };
+
+    const promise = run().finally(() => {
+      if (inFlightLoadConversations === promise) {
+        inFlightLoadConversations = null;
+      }
+    });
+    if (!isManual) {
+      inFlightLoadConversations = promise;
     }
+    return promise;
   },
 
   openOrCreateConversation: async (peerUserId) => {
@@ -410,6 +502,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
     });
     const conv = res.conversation;
     const myUserId = useAuthStore.getState().user?.id;
+    const nextHiddenMap = await unhideConversations(myUserId, [conv.id]);
     let preview: string | undefined;
     if (conv.lastMessage) {
       const dec = await decryptIncomingMessage(conv.lastMessage, myUserId);
@@ -421,6 +514,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
         conversations: exists
           ? s.conversations.map((c) => (c.id === conv.id ? conv : c))
           : [conv, ...s.conversations],
+        hiddenConversationAt: nextHiddenMap,
         ...(preview
           ? {
               conversationPreviews: {
@@ -441,6 +535,12 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       );
       const conv = res.conversation;
       const myUserId = useAuthStore.getState().user?.id;
+      const currentHiddenAt = get().hiddenConversationAt[conv.id];
+      const shouldKeepHidden = shouldHideConversationSummary(conv, currentHiddenAt);
+      let nextHiddenMap = get().hiddenConversationAt;
+      if (conv.id in nextHiddenMap && !shouldKeepHidden) {
+        nextHiddenMap = await unhideConversations(myUserId, [conv.id]);
+      }
       let preview = 'No messages yet';
       let alert: IdentityChangeAlert | null = null;
       if (conv.lastMessage) {
@@ -451,13 +551,17 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
 
       set((s) => {
         const exists = s.conversations.some((c) => c.id === conv.id);
-        const nextConvs = (
-          exists
-            ? s.conversations.map((c) => (c.id === conv.id ? conv : c))
-            : [conv, ...s.conversations]
-        ).sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+        const nextConvs =
+          shouldKeepHidden && !exists
+            ? s.conversations
+            : (
+                exists
+                  ? s.conversations.map((c) => (c.id === conv.id ? conv : c))
+                  : [conv, ...s.conversations]
+              ).sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
         return {
           conversations: nextConvs,
+          hiddenConversationAt: nextHiddenMap,
           conversationPreviews: {
             ...s.conversationPreviews,
             [conv.id]: preview,
@@ -542,8 +646,14 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       }));
     }
 
+    const hasExistingBeforeSync =
+      (get().messagesByConversation[conversationId]?.length ?? 0) > 0 || initialMerged.length > 0;
+
     set((s) => ({
-      loadingMessagesByConversation: { ...s.loadingMessagesByConversation, [conversationId]: true },
+      loadingMessagesByConversation: {
+        ...s.loadingMessagesByConversation,
+        [conversationId]: !hasExistingBeforeSync,
+      },
       messagesErrorByConversation: { ...s.messagesErrorByConversation, [conversationId]: null },
     }));
 
@@ -580,11 +690,11 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
         if (ex.record.clientMessageId) existingMap.set(ex.record.clientMessageId, ex);
       }
 
-      const items: ChatMessageItem[] = [];
+      const visibleServerMsgs = res.messages.filter(
+        (msg) => !expiredSet.has(msg.id) && !deletedForMeSet.has(msg.id),
+      );
       const newAlerts: IdentityChangeAlert[] = [];
-
-      for (const msg of res.messages) {
-        if (expiredSet.has(msg.id) || deletedForMeSet.has(msg.id)) continue;
+      const items = await mapInParallelBatches(visibleServerMsgs, async (msg): Promise<ChatMessageItem> => {
         const earlyReceipt = pendingReceiptsByMsgId.get(msg.id);
         let finalMsg = msg;
         if (earlyReceipt && statusRank(earlyReceipt.deliveryStatus) > statusRank(msg.deliveryStatus)) {
@@ -600,22 +710,21 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
           existingMap.get(finalMsg.id) ||
           (finalMsg.clientMessageId ? existingMap.get(finalMsg.clientMessageId) : undefined);
         if (cachedItem?.decrypted && !finalMsg.editedAt) {
-          items.push({
+          return {
             record: finalMsg,
             decrypted: cachedItem.decrypted,
             decryptError: undefined,
-          });
-          continue;
+          };
         }
 
         const dec = await decryptIncomingMessage(finalMsg, myUserId);
         if (dec.identityChanged) newAlerts.push(dec.identityChanged);
-        items.push({
+        return {
           record: finalMsg,
           decrypted: dec.content ?? cachedItem?.decrypted ?? null,
           decryptError: dec.content ? undefined : (cachedItem?.decrypted ? undefined : dec.error),
-        });
-      }
+        };
+      });
 
       // Preserve older already-loaded server messages if there is no sequence gap
       const minFetchedSeq = items.length > 0 ? Math.min(...items.map((i) => i.record.sequenceNumber)) : 0;
@@ -741,7 +850,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
 
       if (openConvRequestTokens.get(conversationId) !== requestToken) return;
       const merged = sortMessageItems([...olderPreserved, ...updatedItems, ...unsent]);
-      await upsertCachedMessages(conversationId, updatedItems);
+      void upsertCachedMessages(conversationId, updatedItems).catch(() => undefined);
 
       const minLoadedSeq =
         merged.length > 0
@@ -817,6 +926,22 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
             err instanceof Error ? err.message : 'Unable to load conversation messages.',
         },
       }));
+    } finally {
+      if (
+        openConvRequestTokens.get(conversationId) === requestToken ||
+        !useAuthStore.getState().isAuthenticated
+      ) {
+        set((s) =>
+          s.loadingMessagesByConversation[conversationId]
+            ? {
+                loadingMessagesByConversation: {
+                  ...s.loadingMessagesByConversation,
+                  [conversationId]: false,
+                },
+              }
+            : s,
+        );
+      }
     }
   },
 
@@ -863,22 +988,20 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       for (const cur of current) {
         if (cur.record.id) currentMap.set(cur.record.id, cur);
       }
-      const older: ChatMessageItem[] = [];
-      for (const m of res.messages) {
-        if (skipSet.has(m.id)) continue;
+      const visibleOlder = res.messages.filter((m) => !skipSet.has(m.id));
+      const older = await mapInParallelBatches(visibleOlder, async (m): Promise<ChatMessageItem> => {
         const existing = currentMap.get(m.id);
         if (existing?.decrypted && !m.editedAt) {
-          older.push({ record: m, decrypted: existing.decrypted, decryptError: undefined });
-          continue;
+          return { record: m, decrypted: existing.decrypted, decryptError: undefined };
         }
         const dec = await decryptIncomingMessage(m, myUserId);
-        older.push({
+        return {
           record: m,
           decrypted: dec.content ?? existing?.decrypted ?? null,
           decryptError: dec.content ? undefined : (existing?.decrypted ? undefined : dec.error),
-        });
-      }
-      await upsertCachedMessages(conversationId, older);
+        };
+      });
+      void upsertCachedMessages(conversationId, older).catch(() => undefined);
 
       const seenIds = new Set(current.map((c) => c.record.id));
       const dedupedOlder = older.filter((o) => !seenIds.has(o.record.id));
@@ -1583,6 +1706,98 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
     return res.count;
   },
 
+  deleteConversationsFromList: async (conversationIds, scope = 'me') => {
+    const uniqueIds = Array.from(new Set(conversationIds.filter(Boolean)));
+    if (uniqueIds.length === 0) {
+      return { deletedCount: 0, failedIds: [] };
+    }
+
+    const myUserId = useAuthStore.getState().user?.id;
+    const currentVisibleIds = get().conversations.map((c) => c.id);
+    const deletingAllVisible =
+      scope === 'me' &&
+      uniqueIds.length > 1 &&
+      currentVisibleIds.length > 0 &&
+      currentVisibleIds.every((id) => uniqueIds.includes(id));
+
+    const succeededIds: string[] = [];
+    const failedIds: string[] = [];
+    let firstError: unknown = null;
+
+    if (deletingAllVisible) {
+      await api.post<{ count: number; deletedConversationIds: string[] }>(
+        '/conversations/bulk-delete',
+      );
+      succeededIds.push(...uniqueIds);
+    } else {
+      const BATCH_SIZE = 4;
+      for (let i = 0; i < uniqueIds.length; i += BATCH_SIZE) {
+        const batch = uniqueIds.slice(i, i + BATCH_SIZE);
+        const results = await Promise.allSettled(
+          batch.map((id) => api.delete(`/conversations/${id}?scope=${scope}`)),
+        );
+        results.forEach((result, idx) => {
+          const targetId = batch[idx]!;
+          if (result.status === 'fulfilled') {
+            succeededIds.push(targetId);
+          } else {
+            failedIds.push(targetId);
+            if (!firstError) firstError = result.reason;
+          }
+        });
+      }
+    }
+
+    if (succeededIds.length === 0) {
+      throw firstError instanceof Error
+        ? firstError
+        : new Error('Unable to delete selected conversations.');
+    }
+
+    const deletedAtMs = Date.now();
+    for (const id of succeededIds) {
+      await deleteCachedConversationData(id);
+    }
+    const nextHiddenMap = await markConversationsHidden(myUserId, succeededIds, deletedAtMs);
+    const succeededSet = new Set(succeededIds);
+    const remainingConvs = get().conversations.filter((c) => !succeededSet.has(c.id));
+    await saveCachedConversations(remainingConvs);
+
+    set((s) => {
+      const nextMsgs = { ...s.messagesByConversation };
+      const nextSys = { ...s.systemEventsByConversation };
+      const nextPreviews = { ...s.conversationPreviews };
+      const nextTyping = { ...s.typingByConversation };
+      const nextDrafts = { ...s.draftsByConversation };
+      for (const id of succeededIds) {
+        delete nextMsgs[id];
+        delete nextSys[id];
+        delete nextPreviews[id];
+        delete nextTyping[id];
+        delete nextDrafts[id];
+      }
+      const nextActiveId =
+        s.activeConversationId && succeededSet.has(s.activeConversationId)
+          ? null
+          : s.activeConversationId;
+      if (s.activeConversationId && !nextActiveId) {
+        setActiveConversationForPushSuppression(null);
+      }
+      return {
+        conversations: s.conversations.filter((c) => !succeededSet.has(c.id)),
+        activeConversationId: nextActiveId,
+        hiddenConversationAt: nextHiddenMap,
+        messagesByConversation: nextMsgs,
+        systemEventsByConversation: nextSys,
+        conversationPreviews: nextPreviews,
+        typingByConversation: nextTyping,
+        draftsByConversation: nextDrafts,
+      };
+    });
+
+    return { deletedCount: succeededIds.length, failedIds };
+  },
+
   purgeExpiredLocally: () => {
     const nowMs = Date.now();
     const state = get();
@@ -1644,12 +1859,19 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       presenceByUser: {},
       draftsByConversation: {},
       offlineQueueCount: 0,
+      loadingConversations: false,
+      refreshingConversations: false,
       conversationsError: null,
       identityAlerts: [],
+      hiddenConversationAt: {},
     });
   },
 
   handleConversationCreated: (conv) => {
+    const hiddenAt = get().hiddenConversationAt[conv.id];
+    if (shouldHideConversationSummary(conv, hiddenAt)) {
+      return;
+    }
     const sock = getSocket();
     if (sock?.connected) {
       sock.emit('conversation:join', { conversationId: conv.id });
@@ -1762,8 +1984,12 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
     await upsertCachedMessages(record.conversationId, [item]);
 
     const hasConv = get().conversations.some((c) => c.id === record.conversationId);
-    if (!hasConv) {
-      void get().fetchConversationById(record.conversationId);
+    if (!hasConv || record.conversationId in get().hiddenConversationAt) {
+      const nextHidden = await unhideConversations(myUserId, [record.conversationId]);
+      set({ hiddenConversationAt: nextHidden });
+      if (!hasConv) {
+        void get().fetchConversationById(record.conversationId);
+      }
     }
 
     set((s) => {
@@ -2380,6 +2606,9 @@ registerMobileSessionCleanup(() => {
     presenceByUser: {},
     draftsByConversation: {},
     identityAlerts: [],
+    loadingConversations: false,
+    refreshingConversations: false,
     offlineQueueCount: 0,
+    hiddenConversationAt: {},
   });
 });

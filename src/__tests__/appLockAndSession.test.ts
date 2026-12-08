@@ -2,7 +2,8 @@
  * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
  * Proprietary Software — HEYVO Mobile Security Tests.
  */
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import * as LocalAuthentication from 'expo-local-authentication';
 import {
   setAppLockPin,
   getAppLockPinLength,
@@ -11,6 +12,8 @@ import {
   recordFailedAttempt,
   resetFailedAttempts,
   shouldLockOnResume,
+  shouldRenderAppLockOverlay,
+  shouldUseNativeLockPrompt,
   getBiometricCapabilities,
 } from '../services/appLockService';
 import { setSecureDriverForTests } from '../crypto/secureStorage';
@@ -20,6 +23,13 @@ describe('App Lock & Persistent Security Service', () => {
   beforeEach(async () => {
     setSecureDriverForTests(null); // memory driver
     await resetFailedAttempts();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it('sets and verifies app lock PIN using salted PBKDF2', async () => {
@@ -115,5 +125,131 @@ describe('App Lock & Persistent Security Service', () => {
     const caps = await getBiometricCapabilities();
     expect(caps.hasHardware).toBe(true);
     expect(caps.isEnrolled).toBe(true);
+  });
+
+  it('does not loop Face ID on iOS inactive/active transitions caused by the biometric sheet', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-08T12:00:00Z'));
+
+    await useAppLockStore.getState().setupMethod('biometric');
+    expect(useAppLockStore.getState().isLocked).toBe(false);
+
+    // Advance past unlock cooldown before simulating a real background -> resume cycle
+    vi.advanceTimersByTime(5000);
+
+    const authSpy = vi.spyOn(LocalAuthentication, 'authenticateAsync').mockImplementation(async () => {
+      // Simulate iOS Face ID sheet putting the app into 'inactive' while open
+      await useAppLockStore.getState().handleAppStateChange('inactive');
+      return { success: true };
+    });
+
+    // Real background exit -> locks with immediate policy
+    await useAppLockStore.getState().handleAppStateChange('background');
+    expect(useAppLockStore.getState().isLocked).toBe(true);
+
+    // Resume triggers biometric prompt once
+    await useAppLockStore.getState().handleAppStateChange('active');
+    await vi.runAllTimersAsync();
+
+    // iOS fires 'active' after Face ID sheet dismisses — must NOT re-lock or re-prompt
+    await useAppLockStore.getState().handleAppStateChange('active');
+    await vi.runAllTimersAsync();
+
+    expect(authSpy).toHaveBeenCalledTimes(1);
+    expect(useAppLockStore.getState().isLocked).toBe(false);
+
+    // Subsequent system dialog ('inactive' -> 'active' without 'background') stays unlocked
+    await useAppLockStore.getState().handleAppStateChange('inactive');
+    await useAppLockStore.getState().handleAppStateChange('active');
+    expect(authSpy).toHaveBeenCalledTimes(1);
+    expect(useAppLockStore.getState().isLocked).toBe(false);
+  });
+
+  it('coalesces concurrent promptUnlock calls into a single biometric prompt', async () => {
+    await useAppLockStore.getState().setupMethod('biometric');
+    useAppLockStore.getState().lock();
+
+    let resolvePrompt!: (val: LocalAuthentication.LocalAuthenticationResult) => void;
+    const authSpy = vi.spyOn(LocalAuthentication, 'authenticateAsync').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePrompt = resolve;
+        }),
+    );
+
+    const p1 = useAppLockStore.getState().promptUnlock({ forceNativePrompt: true });
+    const p2 = useAppLockStore.getState().promptUnlock({ forceNativePrompt: true });
+
+    expect(authSpy).toHaveBeenCalledTimes(1);
+    resolvePrompt({ success: true });
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1).toBe(true);
+    expect(r2).toBe(true);
+    expect(useAppLockStore.getState().isLocked).toBe(false);
+  });
+
+  it('allows incoming calls and /call/* screen over App Lock while keeping Chats protected when minimized', () => {
+    expect(
+      shouldRenderAppLockOverlay({
+        isAuthenticated: true,
+        isLocked: true,
+        isSetupComplete: true,
+        hasIncomingCall: true,
+        hasActiveCall: false,
+        pathname: '/(tabs)/chats',
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldRenderAppLockOverlay({
+        isAuthenticated: true,
+        isLocked: true,
+        isSetupComplete: true,
+        hasIncomingCall: false,
+        hasActiveCall: true,
+        pathname: '/call/audio/call-123',
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldRenderAppLockOverlay({
+        isAuthenticated: true,
+        isLocked: true,
+        isSetupComplete: true,
+        hasIncomingCall: false,
+        hasActiveCall: true,
+        pathname: '/(tabs)/chats',
+      }),
+    ).toBe(true);
+  });
+
+  it('uses native lock prompt for device_credential (pattern/PIN/passcode) even without biometrics enrolled', () => {
+    const deviceCredentialOnlyCaps = {
+      hasHardware: false,
+      isEnrolled: false,
+      biometricType: 'none' as const,
+      biometricLabel: 'Unavailable',
+      supportsDeviceCredentials: true,
+      securityLevel: 1 as any,
+    };
+
+    expect(
+      shouldUseNativeLockPrompt({
+        method: 'device_credential',
+        capabilities: deviceCredentialOnlyCaps,
+      }),
+    ).toBe(true);
+    expect(
+      shouldUseNativeLockPrompt({
+        method: 'biometric',
+        capabilities: deviceCredentialOnlyCaps,
+      }),
+    ).toBe(false);
+    expect(
+      shouldUseNativeLockPrompt({
+        method: 'pin',
+        capabilities: { ...deviceCredentialOnlyCaps, isEnrolled: true },
+      }),
+    ).toBe(false);
   });
 });

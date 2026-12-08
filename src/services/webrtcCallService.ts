@@ -134,6 +134,21 @@ export async function requestCallMediaPermissions(callType: CallType): Promise<v
   }
 }
 
+function normalizeIceServers(rawIceServers: IceServerConfig[]): IceServerConfig[] {
+  return rawIceServers
+    .map((s) => {
+      const urlsList = Array.isArray(s.urls) ? s.urls : [s.urls];
+      const normalizedUrls = urlsList
+        .map((u) => String(u ?? '').trim().toLowerCase())
+        .filter(Boolean);
+      return {
+        ...s,
+        urls: Array.isArray(s.urls) ? normalizedUrls : (normalizedUrls[0] ?? ''),
+      };
+    })
+    .filter((s) => (Array.isArray(s.urls) ? s.urls.length > 0 : Boolean(s.urls)));
+}
+
 export class HeyvoWebRtcController {
   private pc: any = null;
   private localStream: any = null;
@@ -149,9 +164,14 @@ export class HeyvoWebRtcController {
   private ignoreOffer = false;
   private isSettingRemoteAnswerPending = false;
   private pendingIceRestart = false;
+  private pendingRemoteAnswer: { type: string; sdp?: string } | null = null;
   private isScreenSharing = false;
   private cameraTrackWasEnabled = true;
   private disconnectedRestartTimer: ReturnType<typeof setTimeout> | null = null;
+  private iceCheckingStallTimer: ReturnType<typeof setTimeout> | null = null;
+  private answerWaitTimer: ReturnType<typeof setTimeout> | null = null;
+  private iceCheckingStallRecoveryDone = false;
+  private hasTurnRelay = false;
   private iceRestartCooldownUntil = 0;
   private prevRtpSample: PreviousRtpSample | null = null;
   private currentAdaptiveTier: CallQualityTier | null = null;
@@ -160,8 +180,10 @@ export class HeyvoWebRtcController {
 
   private callbacks: {
     onLocalSdp?: (sdp: { type: 'offer' | 'answer'; sdp: string }, fingerprint: string | null) => void;
+    onResendLocalOffer?: (sdp: { type: 'offer'; sdp: string }, fingerprint: string | null) => void;
     onMediaConnected?: () => void;
     onIceRestartRequested?: () => void;
+    onIceStalled?: (hasTurnRelay: boolean) => void;
     onScreenShareEndedBySystem?: () => void;
     onRemoteTrackStateChange?: (stream: any) => void;
   } = {};
@@ -188,6 +210,96 @@ export class HeyvoWebRtcController {
 
   hasRemoteDescription(): boolean {
     return Boolean(this.pc?.remoteDescription);
+  }
+
+  hasLocalOffer(): boolean {
+    return (
+      this.pc?.signalingState === 'have-local-offer' ||
+      this.pc?.localDescription?.type === 'offer'
+    );
+  }
+
+  isMakingOffer(): boolean {
+    return this.makingOffer;
+  }
+
+  hasTurnServerConfigured(): boolean {
+    return this.hasTurnRelay;
+  }
+
+  isMediaConnected(): boolean {
+    if (!this.pc) return false;
+    return (
+      this.pc.connectionState === 'connected' ||
+      this.pc.iceConnectionState === 'connected' ||
+      this.pc.iceConnectionState === 'completed'
+    );
+  }
+
+  notifyMediaConnectedIfReady(): boolean {
+    if (this.isMediaConnected() && !this.mediaConnectedFired) {
+      this.mediaConnectedFired = true;
+      this.clearIceRecoveryTimers();
+      this.callbacks.onMediaConnected?.();
+      return true;
+    }
+    return this.mediaConnectedFired;
+  }
+
+  private clearAnswerWaitTimer(): void {
+    if (this.answerWaitTimer) {
+      clearTimeout(this.answerWaitTimer);
+      this.answerWaitTimer = null;
+    }
+  }
+
+  private scheduleAnswerWaitResend(
+    sdp: { type: 'offer'; sdp: string },
+    fingerprint: string | null,
+  ): void {
+    this.clearAnswerWaitTimer();
+    this.answerWaitTimer = setTimeout(() => {
+      this.answerWaitTimer = null;
+      if (!this.pc || this.pc.remoteDescription || this.mediaConnectedFired) return;
+      this.callbacks.onResendLocalOffer?.(sdp, fingerprint);
+    }, 3200);
+  }
+
+  private clearIceRecoveryTimers(): void {
+    this.clearAnswerWaitTimer();
+    if (this.disconnectedRestartTimer) {
+      clearTimeout(this.disconnectedRestartTimer);
+      this.disconnectedRestartTimer = null;
+    }
+    if (this.iceCheckingStallTimer) {
+      clearTimeout(this.iceCheckingStallTimer);
+      this.iceCheckingStallTimer = null;
+    }
+  }
+
+  private scheduleIceCheckingStallRecovery(): void {
+    if (this.mediaConnectedFired || !this.pc) return;
+    if (this.iceCheckingStallTimer) {
+      clearTimeout(this.iceCheckingStallTimer);
+    }
+    const delayMs = this.iceCheckingStallRecoveryDone ? 12_000 : 8_500;
+    this.iceCheckingStallTimer = setTimeout(() => {
+      this.iceCheckingStallTimer = null;
+      if (!this.pc || this.mediaConnectedFired || this.notifyMediaConnectedIfReady()) {
+        return;
+      }
+      if (!this.iceCheckingStallRecoveryDone) {
+        this.iceCheckingStallRecoveryDone = true;
+        // Refresh TURN/STUN credentials and attempt a clean ICE restart if checking stalled
+        void this.restartIceAndOffer(true).finally(() => {
+          if (!this.mediaConnectedFired && this.pc) {
+            this.scheduleIceCheckingStallRecovery();
+          }
+        });
+      } else {
+        this.callbacks.onIceStalled?.(this.hasTurnRelay);
+      }
+    }, delayMs);
   }
 
   private async resolveAdaptiveVideoProfile(): Promise<{
@@ -229,13 +341,19 @@ export class HeyvoWebRtcController {
         ? await this.resolveAdaptiveVideoProfile()
         : { width: 1280, height: 720, frameRate: 30 };
 
-    const audioConstraints = {
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
-      channelCount: 1,
-      sampleRate: 48000,
-    };
+    const audioConstraints =
+      Platform.OS === 'android'
+        ? {
+            googEchoCancellation: true,
+            googAutoGainControl: true,
+            googNoiseSuppression: true,
+            googHighpassFilter: true,
+          }
+        : {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          };
 
     let stream: any;
     try {
@@ -252,11 +370,14 @@ export class HeyvoWebRtcController {
             : false,
       });
     } catch {
-      // Progressive fallback to VGA / unconstrained video if HD camera profile fails
+      // Progressive fallback to generic hardware audio & camera defaults
       stream = await mediaDevices.getUserMedia({
-        audio: audioConstraints,
+        audio: true,
         video: callType === 'video' ? { facingMode: this.facingMode } : false,
       });
+    }
+    for (const audioTrack of stream?.getAudioTracks?.() ?? []) {
+      audioTrack.enabled = true;
     }
     this.localStream = stream;
     return stream;
@@ -273,17 +394,19 @@ export class HeyvoWebRtcController {
         params.encodings = [{}];
       }
       if (kind === 'audio') {
-        const effectiveTier: CallQualityTier = this.lowBandwidthMode
-          ? 'poor'
-          : (this.currentAdaptiveTier ?? 'good');
-        params.encodings[0].priority = 'high';
-        params.encodings[0].networkPriority = 'high';
-        params.encodings[0].maxBitrate = effectiveTier === 'poor' ? 24_000 : 64_000;
+        // Leave audio bitrate uncapped in normal conditions so native Opus matches browser defaults;
+        // only throttle when explicit low-bandwidth mode is active, and always keep encoding.active true.
+        if (!this.lowBandwidthMode && !params.encodings[0].maxBitrate) {
+          return;
+        }
+        params.encodings[0].active = true;
+        params.encodings[0].maxBitrate = this.lowBandwidthMode ? 24_000 : undefined;
       } else {
         const effectiveTier: CallQualityTier = this.lowBandwidthMode
           ? 'poor'
           : (this.currentAdaptiveTier ?? 'good');
         const profile = getVideoAdaptiveProfile(effectiveTier);
+        params.encodings[0].active = true;
         params.encodings[0].maxBitrate = profile.maxBitrate;
         params.encodings[0].maxFramerate = profile.maxFramerate;
         params.encodings[0].scaleResolutionDownBy = profile.scaleResolutionDownBy;
@@ -324,12 +447,14 @@ export class HeyvoWebRtcController {
 
   async createPeerConnection(opts: {
     selfUserId?: string | null;
-    peerUserId?: string | null;
+    peerUserId?: string;
     onIceCandidate: (candidate: Record<string, unknown>) => void;
     onRemoteStream: (stream: any) => void;
     onConnectionStateChange: (state: string) => void;
     onMediaConnected?: () => void;
+    onIceStalled?: (hasTurnRelay: boolean) => void;
     onLocalSdp?: (sdp: { type: 'offer' | 'answer'; sdp: string }, fingerprint: string | null) => void;
+    onResendLocalOffer?: (sdp: { type: 'offer'; sdp: string }, fingerprint: string | null) => void;
     onScreenShareEndedBySystem?: () => void;
     onRemoteTrackStateChange?: (stream: any) => void;
   }): Promise<any> {
@@ -337,14 +462,22 @@ export class HeyvoWebRtcController {
     this.polite = isPolitePeer(opts.selfUserId, opts.peerUserId);
     this.callbacks = {
       onLocalSdp: opts.onLocalSdp,
+      onResendLocalOffer: opts.onResendLocalOffer,
       onMediaConnected: opts.onMediaConnected,
+      onIceStalled: opts.onIceStalled,
       onScreenShareEndedBySystem: opts.onScreenShareEndedBySystem,
       onRemoteTrackStateChange: opts.onRemoteTrackStateChange,
     };
 
-    const iceServers = await getCachedIceServers();
-    const pc = new RTCPeerConnection({
+    const rawIceServers = await getCachedIceServers();
+    const iceServers = normalizeIceServers(rawIceServers);
+    this.hasTurnRelay = iceServers.some((s) => {
+      const list = Array.isArray(s.urls) ? s.urls : [s.urls];
+      return list.some((u) => /^turns?:/i.test(String(u ?? '').trim()));
+    });
+    const pc = new (RTCPeerConnection as any)({
       iceServers,
+      iceCandidatePoolSize: 4,
       iceTransportPolicy: 'all',
       bundlePolicy: 'max-bundle',
       rtcpMuxPolicy: 'require',
@@ -354,6 +487,8 @@ export class HeyvoWebRtcController {
     this.screenSender = null;
     this.remoteTrackIds.clear();
     this.remoteStream = null;
+    this.pendingRemoteAnswer = null;
+    this.iceCheckingStallRecoveryDone = false;
     this.mediaConnectedFired = false;
 
     if (this.localStream) {
@@ -448,10 +583,7 @@ export class HeyvoWebRtcController {
 
       if (isConnected && !this.mediaConnectedFired) {
         this.mediaConnectedFired = true;
-        if (this.disconnectedRestartTimer) {
-          clearTimeout(this.disconnectedRestartTimer);
-          this.disconnectedRestartTimer = null;
-        }
+        this.clearIceRecoveryTimers();
         this.callbacks.onMediaConnected?.();
       }
     };
@@ -508,10 +640,16 @@ export class HeyvoWebRtcController {
         fingerprint: extractSdpFingerprint(localSdp),
       };
       this.callbacks.onLocalSdp?.(payload.sdp, payload.fingerprint);
+      this.scheduleAnswerWaitResend(payload.sdp, payload.fingerprint);
+      this.scheduleIceCheckingStallRecovery();
       return payload;
     } finally {
       this.makingOffer = false;
-      if (this.pendingIceRestart) {
+      if (this.pendingRemoteAnswer) {
+        const queuedAnswer = this.pendingRemoteAnswer;
+        this.pendingRemoteAnswer = null;
+        void this.handleRemoteAnswer(queuedAnswer).catch(() => undefined);
+      } else if (this.pendingIceRestart) {
         this.pendingIceRestart = false;
         void this.restartIceAndOffer();
       }
@@ -538,7 +676,7 @@ export class HeyvoWebRtcController {
         if (freshIce?.length && typeof this.pc.setConfiguration === 'function') {
           try {
             const currentCfg = typeof this.pc.getConfiguration === 'function' ? this.pc.getConfiguration() : {};
-            this.pc.setConfiguration({ ...currentCfg, iceServers: freshIce });
+            this.pc.setConfiguration({ ...currentCfg, iceServers: normalizeIceServers(freshIce) });
           } catch {
             // Ignore unsupported live ICE configuration updates
           }
@@ -592,6 +730,7 @@ export class HeyvoWebRtcController {
     const answer = await this.pc.createAnswer();
     await this.pc.setLocalDescription(answer);
     await this.flushPendingIce();
+    this.scheduleIceCheckingStallRecovery();
 
     const localSdp = this.pc.localDescription?.sdp ?? answer.sdp;
     const answerPayload = { type: 'answer' as const, sdp: localSdp };
@@ -605,14 +744,23 @@ export class HeyvoWebRtcController {
 
   async handleRemoteAnswer(sdp: { type: string; sdp?: string }): Promise<void> {
     if (!this.pc) return;
-    if (this.pc.signalingState !== 'have-local-offer' && this.pc.signalingState !== 'stable') {
+    if (this.makingOffer) {
+      this.pendingRemoteAnswer = sdp;
       return;
     }
+    const canAcceptAnswer =
+      this.pc.signalingState === 'have-local-offer' ||
+      (this.pc.signalingState !== 'stable' && this.pc.localDescription?.type === 'offer');
+    if (!canAcceptAnswer) {
+      return;
+    }
+    this.clearAnswerWaitTimer();
     const { RTCSessionDescription } = loadWebRtc();
     try {
       this.isSettingRemoteAnswerPending = true;
       await this.pc.setRemoteDescription(new RTCSessionDescription(sdp));
       await this.flushPendingIce();
+      this.scheduleIceCheckingStallRecovery();
     } finally {
       this.isSettingRemoteAnswerPending = false;
     }
@@ -909,9 +1057,16 @@ export class HeyvoWebRtcController {
   async getStatsSummary(): Promise<CallQualityMetrics | null> {
     if (!this.pc) return null;
     try {
+      this.notifyMediaConnectedIfReady();
       const report = await this.pc.getStats();
       const { metrics, nextSample } = computeCallQualityFromStatsReport(report, this.prevRtpSample);
       this.prevRtpSample = nextSample;
+      if (metrics.candidateType && !this.mediaConnectedFired) {
+        // Nominated succeeded candidate pair present in WebRTC stats
+        this.mediaConnectedFired = true;
+        this.clearIceRecoveryTimers();
+        this.callbacks.onMediaConnected?.();
+      }
       void this.applyAdaptiveVideoBitrate(metrics.quality);
       return metrics;
     } catch {
@@ -920,10 +1075,7 @@ export class HeyvoWebRtcController {
   }
 
   destroy(): void {
-    if (this.disconnectedRestartTimer) {
-      clearTimeout(this.disconnectedRestartTimer);
-      this.disconnectedRestartTimer = null;
-    }
+    this.clearIceRecoveryTimers();
     try {
       this.screenStream?.getTracks?.().forEach((t: any) => {
         try {
@@ -1000,6 +1152,9 @@ export class HeyvoWebRtcController {
     this.ignoreOffer = false;
     this.isSettingRemoteAnswerPending = false;
     this.pendingIceRestart = false;
+    this.pendingRemoteAnswer = null;
+    this.iceCheckingStallRecoveryDone = false;
+    this.hasTurnRelay = false;
     this.isScreenSharing = false;
     this.cameraTrackWasEnabled = true;
     this.mediaConnectedFired = false;

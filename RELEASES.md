@@ -13,13 +13,39 @@ HEYVO adheres strictly to [Semantic Versioning (SemVer 2.0.0)](https://semver.or
 
 | Platform | Latest Stable Version | Build Number / Version Code | Release Date | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **Android** | `2.4.0` | `12` | December 8, 2026 | Release Build (`debug.keystore` fallback unless CI secrets provided) |
-| **iOS** | `2.4.0` | `12` | December 8, 2026 | Unsigned `arm64` IPA (Signed with Apple Distribution secrets) |
+| **Android** | `2.5.0` | `13` | December 8, 2026 | Release Build (`debug.keystore` fallback unless CI secrets provided) |
+| **iOS** | `2.5.0` | `13` | December 8, 2026 | Unsigned `arm64` IPA (Signed with Apple Distribution secrets) |
 | **Website** | `1.2.2` | `7` | December 2, 2026 | Active Stable Production |
 
 ---
 
 ## Release Notes
+
+### [2.5.0] — 2026-12-08
+
+**Classification**: Minor Release (Real-Time Calling & WebRTC Mobile↔Website Audio Overhaul, PushKit/CallKit & FCM Parity, App Lock Calling Safety, Multi-Select Chat List Deletion, Fast Stale-While-Revalidate Boot & UI Polish)
+
+#### New Features & Enhancements
+- **WhatsApp-Style Calling, Ringtone & Android ↔ iOS Native Parity**:
+  - Added native outgoing ringback audio (`AudioTrack` via `HeyvoAudioRouterPackage` on Android; `AVAudioPlayer` via `HeyvoAudioRouter.swift` on iOS) playing strictly on `call:ringing` and stopping immediately on answer, decline, cancel, end, or timeout.
+  - Added Android `HeyvoFirebaseMessagingService` foreground suppression, `endedCallTimestamps` deduplication, `heyvo_incoming_calls_v2` priority channel, native `POST /calls/ringing` & `POST /calls/reject` (`goAsync()`), `phoneCall|microphone` foreground service configuration on `VoiceConnectionService`, `mipmap-*` notification icons, and Full-Screen Intent diagnostics.
+  - Added iOS `AppDelegate` PushKit VoIP token sync (`HeyvoVoipTokenUpdated`), `UserDefaults` auth context sync (`syncAuthContext`), native `POST /calls/ringing` on PushKit wake, CallKit cancellation on `call_ended` (PushKit & APNs silent notifications), and `handleNativeEndCallAction` direct Decline synchronization.
+  - Added honest reachability feedback (`"Waiting for recipient device…"` after `6s`), `NormalizedCallStatus` coverage (`idle`, `inviting`, `unreachable`), and Device Call Delivery Diagnostics in Settings.
+- **Mobile ↔ Website WebRTC Audio & Connection Reliability**:
+  - Removed restrictive Android `MediaConstraints.mandatory` traps and invalid bitrate/priority parameters while keeping `encodings[0].active = true`.
+  - Forwarded iOS CallKit `didActivateAudioSession` / `didDeactivateAudioSession` to `WebRTCModule`, updated Bluetooth routing to `.allowBluetooth` (duplex HFP), prevented `expo-audio` from overriding voice chat sessions, normalized ICE server URLs, and added a `3.2s` HTTP `POST /calls/offer` fallback when signaling answers lag.
+- **App Lock Call Safety & Biometric/Passcode Parity**:
+  - Allowed incoming call prompts and active call routes to render smoothly over App Lock while keeping Chats and Settings protected (`shouldRenderAppLockOverlay`), enabled native device PIN/Pattern/Passcode unlock when biometrics are not enrolled (`shouldUseNativeLockPrompt`), and aligned OS biometric labels (`Face ID` / `Touch ID` vs `Face Unlock` / `Fingerprint`).
+- **Chat List Deletion (One-by-One, Multi-Select & Bulk Clear)**:
+  - Added long-press & header **Select** multi-select mode (`Select All`, floating `Delete (N)` bar, single-chat `Delete for Me` / `Delete for Everyone`, and header **Delete All**), backed by `deleteConversationsFromList` and per-user persisted `hiddenChatsStorage` so cleared chats stay removed across refreshes until new activity or manual chat reopen.
+- **Fast Stale-While-Revalidate Boot, Parallel Sync & UI Polish**:
+  - Hydrated cached user profile and encrypted conversations immediately during `bootstrapSession` without blocking app launch on cold-start network round-trips, switched conversation and message decryption to parallel batches (`mapInParallelBatches`) with non-blocking SQLite writes and `finally` spinner guards, separated manual `refreshing` and `loadingMore` states in `useCallLogStore`, added the user's circular Profile avatar/monogram to the bottom Profile tab button, refined frosted Chats cards, and fixed `ChatThreadView` window-measured keyboard avoidance + active-call top safe-area alignment.
+
+#### Known Issues
+- **Android Keystore Signing**: Local release builds use `debug.keystore` fallback unless production `ANDROID_KEYSTORE_*` secrets are supplied.
+- **iOS Code Signing**: Local builds without an `Apple Distribution` certificate and matching `com.heyvo.app` provisioning profile produce an unsigned `arm64` IPA (`HEYVO-iOS-v2.5.0-unsigned.ipa`) requiring distribution signing before TestFlight or sideload distribution.
+
+---
 
 ### [2.4.0] — 2026-12-08
 

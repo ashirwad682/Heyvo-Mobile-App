@@ -10,6 +10,7 @@ import {
   FlatList,
   Platform,
   Pressable,
+  RefreshControl,
   StyleSheet,
   Text,
   TextInput,
@@ -19,6 +20,8 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
 import {
+  Check,
+  ListChecks,
   Lock,
   MessageSquarePlus,
   Search,
@@ -48,6 +51,7 @@ import {
 } from '../../src/components/SkeletonPrimitives';
 import { api } from '../../src/services/api';
 import { useAuthStore } from '../../src/store/useAuthStore';
+import { useCallLogStore } from '../../src/store/useCallLogStore';
 import { useChatStore } from '../../src/store/useChatStore';
 import { useThemeStore } from '../../src/store/useThemeStore';
 import { useResponsiveLayout } from '../../src/theme/responsive';
@@ -71,11 +75,11 @@ export default function ChatsTabScreen() {
   const filterTab = useChatStore((s) => s.filterTab);
   const setFilterTab = useChatStore((s) => s.setFilterTab);
   const loadingConversations = useChatStore((s) => s.loadingConversations);
+  const refreshingConversations = useChatStore((s) => s.refreshingConversations);
   const conversationsError = useChatStore((s) => s.conversationsError);
   const loadConversations = useChatStore((s) => s.loadConversations);
   const openOrCreateConversation = useChatStore((s) => s.openOrCreateConversation);
-  const deleteConversation = useChatStore((s) => s.deleteConversation);
-  const deleteAllConversations = useChatStore((s) => s.deleteAllConversations);
+  const deleteConversationsFromList = useChatStore((s) => s.deleteConversationsFromList);
   const offlineQueueCount = useChatStore((s) => s.offlineQueueCount);
   const defaultDialCode = useMemo(
     () => getDefaultCountryCodeFromPhone(me?.phoneNumber),
@@ -85,6 +89,9 @@ export default function ChatsTabScreen() {
   const [search, setSearch] = useState('');
   const [selectedTabletConvId, setSelectedTabletConvId] = useState<string | null>(null);
   const [deletingAll, setDeletingAll] = useState(false);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [deletingIds, setDeletingIds] = useState<string[]>([]);
   const [lookupLoading, setLookupLoading] = useState(false);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [lookupContactResult, setLookupContactResult] = useState<UserPublicProfile | null>(null);
@@ -105,15 +112,39 @@ export default function ChatsTabScreen() {
     });
   }, [conversations, filterTab, search, previews]);
 
-  // Android hardware Back exits inline tablet thread back to Chats list cleanly
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+  // Keep multi-select IDs synchronized with current conversations list
   useEffect(() => {
-    if (!layout.showSplitPane || !selectedTabletConvId) return;
+    if (conversations.length === 0) {
+      if (selectionMode) setSelectionMode(false);
+      if (selectedIds.length > 0) setSelectedIds([]);
+      return;
+    }
+    const existingSet = new Set(conversations.map((c) => c.id));
+    setSelectedIds((prev) => {
+      const next = prev.filter((id) => existingSet.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [conversations, selectionMode, selectedIds.length]);
+
+  // Android hardware Back exits selection mode or inline tablet thread cleanly
+  useEffect(() => {
+    if (!selectionMode && !(layout.showSplitPane && selectedTabletConvId)) return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      setSelectedTabletConvId(null);
-      return true;
+      if (selectionMode) {
+        setSelectionMode(false);
+        setSelectedIds([]);
+        return true;
+      }
+      if (layout.showSplitPane && selectedTabletConvId) {
+        setSelectedTabletConvId(null);
+        return true;
+      }
+      return false;
     });
     return () => sub.remove();
-  }, [layout.showSplitPane, selectedTabletConvId]);
+  }, [layout.showSplitPane, selectedTabletConvId, selectionMode]);
 
   // Live contact lookup inside Chats search bar (commit 9bcae6c)
   useEffect(() => {
@@ -177,45 +208,147 @@ export default function ChatsTabScreen() {
     };
   }, [search, isOfflineSession, defaultDialCode]);
 
+  const executeListDelete = useCallback(
+    async (ids: string[], scope: 'me' | 'everyone' = 'me') => {
+      if (ids.length === 0 || deletingAll) return;
+      setDeletingIds(ids);
+      if (ids.length === conversations.length) {
+        setDeletingAll(true);
+      }
+      try {
+        const result = await deleteConversationsFromList(ids, scope);
+        if (selectedTabletConvId && ids.includes(selectedTabletConvId)) {
+          const failedSet = new Set(result.failedIds);
+          if (!failedSet.has(selectedTabletConvId)) {
+            setSelectedTabletConvId(null);
+          }
+        }
+        setSelectedIds((prev) => prev.filter((id) => result.failedIds.includes(id)));
+        if (result.failedIds.length === 0) {
+          setSelectionMode(false);
+        } else {
+          Alert.alert(
+            'Partial Delete',
+            `Deleted ${result.deletedCount} chat(s); ${result.failedIds.length} could not be deleted.`,
+          );
+        }
+      } catch (err) {
+        Alert.alert(
+          'Delete Failed',
+          err instanceof Error ? err.message : 'Unable to delete selected chat(s).',
+        );
+      } finally {
+        setDeletingIds([]);
+        setDeletingAll(false);
+      }
+    },
+    [conversations.length, deleteConversationsFromList, deletingAll, selectedTabletConvId],
+  );
+
   const handleOpenChat = useCallback(
     (conv: ConversationSummary) => {
+      if (selectionMode) {
+        setSelectedIds((prev) =>
+          prev.includes(conv.id) ? prev.filter((id) => id !== conv.id) : [...prev, conv.id],
+        );
+        return;
+      }
       if (layout.showSplitPane) {
         setSelectedTabletConvId(conv.id);
       } else {
         router.push(`/chat/${conv.id}`);
       }
     },
-    [layout.showSplitPane, router],
+    [layout.showSplitPane, router, selectionMode],
   );
 
   const handleConfirmDeleteAll = useCallback(() => {
     if (deletingAll || conversations.length === 0) return;
+    const allIds = conversations.map((c) => c.id);
     Alert.alert(
       'Delete All Chats',
-      'Clear all conversations from your local encrypted store?',
+      `Remove all ${conversations.length} chat(s) from your Chats list and clear their messages?`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Delete All',
+          text: `Delete All (${conversations.length})`,
           style: 'destructive',
-          onPress: async () => {
-            setDeletingAll(true);
-            try {
-              await deleteAllConversations();
-              setSelectedTabletConvId(null);
-            } catch (err) {
-              Alert.alert(
-                'Delete Failed',
-                err instanceof Error ? err.message : 'Unable to clear conversations.',
-              );
-            } finally {
-              setDeletingAll(false);
-            }
+          onPress: () => {
+            void executeListDelete(allIds, 'me');
           },
         },
       ],
     );
-  }, [conversations.length, deleteAllConversations, deletingAll]);
+  }, [conversations, deletingAll, executeListDelete]);
+
+  const handleConfirmDeleteSelected = useCallback(() => {
+    if (selectedIds.length === 0 || deletingAll) return;
+    const targetIds = [...selectedIds];
+    if (targetIds.length === 1) {
+      const targetConv = conversations.find((c) => c.id === targetIds[0]);
+      const peerLabel = targetConv ? getPrimaryDisplayName(targetConv.peer) : 'this contact';
+      Alert.alert(
+        `Delete Chat with ${peerLabel}`,
+        'Remove this chat from your Chats list and clear its message history?',
+        [
+          {
+            text: 'Delete for Me',
+            style: 'destructive',
+            onPress: () => {
+              void executeListDelete(targetIds, 'me');
+            },
+          },
+          {
+            text: 'Delete for Everyone',
+            style: 'destructive',
+            onPress: () => {
+              void executeListDelete(targetIds, 'everyone');
+            },
+          },
+          { text: 'Cancel', style: 'cancel' },
+        ],
+      );
+      return;
+    }
+    Alert.alert(
+      `Delete ${targetIds.length} Selected Chats`,
+      `Remove ${targetIds.length} selected chats from your Chats list and clear history for you?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: `Delete (${targetIds.length})`,
+          style: 'destructive',
+          onPress: () => {
+            void executeListDelete(targetIds, 'me');
+          },
+        },
+      ],
+    );
+  }, [conversations, deletingAll, executeListDelete, selectedIds]);
+
+  const handleToggleSelectAllVisible = useCallback(() => {
+    const visibleIds = filtered.map((c) => c.id);
+    if (visibleIds.length === 0) return;
+    const allVisibleSelected = visibleIds.every((id) => selectedSet.has(id));
+    if (allVisibleSelected) {
+      const visibleSet = new Set(visibleIds);
+      setSelectedIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
+    }
+  }, [filtered, selectedSet]);
+
+  const handleEnterSelectionMode = useCallback((initialConvId?: string) => {
+    setSelectionMode(true);
+    if (initialConvId) {
+      setSelectedIds((prev) => (prev.includes(initialConvId) ? prev : [...prev, initialConvId]));
+    }
+  }, []);
+
+  const handleExitSelectionMode = useCallback(() => {
+    setSelectionMode(false);
+    setSelectedIds([]);
+  }, []);
 
   const handleStartLookupChat = async (contact: UserPublicProfile) => {
     const existing = conversations.find((c) => c.peer.id === contact.id);
@@ -243,40 +376,9 @@ export default function ChatsTabScreen() {
 
   const handleLongPressChat = useCallback(
     (conv: ConversationSummary) => {
-      Alert.alert(`Chat with ${getPrimaryDisplayName(conv.peer)}`, undefined, [
-        { text: 'Open Chat', onPress: () => handleOpenChat(conv) },
-        {
-          text: 'Clear Chat (For Me)',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              await deleteConversation(conv.id, 'me');
-            } catch (err) {
-              Alert.alert(
-                'Clear Chat Failed',
-                err instanceof Error ? err.message : 'Unable to clear chat history.',
-              );
-            }
-          },
-        },
-        {
-          text: 'Clear for Everyone',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              await deleteConversation(conv.id, 'everyone');
-            } catch (err) {
-              Alert.alert(
-                'Clear Chat Failed',
-                err instanceof Error ? err.message : 'Unable to clear chat for everyone.',
-              );
-            }
-          },
-        },
-        { text: 'Cancel', style: 'cancel' },
-      ]);
+      handleEnterSelectionMode(conv.id);
     },
-    [deleteConversation, handleOpenChat],
+    [handleEnterSelectionMode],
   );
 
   const isDark = palette.mode === 'dark';
@@ -291,12 +393,15 @@ export default function ChatsTabScreen() {
 
   const keyExtractorConv = useCallback((item: ConversationSummary) => item.id, []);
   const handleRefreshConvs = useCallback(() => {
-    void loadConversations();
+    void loadConversations({ manual: true });
+    void useCallLogStore.getState().refreshCounts();
+    void useAuthStore.getState().ensureSocketConnected();
   }, [loadConversations]);
   const renderConvItem = useCallback(
     ({ item }: { item: ConversationSummary }) => {
       const online = presenceByUser[item.peer.id]?.isOnline ?? Boolean(item.peer.isOnline);
-      const selected = highlightedConvId === item.id;
+      const isChecked = selectedSet.has(item.id);
+      const selected = selectionMode ? isChecked : highlightedConvId === item.id;
       const isTyping = Boolean(typingByConv[item.id]);
       return (
         <ConversationRow
@@ -305,6 +410,8 @@ export default function ChatsTabScreen() {
           isTyping={isTyping}
           online={online}
           selected={selected}
+          selectionMode={selectionMode}
+          checked={isChecked}
           myUserId={me?.id}
           palette={palette}
           onPress={handleOpenChat}
@@ -320,9 +427,14 @@ export default function ChatsTabScreen() {
       palette,
       presenceByUser,
       previews,
+      selectedSet,
+      selectionMode,
       typingByConv,
     ],
   );
+
+  const allVisibleSelected =
+    filtered.length > 0 && filtered.every((c) => selectedSet.has(c.id));
 
   const listPane = (
     <View
@@ -337,7 +449,7 @@ export default function ChatsTabScreen() {
           : null,
       ]}
     >
-      {/* Website-matched Chats Sidebar Header */}
+      {/* Website-matched Chats Sidebar Header (or Selection Mode Bar) */}
       <View
         style={[
           styles.header,
@@ -347,70 +459,167 @@ export default function ChatsTabScreen() {
           },
         ]}
       >
-        <View style={styles.brandRow}>
-          <Text style={[styles.headerTitle, { color: isDark ? '#F8FAFC' : '#0F172A' }]}>
-            Chats
-          </Text>
-          {conversations.length > 0 ? (
-            <View
-              style={[
-                styles.countPill,
-                {
-                  backgroundColor: isDark ? 'rgba(43, 127, 255, 0.22)' : 'rgba(43, 127, 255, 0.12)',
-                },
-              ]}
-            >
-              <Text
-                style={{
-                  fontSize: 12,
-                  fontWeight: '700',
-                  color: isDark ? '#60A5FA' : '#1A6AE5',
-                }}
+        {selectionMode ? (
+          <>
+            <View style={styles.brandRow}>
+              <Pressable
+                onPress={handleExitSelectionMode}
+                style={({ pressed }) => [
+                  styles.headerChipBtn,
+                  {
+                    backgroundColor: frostedChipBg,
+                    borderColor: frostedChipBorder,
+                    opacity: pressed ? 0.72 : 1,
+                  },
+                ]}
+                accessibilityLabel="Cancel chat selection"
+                testID="chats-selection-cancel-btn"
               >
-                {conversations.length}
+                <X size={18} color={isDark ? '#E2E8F0' : '#334155'} />
+              </Pressable>
+              <Text style={[styles.selectionCountTitle, { color: isDark ? '#F8FAFC' : '#0F172A' }]}>
+                {selectedIds.length} selected
               </Text>
             </View>
-          ) : null}
-        </View>
 
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          {conversations.length > 0 ? (
-            <Pressable
-              onPress={handleConfirmDeleteAll}
-              disabled={deletingAll}
-              style={({ pressed }) => [
-                styles.headerChipBtn,
-                {
-                  backgroundColor: frostedChipBg,
-                  borderColor: frostedChipBorder,
-                  opacity: pressed ? 0.72 : 1,
-                },
-              ]}
-              accessibilityLabel="Delete all conversations"
-            >
-              {deletingAll ? (
-                <ActivityIndicator size="small" color={palette.textSecondary} />
-              ) : (
-                <Trash2 size={17} color={isDark ? '#94A3B8' : '#475569'} />
-              )}
-            </Pressable>
-          ) : null}
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Pressable
+                onPress={handleToggleSelectAllVisible}
+                disabled={filtered.length === 0 || deletingIds.length > 0}
+                style={({ pressed }) => [
+                  styles.selectAllChip,
+                  {
+                    backgroundColor: allVisibleSelected ? palette.primarySoft : frostedChipBg,
+                    borderColor: allVisibleSelected ? palette.primary : frostedChipBorder,
+                    opacity: pressed ? 0.78 : 1,
+                  },
+                ]}
+                accessibilityLabel={allVisibleSelected ? 'Deselect all chats' : 'Select all chats'}
+                testID="chats-select-all-btn"
+              >
+                <Text
+                  style={{
+                    fontSize: 12.5,
+                    fontWeight: '700',
+                    color: allVisibleSelected ? palette.primary : isDark ? '#E2E8F0' : '#334155',
+                  }}
+                >
+                  {allVisibleSelected ? 'Deselect All' : 'Select All'}
+                </Text>
+              </Pressable>
 
-          <Pressable
-            onPress={() => router.push('/contacts')}
-            style={({ pressed }) => [styles.newChatShadow, { opacity: pressed ? 0.85 : 1 }]}
-            accessibilityLabel="New encrypted chat"
-          >
-            <LinearGradient
-              colors={isDark ? ['#3B82F6', '#2563EB'] : ['#2B7FFF', '#1A6AE5']}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 1 }}
-              style={styles.newChatBtn}
-            >
-              <MessageSquarePlus size={18} color="#FFFFFF" />
-            </LinearGradient>
-          </Pressable>
-        </View>
+              <Pressable
+                onPress={handleConfirmDeleteSelected}
+                disabled={selectedIds.length === 0 || deletingIds.length > 0}
+                style={({ pressed }) => [
+                  styles.headerDeleteChip,
+                  {
+                    backgroundColor:
+                      selectedIds.length > 0 ? palette.errorSoft : frostedChipBg,
+                    borderColor:
+                      selectedIds.length > 0 ? palette.error : frostedChipBorder,
+                    opacity: selectedIds.length === 0 ? 0.45 : pressed ? 0.75 : 1,
+                  },
+                ]}
+                accessibilityLabel={`Delete ${selectedIds.length} selected chats`}
+                testID="chats-header-delete-selected-btn"
+              >
+                {deletingIds.length > 0 ? (
+                  <ActivityIndicator size="small" color={palette.error} />
+                ) : (
+                  <Trash2 size={17} color={selectedIds.length > 0 ? palette.error : palette.textMuted} />
+                )}
+              </Pressable>
+            </View>
+          </>
+        ) : (
+          <>
+            <View style={styles.brandRow}>
+              <HeyvoLogoMark size={26} />
+              <Text style={[styles.headerTitle, { color: isDark ? '#F8FAFC' : '#0F172A' }]}>
+                Chats
+              </Text>
+              {conversations.length > 0 ? (
+                <View
+                  style={[
+                    styles.countPill,
+                    {
+                      backgroundColor: isDark ? 'rgba(43, 127, 255, 0.22)' : 'rgba(43, 127, 255, 0.12)',
+                    },
+                  ]}
+                >
+                  <Text
+                    style={{
+                      fontSize: 12,
+                      fontWeight: '700',
+                      color: isDark ? '#60A5FA' : '#1A6AE5',
+                    }}
+                  >
+                    {conversations.length}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              {conversations.length > 0 ? (
+                <>
+                  <Pressable
+                    onPress={() => handleEnterSelectionMode()}
+                    style={({ pressed }) => [
+                      styles.headerChipBtn,
+                      {
+                        backgroundColor: frostedChipBg,
+                        borderColor: frostedChipBorder,
+                        opacity: pressed ? 0.72 : 1,
+                      },
+                    ]}
+                    accessibilityLabel="Select chats to delete"
+                    testID="chats-enter-select-btn"
+                  >
+                    <ListChecks size={17} color={isDark ? '#94A3B8' : '#475569'} />
+                  </Pressable>
+
+                  <Pressable
+                    onPress={handleConfirmDeleteAll}
+                    disabled={deletingAll}
+                    style={({ pressed }) => [
+                      styles.headerChipBtn,
+                      {
+                        backgroundColor: frostedChipBg,
+                        borderColor: frostedChipBorder,
+                        opacity: pressed ? 0.72 : 1,
+                      },
+                    ]}
+                    accessibilityLabel="Delete all conversations"
+                    testID="chats-delete-all-btn"
+                  >
+                    {deletingAll ? (
+                      <ActivityIndicator size="small" color={palette.textSecondary} />
+                    ) : (
+                      <Trash2 size={17} color={isDark ? '#94A3B8' : '#475569'} />
+                    )}
+                  </Pressable>
+                </>
+              ) : null}
+
+              <Pressable
+                onPress={() => router.push('/contacts')}
+                style={({ pressed }) => [styles.newChatShadow, { opacity: pressed ? 0.85 : 1 }]}
+                accessibilityLabel="New encrypted chat"
+              >
+                <LinearGradient
+                  colors={isDark ? ['#3B82F6', '#2563EB'] : ['#2B7FFF', '#1A6AE5']}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 1 }}
+                  style={styles.newChatBtn}
+                >
+                  <MessageSquarePlus size={18} color="#FFFFFF" />
+                </LinearGradient>
+              </Pressable>
+            </View>
+          </>
+        )}
       </View>
 
       {(isOfflineSession || offlineQueueCount > 0) ? (
@@ -438,8 +647,8 @@ export default function ChatsTabScreen() {
           style={[
             styles.searchWrap,
             {
-              backgroundColor: isDark ? 'rgba(15, 23, 42, 0.62)' : 'rgba(255, 255, 255, 0.76)',
-              borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(255, 255, 255, 0.92)',
+              backgroundColor: isDark ? 'rgba(15, 23, 42, 0.72)' : 'rgba(255, 255, 255, 0.92)',
+              borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(226, 232, 240, 0.92)',
             },
           ]}
         >
@@ -569,17 +778,28 @@ export default function ChatsTabScreen() {
       <FlatList
         data={filtered}
         keyExtractor={keyExtractorConv}
-        initialNumToRender={14}
-        maxToRenderPerBatch={10}
-        windowSize={7}
+        initialNumToRender={16}
+        maxToRenderPerBatch={12}
+        updateCellsBatchingPeriod={30}
+        windowSize={9}
+        keyboardShouldPersistTaps="handled"
         removeClippedSubviews={Platform.OS === 'android'}
-        refreshing={loadingConversations}
-        onRefresh={handleRefreshConvs}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshingConversations}
+            onRefresh={handleRefreshConvs}
+            tintColor={palette.primary}
+            colors={[palette.primary]}
+            progressBackgroundColor={palette.bgElevated}
+          />
+        }
         contentContainerStyle={{
-          paddingHorizontal: Math.max(10, layout.horizontalPadding - 4),
-          paddingTop: 10,
-          paddingBottom: getFloatingTabBarBottomSpace(insets.bottom),
-          gap: 4,
+          paddingHorizontal: Math.max(12, layout.horizontalPadding - 2),
+          paddingTop: 12,
+          paddingBottom:
+            getFloatingTabBarBottomSpace(insets.bottom) +
+            (selectionMode && selectedIds.length > 0 ? 72 : 0),
+          gap: 8,
         }}
         ListEmptyComponent={
           loadingConversations && conversations.length === 0 ? (
@@ -610,6 +830,55 @@ export default function ChatsTabScreen() {
         }
         renderItem={renderConvItem}
       />
+
+      {selectionMode && selectedIds.length > 0 ? (
+        <View
+          style={[
+            styles.selectionActionWrap,
+            {
+              bottom: getFloatingTabBarBottomSpace(insets.bottom) - 10,
+              paddingHorizontal: layout.horizontalPadding,
+            },
+          ]}
+        >
+          <View
+            style={[
+              styles.selectionActionBar,
+              {
+                backgroundColor: isDark ? 'rgba(15, 23, 42, 0.96)' : 'rgba(255, 255, 255, 0.97)',
+                borderColor: isDark ? 'rgba(239, 68, 68, 0.35)' : 'rgba(239, 68, 68, 0.25)',
+              },
+            ]}
+          >
+            <Text style={{ fontSize: 13.5, fontWeight: '700', color: palette.textPrimary }}>
+              {selectedIds.length} chat{selectedIds.length === 1 ? '' : 's'} selected
+            </Text>
+            <Pressable
+              onPress={handleConfirmDeleteSelected}
+              disabled={deletingIds.length > 0}
+              style={({ pressed }) => [
+                styles.deleteSelectedBtn,
+                {
+                  backgroundColor: palette.error,
+                  opacity: deletingIds.length > 0 ? 0.65 : pressed ? 0.86 : 1,
+                },
+              ]}
+              testID="chats-bottom-delete-selected-btn"
+            >
+              {deletingIds.length > 0 ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <>
+                  <Trash2 size={15} color="#FFFFFF" />
+                  <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>
+                    Delete ({selectedIds.length})
+                  </Text>
+                </>
+              )}
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
     </View>
   );
 
@@ -649,16 +918,33 @@ const ConversationRow = memo<{
   isTyping: boolean;
   online: boolean;
   selected: boolean;
+  selectionMode: boolean;
+  checked: boolean;
   myUserId?: string;
   palette: ReturnType<typeof useThemeStore.getState>['palette'];
   onPress: (conv: ConversationSummary) => void;
   onLongPress: (conv: ConversationSummary) => void;
-}>(({ item, preview, isTyping, online, selected, myUserId, palette, onPress, onLongPress }) => {
+}>(({
+  item,
+  preview,
+  isTyping,
+  online,
+  selected,
+  selectionMode,
+  checked,
+  myUserId,
+  palette,
+  onPress,
+  onLongPress,
+}) => {
   const showOutgoingTick = Boolean(myUserId && item.lastMessage?.senderId === myUserId);
   const isDark = palette.mode === 'dark';
   const activeBg = isDark ? 'rgba(43, 127, 255, 0.22)' : 'rgba(43, 127, 255, 0.12)';
   const activeBorder = isDark ? 'rgba(96, 165, 250, 0.42)' : 'rgba(43, 127, 255, 0.38)';
-  const pressedBg = isDark ? 'rgba(30, 41, 59, 0.65)' : 'rgba(241, 245, 249, 0.72)';
+  const idleBg = isDark ? 'rgba(15, 23, 42, 0.56)' : 'rgba(255, 255, 255, 0.84)';
+  const idleBorder = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(226, 232, 240, 0.85)';
+  const pressedBg = isDark ? 'rgba(30, 41, 59, 0.78)' : 'rgba(241, 245, 249, 0.95)';
+  const isEmptyPreview = preview === 'No messages yet' || preview === 'Start encrypted conversation';
 
   return (
     <Pressable
@@ -667,11 +953,28 @@ const ConversationRow = memo<{
       style={({ pressed }) => [
         styles.convRow,
         {
-          backgroundColor: selected ? activeBg : pressed ? pressedBg : 'transparent',
-          borderColor: selected ? activeBorder : 'transparent',
+          backgroundColor: selected ? activeBg : pressed ? pressedBg : idleBg,
+          borderColor: selected ? activeBorder : idleBorder,
+          shadowOpacity: isDark ? 0.16 : 0.04,
         },
       ]}
     >
+      {selectionMode ? (
+        <View
+          style={[
+            styles.checkboxCircle,
+            checked
+              ? { backgroundColor: palette.primary, borderColor: palette.primary }
+              : {
+                  backgroundColor: 'transparent',
+                  borderColor: isDark ? 'rgba(148, 163, 184, 0.55)' : 'rgba(148, 163, 184, 0.75)',
+                },
+          ]}
+        >
+          {checked ? <Check size={13} color="#FFFFFF" strokeWidth={3} /> : null}
+        </View>
+      ) : null}
+
       <AvatarBadge
         username={item.peer.username}
         displayName={item.peer.displayName}
@@ -727,10 +1030,15 @@ const ConversationRow = memo<{
                   fontSize: 13,
                   color: item.unreadCount > 0
                     ? palette.textPrimary
-                    : isDark
-                      ? '#94A3B8'
-                      : '#475569',
+                    : isEmptyPreview
+                      ? isDark
+                        ? '#64748B'
+                        : '#94A3B8'
+                      : isDark
+                        ? '#CBD5E1'
+                        : '#475569',
                   fontWeight: item.unreadCount > 0 ? '600' : '400',
+                  fontStyle: isEmptyPreview ? 'italic' : 'normal',
                 }}
               >
                 {preview}
@@ -777,6 +1085,58 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  selectionCountTitle: { fontSize: 17, fontWeight: '800', letterSpacing: -0.2 },
+  selectAllChip: {
+    height: 36,
+    paddingHorizontal: 12,
+    borderRadius: 11,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerDeleteChip: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  checkboxCircle: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  selectionActionWrap: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+  },
+  selectionActionBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 11,
+    borderRadius: 18,
+    borderWidth: 1,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.14,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
+  },
+  deleteSelectedBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 12,
+  },
   newChatShadow: {
     shadowColor: '#2B7FFF',
     shadowOpacity: 0.28,
@@ -813,6 +1173,11 @@ const styles = StyleSheet.create({
     height: 44,
     borderRadius: 999,
     borderWidth: 1,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
   },
   filterRow: { flexDirection: 'row', gap: 7 },
   lookupBanner: { paddingVertical: 10, paddingHorizontal: 12 },
@@ -840,6 +1205,10 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     borderRadius: 18,
     borderWidth: 1,
+    shadowColor: '#0F172A',
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
   },
   convTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   convName: { fontSize: 15, fontWeight: '700', flex: 1 },

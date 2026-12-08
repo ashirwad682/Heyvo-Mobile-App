@@ -11,6 +11,9 @@ final class HeyvoAudioRouter: RCTEventEmitter {
   private var lastSelectedType: String?
   private var routeObserver: NSObjectProtocol?
   private var interruptionObserver: NSObjectProtocol?
+  private var voipTokenObserver: NSObjectProtocol?
+  private var ringbackPlayer: AVAudioPlayer?
+  private var incomingRingtonePlayer: AVAudioPlayer?
 
   @objc
   override static func requiresMainQueueSetup() -> Bool {
@@ -18,19 +21,93 @@ final class HeyvoAudioRouter: RCTEventEmitter {
   }
 
   override func supportedEvents() -> [String]! {
-    ["HeyvoAudioRoutesChanged"]
+    ["HeyvoAudioRoutesChanged", "HeyvoVoipTokenUpdated"]
   }
 
   override func startObserving() {
     hasListeners = true
+    if voipTokenObserver == nil {
+      voipTokenObserver = NotificationCenter.default.addObserver(
+        forName: Notification.Name("HeyvoVoipTokenUpdated"),
+        object: nil,
+        queue: .main
+      ) { [weak self] note in
+        guard let self, self.hasListeners else { return }
+        if let token = note.userInfo?["token"] as? String, !token.isEmpty {
+          self.sendEvent(withName: "HeyvoVoipTokenUpdated", body: ["token": token])
+        }
+      }
+    }
   }
 
   override func stopObserving() {
     hasListeners = false
+    if let voipTokenObserver {
+      NotificationCenter.default.removeObserver(voipTokenObserver)
+      self.voipTokenObserver = nil
+    }
   }
 
   deinit {
     unregisterObservers()
+    if let voipTokenObserver {
+      NotificationCenter.default.removeObserver(voipTokenObserver)
+    }
+    ringbackPlayer?.stop()
+    incomingRingtonePlayer?.stop()
+  }
+
+  private func buildDualToneWav(freq1: Double, freq2: Double, toneSeconds: Double, totalSeconds: Double, amplitude: Double) -> Data {
+    let sampleRate = 16000
+    let totalSamples = Int(Double(sampleRate) * totalSeconds)
+    let toneSamples = Int(Double(sampleRate) * toneSeconds)
+    let fadeSamples = Int(Double(sampleRate) * 0.03)
+    let dataBytes = totalSamples * 2
+    var wav = Data(capacity: 44 + dataBytes)
+
+    func appendUInt32(_ v: UInt32) {
+      var le = v.littleEndian
+      wav.append(Data(bytes: &le, count: 4))
+    }
+    func appendUInt16(_ v: UInt16) {
+      var le = v.littleEndian
+      wav.append(Data(bytes: &le, count: 2))
+    }
+
+    wav.append(contentsOf: "RIFF".utf8)
+    appendUInt32(UInt32(36 + dataBytes))
+    wav.append(contentsOf: "WAVEfmt ".utf8)
+    appendUInt32(16)
+    appendUInt16(1) // PCM
+    appendUInt16(1) // Mono
+    appendUInt32(UInt32(sampleRate))
+    appendUInt32(UInt32(sampleRate * 2))
+    appendUInt16(2)
+    appendUInt16(16)
+    wav.append(contentsOf: "data".utf8)
+    appendUInt32(UInt32(dataBytes))
+
+    let twoPi = 2.0 * Double.pi
+    for i in 0..<totalSamples {
+      var sampleInt: Int16 = 0
+      if i < toneSamples {
+        let env: Double
+        if i < fadeSamples {
+          env = Double(i) / Double(max(1, fadeSamples))
+        } else if i > toneSamples - fadeSamples {
+          env = Double(toneSamples - i) / Double(max(1, fadeSamples))
+        } else {
+          env = 1.0
+        }
+        let t = Double(i) / Double(sampleRate)
+        let v = 0.5 * (sin(twoPi * freq1 * t) + sin(twoPi * freq2 * t))
+        let scaled = max(-32767.0, min(32767.0, v * env * amplitude))
+        sampleInt = Int16(scaled)
+      }
+      var leSample = sampleInt.littleEndian
+      wav.append(Data(bytes: &leSample, count: 2))
+    }
+    return wav
   }
 
   private func isBluetoothInputPort(_ type: AVAudioSession.Port) -> Bool {
@@ -63,10 +140,15 @@ final class HeyvoAudioRouter: RCTEventEmitter {
     type == .headphones || type == .usbAudio || type == .lineOut
   }
 
-  private func configureSessionCategory(isVideo: Bool) throws {
+  private func configureSessionCategory(isVideo: Bool, defaultSpeaker: Bool = false) throws {
     let session = AVAudioSession.sharedInstance()
     let mode: AVAudioSession.Mode = isVideo ? .videoChat : .voiceChat
-    let options: AVAudioSession.CategoryOptions = [.allowBluetooth, .allowBluetoothA2DP]
+    // Use HFP (.allowBluetooth) for two-way VoIP microphone + audio; avoid .allowBluetoothA2DP
+    // so iOS does not switch to output-only A2DP and mute the Bluetooth microphone.
+    var options: AVAudioSession.CategoryOptions = [.allowBluetooth]
+    if defaultSpeaker {
+      options.insert(.defaultToSpeaker)
+    }
     try session.setCategory(.playAndRecord, mode: mode, options: options)
     try session.setActive(true)
   }
@@ -76,7 +158,7 @@ final class HeyvoAudioRouter: RCTEventEmitter {
     let inputs = session.availableInputs ?? []
 
     do {
-      try configureSessionCategory(isVideo: currentIsVideo)
+      try configureSessionCategory(isVideo: currentIsVideo, defaultSpeaker: routeType == "Speaker")
     } catch {
       // Keep going if active call already holds category lock (e.g. CallKit)
     }
@@ -389,6 +471,10 @@ final class HeyvoAudioRouter: RCTEventEmitter {
       }
       self.sessionActive = false
       self.lastSelectedType = nil
+      self.ringbackPlayer?.stop()
+      self.ringbackPlayer = nil
+      self.incomingRingtonePlayer?.stop()
+      self.incomingRingtonePlayer = nil
       self.unregisterObservers()
       let session = AVAudioSession.sharedInstance()
       try? session.overrideOutputAudioPort(.none)
@@ -444,6 +530,115 @@ final class HeyvoAudioRouter: RCTEventEmitter {
       payload["selected"] = ok
       self.emitRoutesChanged()
       resolve(payload)
+    }
+  }
+
+  @objc
+  func syncAuthContext(
+    _ apiBaseUrl: String?,
+    accessToken: String?
+  ) {
+    let defaults = UserDefaults.standard
+    if let base = apiBaseUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !base.isEmpty {
+      defaults.set(base, forKey: "heyvo_native_api_base")
+    } else {
+      defaults.removeObject(forKey: "heyvo_native_api_base")
+    }
+    if let token = accessToken?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
+      defaults.set(token, forKey: "heyvo_native_access_token")
+    } else {
+      defaults.removeObject(forKey: "heyvo_native_access_token")
+    }
+  }
+
+  @objc
+  func startRingbackTone(
+    _ resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    DispatchQueue.main.async { [weak self] in
+      guard let self else {
+        resolve(false)
+        return
+      }
+      if self.ringbackPlayer?.isPlaying == true {
+        resolve(true)
+        return
+      }
+      let useSpeaker = self.lastSelectedType == "Speaker" || (self.lastSelectedType == nil && self.preferSpeakerFallback)
+      do {
+        try self.configureSessionCategory(isVideo: self.currentIsVideo, defaultSpeaker: useSpeaker)
+      } catch {
+        // Ignore if session already active
+      }
+      let wav = self.buildDualToneWav(freq1: 440.0, freq2: 480.0, toneSeconds: 1.5, totalSeconds: 4.0, amplitude: 3800.0)
+      do {
+        let player = try AVAudioPlayer(data: wav)
+        player.numberOfLoops = -1
+        player.volume = 0.65
+        player.prepareToPlay()
+        player.play()
+        self.ringbackPlayer = player
+        resolve(true)
+      } catch {
+        resolve(false)
+      }
+    }
+  }
+
+  @objc
+  func stopRingbackTone(
+    _ resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    DispatchQueue.main.async { [weak self] in
+      self?.ringbackPlayer?.stop()
+      self?.ringbackPlayer = nil
+      resolve(true)
+    }
+  }
+
+  @objc
+  func startIncomingRingtone(
+    _ resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    DispatchQueue.main.async { [weak self] in
+      guard let self else {
+        resolve(false)
+        return
+      }
+      if self.incomingRingtonePlayer?.isPlaying == true {
+        resolve(true)
+        return
+      }
+      let session = AVAudioSession.sharedInstance()
+      try? session.setCategory(.ambient, options: [.mixWithOthers])
+      try? session.setActive(true)
+      let wav = self.buildDualToneWav(freq1: 523.25, freq2: 659.25, toneSeconds: 0.9, totalSeconds: 2.6, amplitude: 5200.0)
+      do {
+        let player = try AVAudioPlayer(data: wav)
+        player.numberOfLoops = -1
+        player.volume = 0.85
+        player.prepareToPlay()
+        player.play()
+        self.incomingRingtonePlayer = player
+        resolve(true)
+      } catch {
+        resolve(false)
+      }
+    }
+  }
+
+  @objc
+  func stopIncomingRingtone(
+    _ resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    DispatchQueue.main.async { [weak self] in
+      self?.incomingRingtonePlayer?.stop()
+      self?.incomingRingtonePlayer = nil
+      resolve(true)
     }
   }
 }

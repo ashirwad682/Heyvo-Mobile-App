@@ -32,7 +32,6 @@ import {
   Lock,
   Moon,
   RefreshCw,
-  Server,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
@@ -65,6 +64,12 @@ import { clearAllKeystoreData } from '../../src/crypto/keystore';
 import { clearAllMediaUriCache } from '../../src/crypto/mediaCrypto';
 import { api, ApiError } from '../../src/services/api';
 import { clearAllOfflineCache, getCacheStats } from '../../src/services/localCache';
+import {
+  getCallNotificationDiagnostics,
+  openCallNotificationSettings,
+  type CallNotificationDiagnostics,
+} from '../../src/services/nativeCallBridge';
+import { readStoredIosVoipToken } from '../../src/services/pushNotifications';
 import { getSocket, reconnectSocket } from '../../src/services/socket';
 import {
   hasAppLockPin,
@@ -417,8 +422,14 @@ const AppLockSection: React.FC = () => {
           >
             <Lock size={22} color={method === 'device_credential' ? palette.primary : palette.textSecondary} />
             <View style={{ flex: 1, marginLeft: 12 }}>
-              <Text style={{ fontSize: 15, fontWeight: '700', color: palette.textPrimary }}>Device Passcode / PIN</Text>
-              <Text style={{ fontSize: 12, color: palette.textSecondary }}>Authenticate using your device's lock screen credential</Text>
+              <Text style={{ fontSize: 15, fontWeight: '700', color: palette.textPrimary }}>
+                {Platform.OS === 'ios' ? 'Device Passcode' : 'Device Lock (PIN / Pattern)'}
+              </Text>
+              <Text style={{ fontSize: 12, color: palette.textSecondary }}>
+                {Platform.OS === 'ios'
+                  ? 'Authenticate using your iPhone / iPad passcode'
+                  : 'Authenticate using your Android PIN, pattern, or lock credential'}
+              </Text>
             </View>
             {method === 'device_credential' ? <Check size={20} color={palette.primary} /> : null}
           </Pressable>
@@ -1011,6 +1022,32 @@ const NotificationsSection: React.FC = () => {
   const pushPreferences = useAuthStore((s) => s.pushPreferences);
   const updatePushPreferences = useAuthStore((s) => s.updatePushPreferences);
   const [savingPush, setSavingPush] = useState(false);
+  const [osNotifStatus, setOsNotifStatus] = useState<'unknown' | 'granted' | 'denied'>('unknown');
+  const [androidDiag, setAndroidDiag] = useState<CallNotificationDiagnostics | null>(null);
+  const [iosVoipRegistered, setIosVoipRegistered] = useState<boolean>(false);
+
+  const refreshOsDiagnostics = useCallback(() => {
+    void (async () => {
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const Notifications = require('expo-notifications');
+        const perm = await Notifications?.getPermissionsAsync?.();
+        setOsNotifStatus(perm?.status === 'granted' ? 'granted' : 'denied');
+      } catch {
+        setOsNotifStatus('unknown');
+      }
+      if (Platform.OS === 'android') {
+        const diag = await getCallNotificationDiagnostics();
+        setAndroidDiag(diag);
+      } else if (Platform.OS === 'ios') {
+        setIosVoipRegistered(Boolean(readStoredIosVoipToken()));
+      }
+    })();
+  }, []);
+
+  useEffect(() => {
+    refreshOsDiagnostics();
+  }, [refreshOsDiagnostics]);
 
   const togglePush = async (patch: Partial<typeof pushPreferences>) => {
     if (savingPush) return;
@@ -1070,6 +1107,65 @@ const NotificationsSection: React.FC = () => {
             onValueChange={(val) => void togglePush({ showMessagePreview: val })}
           />
         </View>
+      </GlassCard>
+
+      <GlassCard style={styles.card}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+          <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>
+            Device Call Delivery Diagnostics
+          </Text>
+          <Pressable onPress={refreshOsDiagnostics} hitSlop={8}>
+            <RefreshCw size={16} color={palette.primary} />
+          </Pressable>
+        </View>
+        <Text style={{ fontSize: 13, color: palette.textSecondary, lineHeight: 19 }}>
+          OS Notification Permission:{' '}
+          <Text style={{ fontWeight: '700', color: osNotifStatus === 'granted' ? '#10B981' : '#F59E0B' }}>
+            {osNotifStatus === 'granted' ? 'Granted' : osNotifStatus === 'denied' ? 'Disabled in OS Settings' : 'Checking…'}
+          </Text>
+        </Text>
+        {Platform.OS === 'android' ? (
+          <>
+            <Text style={{ fontSize: 13, color: palette.textSecondary, lineHeight: 19 }}>
+              Full-Screen Incoming Call UI:{' '}
+              <Text
+                style={{
+                  fontWeight: '700',
+                  color: androidDiag?.fullScreenIntentAllowed !== false ? '#10B981' : '#EF4444',
+                }}
+              >
+                {androidDiag == null
+                  ? 'Checking…'
+                  : androidDiag.fullScreenIntentAllowed
+                    ? 'Allowed'
+                    : 'Blocked (Lock-screen banner will appear instead)'}
+              </Text>
+            </Text>
+            {androidDiag && (!androidDiag.notificationsEnabled || !androidDiag.fullScreenIntentAllowed) ? (
+              <SecondaryButton
+                title="Open Android Call Alert Settings"
+                onPress={openCallNotificationSettings}
+              />
+            ) : null}
+          </>
+        ) : (
+          <>
+            <Text style={{ fontSize: 13, color: palette.textSecondary, lineHeight: 19 }}>
+              iOS CallKit & PushKit VoIP Token:{' '}
+              <Text style={{ fontWeight: '700', color: iosVoipRegistered ? '#10B981' : '#F59E0B' }}>
+                {iosVoipRegistered
+                  ? 'Active on device'
+                  : 'Unavailable (requires PushKit provisioning entitlement)'}
+              </Text>
+            </Text>
+            {osNotifStatus === 'denied' ? (
+              <SecondaryButton
+                title="Open iOS Notification Settings"
+                onPress={openCallNotificationSettings}
+              />
+            ) : null}
+          </>
+        )}
       </GlassCard>
     </View>
   );

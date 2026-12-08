@@ -10,6 +10,49 @@ class AppDelegate: ExpoAppDelegate, ExpoReactNativeFactoryProvider, PKPushRegist
   var reactNativeDelegate: ExpoReactNativeFactoryDelegate?
   var reactNativeFactory: RCTReactNativeFactory?
   var voipRegistry: PKPushRegistry?
+  private var endedCallTimestamps: [String: TimeInterval] = [:]
+
+  private func isCallEndedRecently(_ callId: String) -> Bool {
+    let key = callId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard let ts = endedCallTimestamps[key] else { return false }
+    if Date().timeIntervalSince1970 - ts > 180.0 {
+      endedCallTimestamps.removeValue(forKey: key)
+      return false
+    }
+    return true
+  }
+
+  private func markCallEnded(_ callId: String) {
+    let key = callId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !key.isEmpty else { return }
+    endedCallTimestamps[key] = Date().timeIntervalSince1970
+  }
+
+  private func postCallSignalAsync(path: String, callId: String, reason: String? = nil) {
+    let defaults = UserDefaults.standard
+    guard
+      let baseUrl = defaults.string(forKey: "heyvo_native_api_base")?.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/")),
+      !baseUrl.isEmpty,
+      let token = defaults.string(forKey: "heyvo_native_access_token")?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !token.isEmpty,
+      let url = URL(string: "\(baseUrl)\(path)")
+    else {
+      return
+    }
+
+    var request = URLRequest(url: url, timeoutInterval: 8.0)
+    request.httpMethod = "POST"
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    request.setValue("application/json", forHTTPHeaderField: "Accept")
+    request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+
+    var payload: [String: String] = ["callId": callId]
+    if let reason, !reason.isEmpty {
+      payload["reason"] = reason
+    }
+    request.httpBody = try? JSONSerialization.data(withJSONObject: payload, options: [])
+    URLSession.shared.dataTask(with: request).resume()
+  }
 
   public override func application(
     _ application: UIApplication,
@@ -58,18 +101,34 @@ class AppDelegate: ExpoAppDelegate, ExpoReactNativeFactoryProvider, PKPushRegist
       return
     }
     let data = payload.dictionaryPayload
+    let rawType = (data["type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
     let rawCallId = data["callId"] as? String
     let callUUID = rawCallId.flatMap { UUID(uuidString: $0)?.uuidString.lowercased() } ?? UUID().uuidString.lowercased()
-    let callerName = (data["callerUsername"] as? String) ?? "HEYVO Caller"
+
+    if rawType == "call_ended" || isCallEndedRecently(callUUID) {
+      markCallEnded(callUUID)
+      RNCallKeep.endCall(withUUID: callUUID, reason: 2)
+      completion()
+      return
+    }
+
+    let rawDisplay = (data["callerDisplayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let rawUsername = (data["callerUsername"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let callerLabel = (rawDisplay?.isEmpty == false ? rawDisplay : rawUsername) ?? "HEYVO Caller"
+    let localizedName = (rawUsername?.isEmpty == false && rawDisplay != rawUsername)
+      ? "\(callerLabel) (@\(rawUsername!))"
+      : (rawUsername?.isEmpty == false ? "@\(rawUsername!)" : callerLabel)
     let callType = (data["callType"] as? String) ?? "audio"
     let hasVideo = callType == "video"
 
+    postCallSignalAsync(path: "/calls/ringing", callId: callUUID)
+
     RNCallKeep.reportNewIncomingCall(
       callUUID,
-      handle: callerName,
+      handle: rawUsername ?? callerLabel,
       handleType: "generic",
       hasVideo: hasVideo,
-      localizedCallerName: "@\(callerName)",
+      localizedCallerName: localizedName,
       supportsHolding: false,
       supportsDTMF: false,
       supportsGrouping: false,
@@ -77,6 +136,24 @@ class AppDelegate: ExpoAppDelegate, ExpoReactNativeFactoryProvider, PKPushRegist
       fromPushKit: true,
       payload: data,
       withCompletionHandler: completion
+    )
+  }
+
+  public override func application(
+    _ application: UIApplication,
+    didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+    fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+  ) {
+    let rawType = (userInfo["type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    if rawType == "call_ended", let rawCallId = userInfo["callId"] as? String,
+       let callUUID = UUID(uuidString: rawCallId)?.uuidString.lowercased() {
+      markCallEnded(callUUID)
+      RNCallKeep.endCall(withUUID: callUUID, reason: 2)
+    }
+    super.application(
+      application,
+      didReceiveRemoteNotification: userInfo,
+      fetchCompletionHandler: completionHandler
     )
   }
 

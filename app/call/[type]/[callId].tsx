@@ -13,6 +13,7 @@ import {
   PanResponder,
   Platform,
   Pressable,
+  StatusBar as RNStatusBar,
   StyleSheet,
   Text,
   View,
@@ -369,6 +370,7 @@ export default function ActiveCallScreen() {
   const hasRemoteVideo = Boolean(
     (_rev >= 0) &&
       (isVideo || activeCall?.peerScreenSharing) &&
+      !activeCall?.peerVideoStalled &&
       RtcView &&
       activeCall?.remoteStream &&
       typeof activeCall.remoteStream.toURL === 'function' &&
@@ -412,7 +414,9 @@ export default function ActiveCallScreen() {
 
   const statusText = !activeCall
     ? 'Call Ended'
-    : formatCallDisplayStatus({
+    : activeCall.status === 'initiating' && activeCall.reachabilityHint
+      ? activeCall.reachabilityHint
+      : formatCallDisplayStatus({
         direction: activeCall.direction,
         status: activeCall.status,
         connectedAt: activeCall.connectedAt,
@@ -428,6 +432,10 @@ export default function ActiveCallScreen() {
     hasRemoteVideo ||
     Boolean(activeCall?.screenSharing || activeCall?.peerScreenSharing);
   const isLightAudioSurface = palette.mode === 'light' && !isVideoLayout;
+
+  useEffect(() => {
+    RNStatusBar.setBarStyle(isLightAudioSurface ? 'dark-content' : 'light-content', true);
+  }, [isLightAudioSurface]);
   const isLightModal = palette.mode === 'light';
   const gradientColors = isVideoLayout
     ? (['#242527', '#202123', '#1B1C1E'] as const)

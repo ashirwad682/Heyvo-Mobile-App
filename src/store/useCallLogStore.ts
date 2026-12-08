@@ -32,10 +32,13 @@ interface CallLogState {
   total: number;
   hasMore: boolean;
   loading: boolean;
+  refreshing: boolean;
+  loadingMore: boolean;
   error: string | null;
   setFilter: (filter: CallLogFilter) => void;
   setSearch: (search: string) => void;
-  loadCallLogs: (reset?: boolean) => Promise<void>;
+  loadCallLogs: (reset?: boolean, options?: { manual?: boolean }) => Promise<void>;
+  refreshCallLogs: () => Promise<void>;
   loadMore: () => Promise<void>;
   refreshCounts: () => Promise<void>;
   deleteSingleLog: (callLogId: string) => Promise<void>;
@@ -63,6 +66,8 @@ export const useCallLogStore = create<CallLogState>((set, get) => ({
   total: 0,
   hasMore: false,
   loading: false,
+  refreshing: false,
+  loadingMore: false,
   error: null,
 
   setFilter: (filter) => {
@@ -90,10 +95,17 @@ export const useCallLogStore = create<CallLogState>((set, get) => ({
     }, SEARCH_DEBOUNCE_MS);
   },
 
-  loadCallLogs: async (reset = true) => {
+  loadCallLogs: async (reset = true, options) => {
     const seq = ++latestLoadSeq;
     const { filter, search, logs } = get();
-    set({ loading: true, error: null });
+    const manualRefresh = Boolean(reset && options?.manual);
+    const isLoadMore = !reset;
+    set({
+      loading: reset && !manualRefresh && logs.length === 0,
+      refreshing: manualRefresh,
+      loadingMore: isLoadMore,
+      error: null,
+    });
     try {
       const offset = reset ? 0 : logs.length;
       const params = new URLSearchParams({
@@ -114,6 +126,8 @@ export const useCallLogStore = create<CallLogState>((set, get) => ({
             total: res.total,
             hasMore: res.hasMore,
             loading: false,
+            refreshing: false,
+            loadingMore: false,
           };
         }
         const seen = new Set(state.logs.map((entry) => entry.id));
@@ -131,20 +145,36 @@ export const useCallLogStore = create<CallLogState>((set, get) => ({
           total: res.total,
           hasMore: res.hasMore,
           loading: false,
+          refreshing: false,
+          loadingMore: false,
         };
       });
     } catch (err) {
       if (seq === latestLoadSeq) {
         set({
           loading: false,
+          refreshing: false,
+          loadingMore: false,
           error: err instanceof Error ? err.message : 'Unable to load call history. Please try again.',
         });
+      }
+    } finally {
+      if (seq === latestLoadSeq) {
+        set((s) =>
+          s.loading || s.refreshing || s.loadingMore
+            ? { loading: false, refreshing: false, loadingMore: false }
+            : s,
+        );
       }
     }
   },
 
+  refreshCallLogs: async () => {
+    await get().loadCallLogs(true, { manual: true });
+  },
+
   loadMore: async () => {
-    if (!get().hasMore || get().loading) return;
+    if (!get().hasMore || get().loading || get().loadingMore || get().refreshing) return;
     await get().loadCallLogs(false);
   },
 
@@ -236,6 +266,8 @@ registerMobileSessionCleanup(() => {
     total: 0,
     hasMore: false,
     loading: false,
+    refreshing: false,
+    loadingMore: false,
     error: null,
   });
 });

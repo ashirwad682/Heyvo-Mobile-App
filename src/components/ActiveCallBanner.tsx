@@ -305,7 +305,9 @@ export const ActiveCallBanner: React.FC<ActiveCallBannerProps> = ({ onCompactLay
   const peerName = getPrimaryDisplayName(activeCall.peer);
   const remoteRev = activeCall.remoteVideoRevision ?? 0;
   const hasRemoteVideo =
-    !isReconnecting && hasLiveRtcVideoTrack(activeCall.remoteStream);
+    !isReconnecting &&
+    !activeCall.peerVideoStalled &&
+    hasLiveRtcVideoTrack(activeCall.remoteStream);
 
   const localPreviewStream =
     activeCall.screenSharing && activeCall.screenStream

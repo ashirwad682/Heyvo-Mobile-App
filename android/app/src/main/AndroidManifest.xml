@@ -43,7 +43,7 @@
     <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.fileprovider" android:exported="false" android:grantUriPermissions="true">
       <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/heyvo_file_paths"/>
     </provider>
-    <service android:name="io.wazo.callkeep.VoiceConnectionService" android:label="HEYVO" android:permission="android.permission.BIND_TELECOM_CONNECTION_SERVICE" android:foregroundServiceType="phoneCall|microphone|camera" android:exported="true">
+    <service android:name="io.wazo.callkeep.VoiceConnectionService" android:label="HEYVO" android:permission="android.permission.BIND_TELECOM_CONNECTION_SERVICE" android:foregroundServiceType="phoneCall|microphone" android:exported="true">
       <intent-filter>
         <action android:name="android.telecom.ConnectionService"/>
       </intent-filter>

@@ -8,9 +8,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioTrack
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -59,6 +62,45 @@ class HeyvoAudioRouterModule(
   private var btReceiver: BroadcastReceiver? = null
   private var commDeviceListener: Any? = null
   private var listenerCount = 0
+  private var ringbackTrack: AudioTrack? = null
+  private val ringbackLock = Any()
+
+  private fun stopRingbackToneInternal() {
+    synchronized(ringbackLock) {
+      val track = ringbackTrack
+      ringbackTrack = null
+      if (track != null) {
+        try {
+          if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+            track.stop()
+          }
+        } catch (_: Throwable) {}
+        try {
+          track.release()
+        } catch (_: Throwable) {}
+      }
+    }
+  }
+
+  private fun buildRingbackPcm16(): ShortArray {
+    val sampleRate = 16000
+    val totalSamples = sampleRate * 4 // 4.0s loop: 1.5s dual-tone + 2.5s silence
+    val toneSamples = (sampleRate * 1.5).toInt()
+    val fadeSamples = (sampleRate * 0.03).toInt()
+    val pcm = ShortArray(totalSamples)
+    val twoPi = 2.0 * Math.PI
+    for (i in 0 until toneSamples) {
+      val env = when {
+        i < fadeSamples -> i.toDouble() / fadeSamples
+        i > toneSamples - fadeSamples -> (toneSamples - i).toDouble() / fadeSamples
+        else -> 1.0
+      }
+      val t = i.toDouble() / sampleRate
+      val sample = 0.5 * (Math.sin(twoPi * 440.0 * t) + Math.sin(twoPi * 480.0 * t))
+      pcm[i] = (sample * env * 4200.0).toInt().coerceIn(-32767, 32767).toShort()
+    }
+    return pcm
+  }
 
   override fun getName(): String = NAME
 
@@ -575,6 +617,7 @@ class HeyvoAudioRouterModule(
         sessionActive = false
         hasExplicitUserSelection = false
         lastSelectedType = null
+        stopRingbackToneInternal()
         unregisterObservers()
         try {
           @Suppress("DEPRECATION")
@@ -634,6 +677,62 @@ class HeyvoAudioRouterModule(
       } catch (t: Throwable) {
         promise.reject("SELECT_AUDIO_ROUTE_FAILED", t)
       }
+    }
+  }
+
+  @ReactMethod
+  fun startRingbackTone(promise: Promise) {
+    mainHandler.post {
+      try {
+        synchronized(ringbackLock) {
+          if (ringbackTrack != null) {
+            promise.resolve(true)
+            return@post
+          }
+          if (audioManager.ringerMode == AudioManager.RINGER_MODE_SILENT) {
+            promise.resolve(false)
+            return@post
+          }
+          if (audioManager.mode != AudioManager.MODE_IN_COMMUNICATION) {
+            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+          }
+          val pcm = buildRingbackPcm16()
+          val bufferBytes = pcm.size * 2
+          val track = AudioTrack.Builder()
+            .setAudioAttributes(
+              AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            )
+            .setAudioFormat(
+              AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(16000)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                .build()
+            )
+            .setBufferSizeInBytes(bufferBytes)
+            .setTransferMode(AudioTrack.MODE_STATIC)
+            .build()
+          track.write(pcm, 0, pcm.size)
+          track.setLoopPoints(0, pcm.size, -1)
+          track.play()
+          ringbackTrack = track
+        }
+        promise.resolve(true)
+      } catch (_: Throwable) {
+        stopRingbackToneInternal()
+        promise.resolve(false)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun stopRingbackTone(promise: Promise) {
+    mainHandler.post {
+      stopRingbackToneInternal()
+      promise.resolve(true)
     }
   }
 }

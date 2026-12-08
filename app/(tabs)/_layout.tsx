@@ -3,10 +3,11 @@
  * Proprietary Software — HEYVO Mobile Application.
  */
 import React, { useEffect } from 'react';
-import { BackHandler, Platform } from 'react-native';
+import { BackHandler, Platform, View } from 'react-native';
 import { Redirect, Tabs, usePathname, useRouter } from 'expo-router';
 import { MessageSquare, PhoneCall, Settings, UserRound } from 'lucide-react-native';
 import { FloatingGlassTabBar } from '../../src/components/FloatingGlassTabBar';
+import { AvatarBadge } from '../../src/components/GlassPrimitives';
 import { useAuthStore } from '../../src/store/useAuthStore';
 import { useCallLogStore } from '../../src/store/useCallLogStore';
 import { useChatStore } from '../../src/store/useChatStore';
@@ -17,6 +18,7 @@ export default function TabsLayout() {
   const isHydrated = useAuthStore((s) => s.isHydrated);
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const pendingRecoveryKey = useAuthStore((s) => s.pendingRecoveryKey);
+  const me = useAuthStore((s) => s.user);
   const loadConversations = useChatStore((s) => s.loadConversations);
   const conversations = useChatStore((s) => s.conversations);
   const refreshCounts = useCallLogStore((s) => s.refreshCounts);
@@ -88,9 +90,30 @@ export default function TabsLayout() {
         name="profile"
         options={{
           title: 'Profile',
-          tabBarIcon: ({ color, focused, size }) => (
-            <UserRound size={size} color={color} strokeWidth={focused ? 2.35 : 1.85} />
-          ),
+          tabBarIcon: ({ color, focused, size }) =>
+            me ? (
+              <View
+                style={{
+                  width: 24,
+                  height: 24,
+                  borderRadius: 12,
+                  borderWidth: focused ? 1.8 : 1.1,
+                  borderColor: focused ? color : 'rgba(100, 116, 139, 0.38)',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <AvatarBadge
+                  username={me.username}
+                  displayName={me.displayName}
+                  avatarUrl={me.avatarUrl}
+                  size={20}
+                  variant="soft"
+                />
+              </View>
+            ) : (
+              <UserRound size={size} color={color} strokeWidth={focused ? 2.35 : 1.85} />
+            ),
         }}
       />
       <Tabs.Screen

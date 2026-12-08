@@ -32,6 +32,7 @@ export interface CallQualityMetrics {
   rttMs: number | null;
   quality: CallQualityTier;
   fps?: number | null;
+  inboundVideoFramesDelta?: number | null;
   transportProtocol?: 'udp' | 'tcp' | null;
   candidateType?: 'host' | 'srflx' | 'prflx' | 'relay' | string | null;
 }
@@ -41,6 +42,7 @@ export interface PreviousRtpSample {
   bytesReceived: number;
   packetsLost: number;
   packetsReceived: number;
+  framesDecoded?: number;
 }
 
 export const DEFAULT_STUN_ICE_SERVERS: IceServerConfig[] = [
@@ -145,6 +147,8 @@ export function computeCallQualityFromStatsReport(
         : Object.values(report ?? {});
 
   let videoFps: number | null = null;
+  let inboundFramesDecoded = 0;
+  let hasInboundVideoRtp = false;
   let activePair: any = null;
   const localCandidates = new Map<string, any>();
   const remoteCandidates = new Map<string, any>();
@@ -161,8 +165,14 @@ export function computeCallQualityFromStatsReport(
       if (typeof stat.jitter === 'number' && (jitterSec === null || stat.jitter > jitterSec)) {
         jitterSec = stat.jitter;
       }
-      if (stat.kind === 'video' && typeof stat.framesPerSecond === 'number' && stat.framesPerSecond >= 0) {
-        videoFps = Math.round(stat.framesPerSecond);
+      if (stat.kind === 'video') {
+        hasInboundVideoRtp = true;
+        if (typeof stat.framesDecoded === 'number' && stat.framesDecoded >= 0) {
+          inboundFramesDecoded += stat.framesDecoded;
+        }
+        if (typeof stat.framesPerSecond === 'number' && stat.framesPerSecond >= 0) {
+          videoFps = Math.round(stat.framesPerSecond);
+        }
       }
     } else if (
       stat.type === 'outbound-rtp' &&
@@ -243,6 +253,14 @@ export function computeCallQualityFromStatsReport(
     quality = 'excellent';
   }
 
+  const inboundVideoFramesDelta: number | null =
+    hasInboundVideoRtp &&
+    prevSample &&
+    typeof prevSample.framesDecoded === 'number' &&
+    nowMs > prevSample.timestampMs
+      ? Math.max(0, inboundFramesDecoded - prevSample.framesDecoded)
+      : null;
+
   return {
     metrics: {
       bitrateKbps,
@@ -251,6 +269,7 @@ export function computeCallQualityFromStatsReport(
       rttMs,
       quality,
       fps: videoFps,
+      inboundVideoFramesDelta,
       transportProtocol,
       candidateType,
     },
@@ -259,6 +278,7 @@ export function computeCallQualityFromStatsReport(
       bytesReceived,
       packetsLost,
       packetsReceived,
+      framesDecoded: hasInboundVideoRtp ? inboundFramesDecoded : prevSample?.framesDecoded,
     },
   };
 }
@@ -454,7 +474,9 @@ export function snapPipPosition(
 }
 
 export type NormalizedCallStatus =
+  | 'idle'
   | 'initiating'
+  | 'inviting'
   | 'ringing'
   | 'accepted'
   | 'connecting'
@@ -466,12 +488,15 @@ export type NormalizedCallStatus =
   | 'busy'
   | 'cancelled'
   | 'ended'
-  | 'failed';
+  | 'failed'
+  | 'unreachable';
 
 export function normalizeCallStatus(raw?: string | null): NormalizedCallStatus {
   const lowered = String(raw ?? '').trim().toLowerCase();
   switch (lowered) {
+    case 'idle':
     case 'initiating':
+    case 'inviting':
     case 'ringing':
     case 'accepted':
     case 'connecting':
@@ -484,6 +509,7 @@ export function normalizeCallStatus(raw?: string | null): NormalizedCallStatus {
     case 'cancelled':
     case 'ended':
     case 'failed':
+    case 'unreachable':
       return lowered;
     default:
       return 'initiating';
@@ -539,9 +565,11 @@ export function formatCallDisplayStatus(params: {
   if (normalized === 'ringing') {
     return direction === 'incoming' ? 'Incoming call…' : 'Ringing…';
   }
-  if (normalized === 'initiating') {
+  if (normalized === 'initiating' || normalized === 'inviting') {
     return direction === 'incoming' ? 'Incoming call…' : 'Calling…';
   }
+  if (normalized === 'idle') return '';
+  if (normalized === 'unreachable') return 'Unavailable';
   if (normalized === 'declined' || normalized === 'rejected') return 'Declined';
   if (normalized === 'missed') return 'Missed';
   if (normalized === 'busy') return 'Busy';

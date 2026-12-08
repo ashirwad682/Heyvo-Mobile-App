@@ -37,8 +37,20 @@ class HeyvoFirebaseMessagingService : ExpoFirebaseMessagingService() {
     val callId = data["callId"]?.trim()?.lowercase()
 
     if (type == "incoming_call" && !callId.isNullOrEmpty()) {
+      if (HeyvoIncomingCallModule.isCallEndedRecently(callId)) {
+        return
+      }
       val callerName = data["callerUsername"]?.trim().orEmpty().ifEmpty { "HEYVO Caller" }
       val callType = if (data["callType"]?.trim() == "video") "video" else "audio"
+
+      if (isAppInForeground()) {
+        // Foreground app handles incoming call via Socket.IO + handlePushIncomingCall without duplicate notifications
+        super.onMessageReceived(remoteMessage)
+        return
+      }
+
+      // Immediately acknowledge ringing state to backend even when JS is paused or process was woken by FCM
+      HeyvoIncomingCallModule.postCallSignalAsync(applicationContext, "/calls/ringing", callId)
 
       Handler(Looper.getMainLooper()).post {
         HeyvoIncomingCallModule.showIncomingCallNotification(
@@ -48,15 +60,11 @@ class HeyvoFirebaseMessagingService : ExpoFirebaseMessagingService() {
           callType
         )
       }
-
-      if (isAppInForeground()) {
-        super.onMessageReceived(remoteMessage)
-      }
       return
     }
 
     if (type == "call_ended" && !callId.isNullOrEmpty()) {
-      HeyvoIncomingCallModule.cancelNotification(applicationContext, callId)
+      HeyvoIncomingCallModule.markCallEndedAndCancel(applicationContext, callId)
       if (remoteMessage.notification == null && !isAppInForeground()) {
         return
       }

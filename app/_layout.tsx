@@ -4,7 +4,7 @@
  */
 import 'react-native-get-random-values';
 import React, { Component, useEffect, useRef, useState } from 'react';
-import { Appearance, AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Appearance, AppState, Pressable, StatusBar as RNStatusBar, StyleSheet, Text, View } from 'react-native';
 import { Stack, usePathname, useRouter } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
@@ -37,6 +37,7 @@ void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 export default function RootLayout() {
   const router = useRouter();
   const palette = useThemeStore((s) => s.palette);
+  const themePreference = useThemeStore((s) => s.preference);
   const setSystemScheme = useThemeStore((s) => s.setSystemScheme);
   const isHydrated = useAuthStore((s) => s.isHydrated);
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
@@ -111,6 +112,17 @@ export default function RootLayout() {
       clearInterval(timer);
     };
   }, [checkUpdates]);
+
+  useEffect(() => {
+    RNStatusBar.setBarStyle(palette.mode === 'light' ? 'dark-content' : 'light-content', true);
+    if (typeof Appearance.setColorScheme === 'function') {
+      try {
+        Appearance.setColorScheme(themePreference === 'system' ? 'unspecified' : palette.mode);
+      } catch {
+        // Ignore on unsupported older runtimes
+      }
+    }
+  }, [palette.mode, themePreference]);
 
   useEffect(() => {
     const sub = Appearance.addChangeListener(({ colorScheme }) => {
@@ -268,6 +280,7 @@ function RootShellContainer() {
             screenOptions={{
               headerShown: false,
               gestureEnabled: true,
+              statusBarStyle: palette.statusBarStyle,
               contentStyle: { backgroundColor: palette.bgPrimary },
             }}
           >

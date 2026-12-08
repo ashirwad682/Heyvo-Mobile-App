@@ -9,7 +9,8 @@ import {
   AppState,
   BackHandler,
   FlatList,
-  KeyboardAvoidingView,
+  Keyboard,
+  LayoutAnimation,
   Modal,
   Platform,
   Pressable,
@@ -17,10 +18,11 @@ import {
   Text,
   TextInput,
   View,
+  type KeyboardEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BlurView } from 'expo-blur';
 import {
   AudioModule,
@@ -144,6 +146,7 @@ export const ChatThreadView: React.FC<{
 }> = ({ conversationId, embedded = false }) => {
   const router = useRouter();
   const palette = useThemeStore((s) => s.palette);
+  const insets = useSafeAreaInsets();
   const layout = useResponsiveLayout();
   const myUserId = useAuthStore((s) => s.user?.id);
   const isOffline = useNetworkStore((s) => s.isOffline);
@@ -232,11 +235,73 @@ export const ChatThreadView: React.FC<{
   const [latchedUnreadHint, setLatchedUnreadHint] = useState(0);
   const [isScrolledUp, setIsScrolledUp] = useState(false);
   const [newIncomingWhileUp, setNewIncomingWhileUp] = useState(0);
+  const [keyboardOverlap, setKeyboardOverlap] = useState(0);
 
+  const rootViewRef = useRef<React.ComponentRef<typeof View>>(null);
   const flatListRef = useRef<FlatList<TimelineRow>>(null);
   const isNearBottomRef = useRef(true);
   const hasInitialScrolledRef = useRef(false);
   const prevLastMsgIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const animateKeyboardStep = (duration: number) => {
+      if (Platform.OS === 'ios') {
+        LayoutAnimation.configureNext({
+          duration: duration > 0 ? duration : 240,
+          update: { type: LayoutAnimation.Types.keyboard },
+        });
+      }
+    };
+
+    const handleKeyboardShowOrResize = (e: KeyboardEvent) => {
+      const keyboardScreenY = e.endCoordinates?.screenY ?? 0;
+      const rawHeight = e.endCoordinates?.height ?? 0;
+      const applyHeight = (nextOverlap: number) => {
+        animateKeyboardStep(e.duration);
+        setKeyboardOverlap(nextOverlap);
+        if (nextOverlap > 0 && isNearBottomRef.current) {
+          requestAnimationFrame(() => {
+            flatListRef.current?.scrollToEnd({ animated: true });
+          });
+        }
+      };
+
+      if (rootViewRef.current && typeof rootViewRef.current.measureInWindow === 'function') {
+        rootViewRef.current.measureInWindow((_x: number, y: number, _w: number, h: number) => {
+          if (h > 0 && keyboardScreenY > 0) {
+            applyHeight(Math.max(0, Math.round(y + h - keyboardScreenY)));
+            return;
+          }
+          if (Platform.OS === 'ios' && rawHeight > 0) {
+            applyHeight(rawHeight);
+          }
+        });
+      } else if (Platform.OS === 'ios' && rawHeight > 0) {
+        applyHeight(rawHeight);
+      }
+    };
+
+    const handleKeyboardHide = (e: KeyboardEvent) => {
+      animateKeyboardStep(e.duration);
+      setKeyboardOverlap(0);
+    };
+
+    const subs =
+      Platform.OS === 'ios'
+        ? [
+            Keyboard.addListener('keyboardWillShow', handleKeyboardShowOrResize),
+            Keyboard.addListener('keyboardWillChangeFrame', handleKeyboardShowOrResize),
+            Keyboard.addListener('keyboardWillHide', handleKeyboardHide),
+          ]
+        : [
+            Keyboard.addListener('keyboardDidShow', handleKeyboardShowOrResize),
+            Keyboard.addListener('keyboardDidHide', handleKeyboardHide),
+          ];
+
+    return () => {
+      for (const sub of subs) sub.remove();
+    };
+  }, []);
 
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -719,9 +784,15 @@ export const ChatThreadView: React.FC<{
     return (
       <GlassBackground style={loadingConvFallback || !convLoadFailed ? undefined : styles.emptyCenter}>
         {loadingConvFallback || !convLoadFailed ? (
-          <SafeAreaView style={{ flex: 1 }} edges={embedded ? [] : ['top', 'bottom']}>
+          <View
+            style={{
+              flex: 1,
+              paddingTop: embedded ? 0 : insets.top,
+              paddingBottom: embedded ? 0 : insets.bottom,
+            }}
+          >
             <ChatThreadSkeleton />
-          </SafeAreaView>
+          </View>
         ) : (
           <View style={{ width: '100%', maxWidth: 420, padding: 20 }}>
             <SkeletonErrorState
@@ -764,7 +835,7 @@ export const ChatThreadView: React.FC<{
   const doodleOpacity = isDark ? 0.17 : 0.25;
 
   return (
-    <View style={{ flex: 1 }}>
+    <View ref={rootViewRef} style={{ flex: 1 }}>
       <LinearGradient
         colors={conversationBgColors}
         start={{ x: 0, y: 0 }}
@@ -778,18 +849,19 @@ export const ChatThreadView: React.FC<{
         animated={!isPowerThrottled}
       />
 
-      <SafeAreaView style={{ flex: 1 }} edges={embedded ? [] : ['top', 'bottom']}>
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-          style={{ flex: 1 }}
-          keyboardVerticalOffset={Platform.OS === 'ios' ? 6 : 0}
-        >
+      <View
+        style={{
+          flex: 1,
+          paddingTop: embedded ? 0 : insets.top,
+          paddingBottom: keyboardOverlap > 0 ? keyboardOverlap : embedded ? 0 : insets.bottom,
+        }}
+      >
         {/* Floating Curved Translucent Glass Capsule Header */}
         <View
           style={[
             styles.headerShell,
             {
-              backgroundColor: isDark ? 'rgba(11, 20, 42, 0.46)' : 'rgba(255, 255, 255, 0.46)',
+              backgroundColor: isDark ? 'rgba(11, 20, 42, 0.72)' : 'rgba(255, 255, 255, 0.78)',
               borderColor: frostedBorder,
             },
           ]}
@@ -836,29 +908,6 @@ export const ChatThreadView: React.FC<{
                 <Text numberOfLines={1} style={[styles.peerTitle, { color: palette.textPrimary }]}>
                   {getPrimaryDisplayName(conversation.peer)}
                 </Text>
-                {isScrolledUp && timelineRows.length > 0 ? (
-          <Pressable
-            onPress={handleJumpToLatest}
-            style={[
-              styles.jumpLatestBtn,
-              {
-                backgroundColor: isDark ? 'rgba(30, 41, 59, 0.92)' : 'rgba(255, 255, 255, 0.95)',
-                borderColor: frostedBorder,
-              },
-            ]}
-            accessibilityLabel="Jump to latest message"
-            testID="chat-jump-latest-btn"
-          >
-            {newIncomingWhileUp > 0 ? (
-              <View style={[styles.jumpUnreadBadge, { backgroundColor: palette.primary }]}>
-                <Text style={styles.jumpUnreadText}>
-                  {newIncomingWhileUp > 99 ? '99+' : newIncomingWhileUp}
-                </Text>
-              </View>
-            ) : null}
-            <ChevronDown size={18} color={palette.primary} />
-          </Pressable>
-        ) : null}
 
         {isPeerTyping ? (
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 1 }}>
@@ -987,10 +1036,11 @@ export const ChatThreadView: React.FC<{
           ref={flatListRef}
           data={timelineRows}
           keyExtractor={keyExtractorTimeline}
-          initialNumToRender={12}
-          maxToRenderPerBatch={8}
-          updateCellsBatchingPeriod={50}
-          windowSize={isPowerThrottled ? 5 : 7}
+          initialNumToRender={16}
+          maxToRenderPerBatch={12}
+          updateCellsBatchingPeriod={30}
+          windowSize={isPowerThrottled ? 5 : 9}
+          keyboardShouldPersistTaps="handled"
           removeClippedSubviews={Platform.OS === 'android'}
           onScroll={handleListScroll}
           scrollEventThrottle={100}
@@ -1125,8 +1175,7 @@ export const ChatThreadView: React.FC<{
           onSaveEdit={handleSaveEditComplete}
           onSend={handleSendComposerMessage}
         />
-        </KeyboardAvoidingView>
-      </SafeAreaView>
+      </View>
 
       {/* Overflow Conversation Menu Modal */}
       <Modal visible={menuOpen} transparent animationType="fade" onRequestClose={() => setMenuOpen(false)}>
@@ -2668,10 +2717,15 @@ const styles = StyleSheet.create({
   },
   headerShell: {
     marginHorizontal: 10,
-    marginTop: 6,
+    marginTop: 4,
     borderRadius: 28,
     borderWidth: 1,
     overflow: 'hidden',
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.06,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 2,
   },
   headerInner: {
     flexDirection: 'row',
@@ -2730,7 +2784,7 @@ const styles = StyleSheet.create({
     height: 44,
     borderBottomWidth: 1,
   },
-  listContent: { padding: SPACING.md, gap: 8, paddingBottom: 20 },
+  listContent: { paddingHorizontal: SPACING.md, paddingTop: 12, paddingBottom: 16, gap: 8 },
   loadMoreBtn: {
     alignSelf: 'center',
     paddingHorizontal: 14,

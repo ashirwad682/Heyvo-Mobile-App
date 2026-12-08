@@ -42,9 +42,10 @@ import {
   SecondaryButton,
 } from './GlassPrimitives';
 import { api, ApiError } from '../services/api';
-import { hasAppLockPin } from '../services/appLockService';
+import { hasAppLockPin, shouldRenderAppLockOverlay, shouldUseNativeLockPrompt } from '../services/appLockService';
 import { useAppLockStore } from '../store/useAppLockStore';
 import { useAuthStore } from '../store/useAuthStore';
+import { useCallStore } from '../store/useCallStore';
 import { useThemeStore } from '../store/useThemeStore';
 import { useResponsiveLayout } from '../theme/responsive';
 import { RADII, SPACING } from '../theme/tokens';
@@ -77,6 +78,8 @@ export function AppLockOverlay() {
 
   const isLocked = useAppLockStore((s) => s.isLocked);
   const isSetupComplete = useAppLockStore((s) => s.isSetupComplete);
+  const hasIncomingCall = useCallStore((s) => Boolean(s.incomingCall));
+  const hasActiveCall = useCallStore((s) => Boolean(s.activeCall));
   const method = useAppLockStore((s) => s.method);
   const capabilities = useAppLockStore((s) => s.capabilities);
   const rateLimit = useAppLockStore((s) => s.rateLimit);
@@ -125,7 +128,7 @@ export function AppLockOverlay() {
   }, [isLocked]);
 
   useEffect(() => {
-    if (method === 'pin' || !capabilities?.isEnrolled) {
+    if (!shouldUseNativeLockPrompt({ method, capabilities })) {
       setShowPinPad(true);
     }
   }, [method, capabilities]);
@@ -342,18 +345,37 @@ export function AppLockOverlay() {
     }
   };
 
-  if (!isAuthenticated || !isLocked || !isSetupComplete) {
+  if (
+    !shouldRenderAppLockOverlay({
+      isAuthenticated,
+      isLocked,
+      isSetupComplete,
+      hasIncomingCall,
+      hasActiveCall,
+      pathname,
+    })
+  ) {
     return null;
   }
 
   const isDark = palette.mode === 'dark';
   const isFaceBio = capabilities?.biometricType === 'face';
-  const biometricName = isFaceBio
-    ? 'Face ID'
-    : capabilities?.biometricType === 'fingerprint'
-      ? 'Fingerprint'
-      : 'Biometrics';
-  const BiometricIcon = isFaceBio ? ScanFace : Fingerprint;
+  const supportsNativePrompt = shouldUseNativeLockPrompt({ method, capabilities });
+  const biometricName =
+    method === 'device_credential'
+      ? Platform.OS === 'ios'
+        ? 'Device Passcode'
+        : 'Device PIN / Pattern'
+      : isFaceBio
+        ? Platform.OS === 'ios'
+          ? 'Face ID'
+          : 'Face Unlock'
+        : capabilities?.biometricType === 'fingerprint'
+          ? Platform.OS === 'ios'
+            ? 'Touch ID'
+            : 'Fingerprint'
+          : 'Biometrics';
+  const BiometricIcon = method === 'device_credential' ? Lock : isFaceBio ? ScanFace : Fingerprint;
 
   const keyDiameter = layout.isShortScreen || layout.isCompactPhone ? 62 : 74;
   const keypadRowGap = layout.isShortScreen ? 10 : 14;
@@ -472,8 +494,8 @@ export function AppLockOverlay() {
                 </View>
               ) : null}
 
-              {/* Biometric Unlock Stage OR Circular PIN Keypad */}
-              {!showPinPad && capabilities?.isEnrolled ? (
+              {/* Biometric / Device Lock Unlock Stage OR Circular PIN Keypad */}
+              {!showPinPad && supportsNativePrompt ? (
                 <GlassCard style={styles.biometricCard} accentBorder>
                   <View style={styles.bioHaloWrap}>
                     <Animated.View

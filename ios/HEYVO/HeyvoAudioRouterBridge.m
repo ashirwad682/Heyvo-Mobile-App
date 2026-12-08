@@ -19,4 +19,19 @@ RCT_EXTERN_METHOD(selectAudioRoute:(NSString *)routeType
                   resolve:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject)
 
+RCT_EXTERN_METHOD(syncAuthContext:(NSString * _Nullable)apiBaseUrl
+                  accessToken:(NSString * _Nullable)accessToken)
+
+RCT_EXTERN_METHOD(startRingbackTone:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+
+RCT_EXTERN_METHOD(stopRingbackTone:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+
+RCT_EXTERN_METHOD(startIncomingRingtone:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+
+RCT_EXTERN_METHOD(stopIncomingRingtone:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+
 @end

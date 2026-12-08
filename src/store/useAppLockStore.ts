@@ -9,8 +9,10 @@ import {
   getAppLockConfig,
   getAppLockPinLength,
   getBiometricCapabilities,
+  getLastNativeBiometricFinishedAt,
   getLastUnlockTimestamp,
   getRateLimitStatus,
+  isNativeBiometricAuthActive,
   saveAppLockConfig,
   setAppLockPin,
   shouldLockOnResume,
@@ -31,6 +33,7 @@ interface AppLockState {
   capabilities: BiometricCapabilities | null;
   lastActiveTimestamp: number;
   lastUnlockTimestamp: number;
+  wasBackgrounded: boolean;
   isPrivacyCurtainVisible: boolean;
   rateLimit: RateLimitStatus;
   pinLength: number;
@@ -49,6 +52,8 @@ interface AppLockState {
   handleAppStateChange: (nextState: AppStateStatus) => Promise<void>;
 }
 
+let inFlightPromptUnlockPromise: Promise<boolean> | null = null;
+
 export const useAppLockStore = create<AppLockState>((set, get) => ({
   isLocked: true,
   isSetupComplete: false,
@@ -58,6 +63,7 @@ export const useAppLockStore = create<AppLockState>((set, get) => ({
   capabilities: null,
   lastActiveTimestamp: Date.now(),
   lastUnlockTimestamp: 0,
+  wasBackgrounded: false,
   isPrivacyCurtainVisible: false,
   pinLength: 6,
   rateLimit: {
@@ -100,40 +106,50 @@ export const useAppLockStore = create<AppLockState>((set, get) => ({
   },
 
   promptUnlock: async (options) => {
-    const { method, capabilities, rateLimit } = get();
-
-    if (rateLimit.isLockedOut) {
-      const freshRateLimit = await getRateLimitStatus();
-      set({ rateLimit: freshRateLimit });
-      if (freshRateLimit.isLockedOut) {
-        return false;
-      }
+    if (inFlightPromptUnlockPromise) {
+      return inFlightPromptUnlockPromise;
     }
 
-    // For biometrics or native device credentials:
-    if (method === 'biometric' || method === 'device_credential' || options?.forceNativePrompt) {
-      const promptLabel =
-        capabilities?.biometricType === 'face'
-          ? 'Authenticate with Face ID'
-          : capabilities?.biometricType === 'fingerprint'
-            ? 'Authenticate with Fingerprint'
-            : 'Unlock HEYVO';
+    inFlightPromptUnlockPromise = (async () => {
+      const { method, capabilities, rateLimit } = get();
 
-      const res = await authenticateNativeBiometric({
-        promptMessage: promptLabel,
-        fallbackLabel: 'Use App PIN',
-        disableDeviceFallback: method === 'biometric',
-      });
-
-      if (res.success) {
-        get().unlock();
-        return true;
+      if (rateLimit.isLockedOut) {
+        const freshRateLimit = await getRateLimitStatus();
+        set({ rateLimit: freshRateLimit });
+        if (freshRateLimit.isLockedOut) {
+          return false;
+        }
       }
-    }
 
-    const updatedLimit = await getRateLimitStatus();
-    set({ rateLimit: updatedLimit });
-    return false;
+      // For biometrics or native device credentials:
+      if (method === 'biometric' || method === 'device_credential' || options?.forceNativePrompt) {
+        const promptLabel =
+          capabilities?.biometricType === 'face'
+            ? 'Authenticate with Face ID'
+            : capabilities?.biometricType === 'fingerprint'
+              ? 'Authenticate with Fingerprint'
+              : 'Unlock HEYVO';
+
+        const res = await authenticateNativeBiometric({
+          promptMessage: promptLabel,
+          fallbackLabel: 'Use App PIN',
+          disableDeviceFallback: method === 'biometric',
+        });
+
+        if (res.success) {
+          get().unlock();
+          return true;
+        }
+      }
+
+      const updatedLimit = await getRateLimitStatus();
+      set({ rateLimit: updatedLimit });
+      return false;
+    })().finally(() => {
+      inFlightPromptUnlockPromise = null;
+    });
+
+    return inFlightPromptUnlockPromise;
   },
 
   verifyPin: async (pin: string) => {
@@ -186,6 +202,8 @@ export const useAppLockStore = create<AppLockState>((set, get) => ({
       pinLength: pinLen,
       isSetupComplete: true,
       isLocked: false,
+      wasBackgrounded: false,
+      isPrivacyCurtainVisible: false,
       lastUnlockTimestamp: Date.now(),
     });
   },
@@ -207,6 +225,8 @@ export const useAppLockStore = create<AppLockState>((set, get) => ({
   unlock: () => {
     set({
       isLocked: false,
+      wasBackgrounded: false,
+      isPrivacyCurtainVisible: false,
       lastUnlockTimestamp: Date.now(),
       rateLimit: { isLockedOut: false, remainingSeconds: 0, failedAttempts: 0 },
     });
@@ -217,39 +237,61 @@ export const useAppLockStore = create<AppLockState>((set, get) => ({
   },
 
   handleAppStateChange: async (nextState) => {
-    const { isSetupComplete, timeoutPolicy, lastActiveTimestamp } = get();
+    const { isSetupComplete, timeoutPolicy } = get();
     const callState = useCallStore.getState();
     const isCallActive = Boolean(callState.activeCall || callState.incomingCall);
+    const nativeAuthActive = isNativeBiometricAuthActive();
 
-    if (nextState === 'background' || nextState === 'inactive') {
-      // Show privacy screen in application switcher
-      set({ isPrivacyCurtainVisible: true, lastActiveTimestamp: Date.now() });
+    if (nextState === 'background') {
+      if (nativeAuthActive) {
+        return;
+      }
+      set({
+        isPrivacyCurtainVisible: true,
+        lastActiveTimestamp: Date.now(),
+        wasBackgrounded: true,
+      });
 
-      // If policy is immediate, lock right away (preserving active calls)
+      // Lock immediately on actual backgrounding when policy is immediate (preserving active calls)
       if (isSetupComplete && timeoutPolicy === 'immediate' && !isCallActive) {
         set({ isLocked: true });
       }
+    } else if (nextState === 'inactive') {
+      // System modals on iOS (Face ID sheet, permission prompts, alerts) emit 'inactive'
+      // without ever backgrounding the app; only show the switcher curtain when not inside biometric auth.
+      if (!nativeAuthActive) {
+        set({ isPrivacyCurtainVisible: true });
+      }
     } else if (nextState === 'active') {
-      // Remove privacy curtain
-      set({ isPrivacyCurtainVisible: false });
+      const { wasBackgrounded, lastActiveTimestamp, lastUnlockTimestamp } = get();
+      set({ isPrivacyCurtainVisible: false, wasBackgrounded: false });
 
-      if (isSetupComplete) {
-        const mustLock = shouldLockOnResume({
-          lastActiveTimestamp,
-          policy: timeoutPolicy,
-          isCallActive,
-        });
+      if (!isSetupComplete || !wasBackgrounded) {
+        return;
+      }
 
-        if (mustLock) {
-          set({ isLocked: true });
-          // Automatically prompt for biometrics on resume
-          const { method, capabilities } = get();
-          if (
-            (method === 'biometric' && capabilities?.isEnrolled) ||
-            method === 'device_credential'
-          ) {
-            void get().promptUnlock();
-          }
+      const now = Date.now();
+      const recentlyFinishedNativeAuth = now - getLastNativeBiometricFinishedAt() < 1500;
+      const recentlyUnlocked = now - lastUnlockTimestamp < 2000;
+      if (nativeAuthActive || recentlyFinishedNativeAuth || recentlyUnlocked) {
+        return;
+      }
+
+      const mustLock = shouldLockOnResume({
+        lastActiveTimestamp,
+        policy: timeoutPolicy,
+        isCallActive,
+      });
+
+      if (mustLock) {
+        set({ isLocked: true });
+        // Automatically prompt for biometrics once on genuine background resume
+        const { method, capabilities } = get();
+        if (
+          (method === 'biometric' && capabilities?.isEnrolled) ||
+          method === 'device_credential'
+        ) {
+          await get().promptUnlock();
         }
       }
     }

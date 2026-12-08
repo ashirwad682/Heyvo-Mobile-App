@@ -94,8 +94,8 @@ export const SettingsAmbientBackground: React.FC<{
           styles.ambientGlowTop,
           {
             backgroundColor: isDark
-              ? 'rgba(99, 102, 241, 0.11)'
-              : 'rgba(79, 70, 229, 0.08)',
+              ? 'rgba(99, 102, 241, 0.07)'
+              : 'rgba(79, 70, 229, 0.045)',
           },
         ]}
       />
@@ -105,8 +105,8 @@ export const SettingsAmbientBackground: React.FC<{
           styles.ambientGlowBottom,
           {
             backgroundColor: isDark
-              ? 'rgba(37, 99, 235, 0.09)'
-              : 'rgba(59, 130, 246, 0.10)',
+              ? 'rgba(37, 99, 235, 0.06)'
+              : 'rgba(59, 130, 246, 0.05)',
           },
         ]}
       />
@@ -453,7 +453,7 @@ export const AvatarBadge: React.FC<{
             style={{
               color: isDark ? '#93C5FD' : '#1A6AE5',
               fontWeight: '700',
-              fontSize: Math.round(size * (initials.length > 1 ? 0.35 : 0.41)),
+              fontSize: Math.max(9, Math.round(size * (initials.length > 1 ? 0.36 : 0.42))),
             }}
           >
             {initials}
