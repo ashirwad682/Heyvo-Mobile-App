@@ -35,6 +35,8 @@ export interface CallQualityMetrics {
   inboundVideoFramesDelta?: number | null;
   transportProtocol?: 'udp' | 'tcp' | null;
   candidateType?: 'host' | 'srflx' | 'prflx' | 'relay' | string | null;
+  hasTurnRelay?: boolean;
+  iceState?: string | null;
 }
 
 export interface PreviousRtpSample {
@@ -46,7 +48,14 @@ export interface PreviousRtpSample {
 }
 
 export const DEFAULT_STUN_ICE_SERVERS: IceServerConfig[] = [
-  { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+  {
+    urls: [
+      'stun:stun.l.google.com:19302',
+      'stun:stun1.l.google.com:19302',
+      'stun:stun2.l.google.com:19302',
+      'stun:stun.cloudflare.com:3478',
+    ],
+  },
 ];
 
 let iceCache: { servers: IceServerConfig[]; expiresAt: number } | null = null;
@@ -188,8 +197,7 @@ export function computeCallQualityFromStatsReport(
       remoteCandidates.set(String(stat.id), stat);
     } else if (
       stat.type === 'candidate-pair' &&
-      stat.state === 'succeeded' &&
-      stat.nominated !== false
+      (stat.nominated === true || (stat.state === 'succeeded' && stat.nominated !== false))
     ) {
       activePair = stat;
       if (typeof stat.currentRoundTripTime === 'number') {

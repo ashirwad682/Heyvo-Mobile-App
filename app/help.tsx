@@ -299,7 +299,7 @@ const styles = StyleSheet.create({
   },
   backBtn: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   headerTitle: { fontSize: 19, fontWeight: '800' },
-  scroll: { padding: SPACING.lg, gap: SPACING.md, paddingBottom: 40 },
+  scroll: { paddingHorizontal: SPACING.lg, paddingTop: SPACING.xs, gap: SPACING.md, paddingBottom: 40 },
   searchWrap: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -150,16 +150,9 @@ export const ScreenHeader: React.FC<{
   rightElement?: React.ReactNode;
 }> = ({ title, subtitle, onBack, rightElement }) => {
   const palette = useThemeStore((s) => s.palette);
+  const isDark = palette.mode === 'dark';
   return (
-    <View
-      style={[
-        styles.screenHeader,
-        {
-          backgroundColor: palette.glassStrong,
-          borderBottomColor: palette.borderSubtle,
-        },
-      ]}
-    >
+    <View style={styles.screenHeader}>
       {onBack ? (
         <Pressable
           onPress={onBack}
@@ -167,19 +160,26 @@ export const ScreenHeader: React.FC<{
           style={({ pressed }) => [
             styles.screenHeaderBackBtn,
             {
-              backgroundColor: palette.bgSecondary,
-              borderColor: palette.borderSubtle,
+              backgroundColor: isDark ? palette.glassCard : 'rgba(255, 255, 255, 0.96)',
+              borderColor: palette.glassBorder,
+              shadowColor: isDark ? '#000000' : '#0F172A',
+              shadowOpacity: isDark ? 0.28 : 0.06,
               opacity: pressed ? 0.72 : 1,
             },
           ]}
           accessibilityRole="button"
           accessibilityLabel="Go back"
         >
-          <ArrowLeft size={19} color={palette.textPrimary} />
+          <ArrowLeft size={18} strokeWidth={2.2} color={palette.textPrimary} />
         </Pressable>
       ) : null}
       <View style={{ flex: 1, minWidth: 0 }}>
-        <Text numberOfLines={1} style={[styles.screenHeaderTitle, { color: palette.textPrimary }]}>
+        <Text
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.85}
+          style={[styles.screenHeaderTitle, { color: palette.textPrimary }]}
+        >
           {title}
         </Text>
         {subtitle ? (
@@ -329,7 +329,8 @@ export const DangerButton: React.FC<{
   disabled?: boolean;
   loading?: boolean;
   style?: StyleProp<ViewStyle>;
-}> = ({ title, onPress, disabled, loading, style }) => {
+  icon?: React.ReactNode;
+}> = ({ title, onPress, disabled, loading, style, icon }) => {
   const palette = useThemeStore((s) => s.palette);
   const isDisabled = Boolean(disabled || loading);
   return (
@@ -353,7 +354,10 @@ export const DangerButton: React.FC<{
       {loading ? (
         <ActivityIndicator color={palette.error} size="small" />
       ) : (
-        <Text style={[styles.secondaryBtnText, { color: palette.error }]}>{title}</Text>
+        <View style={styles.buttonRow}>
+          {icon}
+          <Text style={[styles.secondaryBtnText, { color: palette.error }]}>{title}</Text>
+        </View>
       )}
     </Pressable>
   );
@@ -971,8 +975,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
     paddingHorizontal: SPACING.lg,
-    paddingVertical: 12,
-    borderBottomWidth: 1,
+    paddingTop: SPACING.sm,
+    paddingBottom: SPACING.md,
   },
   screenHeaderBackBtn: {
     width: 38,
@@ -981,9 +985,12 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 2,
   },
   screenHeaderTitle: {
-    fontSize: 19,
+    fontSize: 18,
     fontWeight: '800',
     letterSpacing: -0.2,
   },

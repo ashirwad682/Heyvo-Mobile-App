@@ -407,6 +407,7 @@ final class HeyvoAudioRouter: RCTEventEmitter {
 
     if type == .ended {
       try? configureSessionCategory(isVideo: currentIsVideo)
+      HeyvoSetWebRtcAudioActive(true)
       if let target = lastSelectedType {
         _ = applyRouteInternal(routeType: target, deviceId: nil)
       }
@@ -429,13 +430,19 @@ final class HeyvoAudioRouter: RCTEventEmitter {
       self.sessionActive = true
       self.currentIsVideo = isVideo
       self.preferSpeakerFallback = preferSpeaker
+      self.ringbackPlayer?.stop()
+      self.ringbackPlayer = nil
+      self.incomingRingtonePlayer?.stop()
+      self.incomingRingtonePlayer = nil
       self.registerObservers()
 
+      HeyvoConfigureWebRtcManualAudio(true)
       do {
         try self.configureSessionCategory(isVideo: isVideo)
       } catch {
         // Ignore transient session activation failures under CallKit
       }
+      HeyvoSetWebRtcAudioActive(true)
 
       let inputs = AVAudioSession.sharedInstance().availableInputs ?? []
       let hasBt = inputs.contains { self.isBluetoothInputPort($0.portType) }
@@ -476,6 +483,7 @@ final class HeyvoAudioRouter: RCTEventEmitter {
       self.incomingRingtonePlayer?.stop()
       self.incomingRingtonePlayer = nil
       self.unregisterObservers()
+      HeyvoSetWebRtcAudioActive(false)
       let session = AVAudioSession.sharedInstance()
       try? session.overrideOutputAudioPort(.none)
       try? session.setPreferredInput(nil)
@@ -530,6 +538,14 @@ final class HeyvoAudioRouter: RCTEventEmitter {
       payload["selected"] = ok
       self.emitRoutesChanged()
       resolve(payload)
+    }
+  }
+
+  @objc
+  func setWebRtcAudioActive(_ active: Bool) {
+    DispatchQueue.main.async {
+      HeyvoConfigureWebRtcManualAudio(true)
+      HeyvoSetWebRtcAudioActive(active)
     }
   }
 

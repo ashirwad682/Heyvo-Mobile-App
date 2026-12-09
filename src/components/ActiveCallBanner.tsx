@@ -391,7 +391,7 @@ export const ActiveCallBanner: React.FC<ActiveCallBannerProps> = ({ onCompactLay
           )
         ) : hasRemoteVideo && RtcView ? (
           <RtcView
-            key={`sys-pip-remote-main-${activeCall.callId}-${remoteRev}-${activeCall.peerScreenSharing ? 'contain' : 'cover'}`}
+            key={`sys-pip-remote-main-${activeCall.callId}-${activeCall.peerScreenSharing ? 'contain' : 'cover'}`}
             streamURL={activeCall.remoteStream.toURL()}
             objectFit={activeCall.peerScreenSharing ? 'contain' : 'cover'}
             zOrder={0}
@@ -416,7 +416,7 @@ export const ActiveCallBanner: React.FC<ActiveCallBannerProps> = ({ onCompactLay
           <View style={styles.systemPipLocalBox}>
             {hasRemoteVideo && RtcView ? (
               <RtcView
-                key={`sys-pip-remote-inset-${activeCall.callId}-${remoteRev}-${activeCall.peerScreenSharing ? 'contain' : 'cover'}`}
+                key={`sys-pip-remote-inset-${activeCall.callId}-${activeCall.peerScreenSharing ? 'contain' : 'cover'}`}
                 streamURL={activeCall.remoteStream.toURL()}
                 objectFit={activeCall.peerScreenSharing ? 'contain' : 'cover'}
                 zOrder={1}
@@ -729,7 +729,7 @@ export const ActiveCallBanner: React.FC<ActiveCallBannerProps> = ({ onCompactLay
           )
         ) : hasRemoteVideo && RtcView ? (
           <RtcView
-            key={`pip-remote-main-${activeCall.callId}-${remoteRev}`}
+            key={`pip-remote-main-${activeCall.callId}`}
             streamURL={activeCall.remoteStream.toURL()}
             objectFit="contain"
             zOrder={0}
@@ -779,7 +779,7 @@ export const ActiveCallBanner: React.FC<ActiveCallBannerProps> = ({ onCompactLay
           {videoViewSwapped ? (
             hasRemoteVideo && RtcView ? (
               <RtcView
-                key={`pip-remote-inset-${activeCall.callId}-${remoteRev}`}
+                key={`pip-remote-inset-${activeCall.callId}`}
                 streamURL={activeCall.remoteStream.toURL()}
                 objectFit="contain"
                 zOrder={1}

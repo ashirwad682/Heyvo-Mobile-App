@@ -8,14 +8,17 @@ import type { CallType, UserPublicProfile } from '@aevra/shared';
 import { api } from '../services/api';
 import { getSocket, reconnectSocket } from '../services/socket';
 import {
+  answerNativeIncomingCallUi,
   checkCallSessionState,
   displayNativeIncomingCall,
   endNativeCallUi,
   getAvailableAudioRoutes,
   reportNativeCallConnected,
+  reportNativeCallConnecting,
   reportNativeOutgoingCall,
   setNativeCallAudioRoute,
   setNativeCallAudioRouteSpeaker,
+  setNativeCallMuted,
   startNativeCallAudioSession,
   startNativeIncomingRingtone,
   startNativeOutgoingRingback,
@@ -338,13 +341,25 @@ function stopStatsPolling(): void {
   }
 }
 
-function cleanupRtc(): void {
+function cleanupRtc(preserveCallId?: string): void {
   stopStatsPolling();
   stopRingAlert();
   setCallKeepAwake(false);
-  pendingRemoteOffer = null;
-  pendingCallAcceptedId = null;
-  pendingRemoteCandidates = [];
+  if (preserveCallId) {
+    if (!sameCallId(pendingRemoteOffer?.callId, preserveCallId)) {
+      pendingRemoteOffer = null;
+    }
+    if (!sameCallId(pendingCallAcceptedId, preserveCallId)) {
+      pendingCallAcceptedId = null;
+    }
+    pendingRemoteCandidates = pendingRemoteCandidates.filter((c) =>
+      sameCallId(c.callId, preserveCallId),
+    );
+  } else {
+    pendingRemoteOffer = null;
+    pendingCallAcceptedId = null;
+    pendingRemoteCandidates = [];
+  }
   rtcController?.destroy();
   rtcController = null;
   void stopNativeCallAudioSession();
@@ -557,6 +572,21 @@ function createCallPeerConnectionOptions(params: {
     onMediaConnected: () => {
       stopRingAlert();
       reportNativeCallConnected(callId);
+      const preConnectCall = useCallStore.getState().activeCall;
+      if (preConnectCall && sameCallId(preConnectCall.callId, callId)) {
+        void startNativeCallAudioSession({
+          preferSpeaker: preConnectCall.speakerOn,
+          isVideo: preConnectCall.callType === 'video',
+        });
+        if (
+          preConnectCall.activeAudioRoute?.type === 'bluetooth' ||
+          preConnectCall.activeAudioRoute?.type === 'headset'
+        ) {
+          void setNativeCallAudioRoute(callId, preConnectCall.activeAudioRoute);
+        } else {
+          setNativeCallAudioRouteSpeaker(callId, preConnectCall.speakerOn);
+        }
+      }
       set((s) => {
         if (!s.activeCall || !sameCallId(s.activeCall.callId, callId)) return s;
         return {
@@ -658,13 +688,16 @@ function createCallPeerConnectionOptions(params: {
           mediaFingerprint: fingerprint ?? undefined,
         });
       } else {
+        reconnectSocket();
         void api
           .post('/calls/offer', {
             callId,
             sdp,
             mediaFingerprint: fingerprint ?? undefined,
           })
-          .catch(() => undefined);
+          .catch((err) => {
+            console.warn('[HEYVO-CallStore] POST /calls/offer failed:', err);
+          });
       }
       set((s) =>
         s.activeCall?.callId === callId
@@ -678,6 +711,14 @@ function createCallPeerConnectionOptions(params: {
       );
     },
     onResendLocalOffer: (sdp: { type: 'offer'; sdp: string }, fingerprint: string | null) => {
+      const sock = getSocket();
+      if (sock?.connected) {
+        sock.emit('webrtc:offer', {
+          callId,
+          sdp,
+          mediaFingerprint: fingerprint ?? undefined,
+        });
+      }
       void api
         .post('/calls/offer', {
           callId,
@@ -753,6 +794,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
       setCallKeepAwake(true);
       const { requestCallMediaPermissions } = await import('../services/webrtcCallService');
       await requestCallMediaPermissions(callType);
+
       const initialRoutes = await startNativeCallAudioSession({
         preferSpeaker: defaultSpeaker,
         isVideo: callType === 'video',
@@ -980,7 +1022,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
         void api.post('/calls/end', { callId: prevActive.callId, reason: 'replaced' }).catch(() => undefined);
       }
 
-      cleanupRtc();
+      cleanupRtc(callId);
       const controller = new HeyvoWebRtcController();
       rtcController = controller;
       const defaultSpeaker = meta.callType === 'video';
@@ -995,7 +1037,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
         await requestCallMediaPermissions(meta.callType);
         localStream = await controller.startLocalMedia(meta.callType);
       } catch (mediaErr) {
-        cleanupRtc();
+        cleanupRtc(callId);
         endNativeCallUi(callId);
         getSocket()?.emit('call:reject', { callId, reason: 'permission_denied' });
         await api.post('/calls/reject', { callId, reason: 'permission_denied' }).catch(() => undefined);
@@ -1007,6 +1049,8 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
         });
         return;
       }
+
+      answerNativeIncomingCallUi(callId);
 
       const initialRoutes = await startNativeCallAudioSession({
         preferSpeaker: defaultSpeaker,
@@ -1107,7 +1151,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
         await get().handleRemoteOffer(buffered);
       }
     } catch (err) {
-      cleanupRtc();
+      cleanupRtc(callId);
       endNativeCallUi(callId);
       const stillActive = get().activeCall?.callId === callId;
       if (stillActive) {
@@ -1167,6 +1211,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     }
     const nextMuted = !active.muted;
     rtcController?.setMuted(nextMuted);
+    setNativeCallMuted(active.callId, nextMuted);
     getSocket()?.emit('call:mute_state', { callId: active.callId, muted: nextMuted });
     set({ activeCall: { ...active, muted: nextMuted } });
   },
@@ -1623,6 +1668,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     const active = get().activeCall;
     if (!active || !sameCallId(active.callId, payload.callId)) return;
     stopRingAlert();
+    reportNativeCallConnecting(payload.callId);
 
     if (active.status !== 'connected') {
       set({
@@ -1775,6 +1821,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
 
     if (missedAcceptOnOutgoing) {
       stopRingAlert();
+      reportNativeCallConnecting(callId);
     }
 
     set({
@@ -1846,7 +1893,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     }
     if (sameCallId(active?.callId, callId)) {
       endNativeCallUi(active!.callId);
-      cleanupRtc();
+      cleanupRtc(callId);
       set({
         activeCall: null,
         pendingVideoUpgrade: null,
@@ -1860,7 +1907,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     const active = get().activeCall;
     if (sameCallId(active?.callId, callId)) {
       endNativeCallUi(active!.callId);
-      cleanupRtc();
+      cleanupRtc(callId);
       set({
         activeCall: null,
         pendingVideoUpgrade: null,
@@ -1923,7 +1970,8 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
           mediaFingerprint: result.fingerprint ?? undefined,
         });
       }
-    } catch {
+    } catch (err) {
+      console.warn('[HEYVO-CallStore] handleRemoteOffer failed:', err);
       set({ callError: 'Failed to process remote offer.' });
     }
   },
@@ -1947,15 +1995,18 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
       for (const q of queuedCandidates) {
         void rtcController.addIceCandidate(q.candidate);
       }
-    } catch {
-      // Non-fatal
+    } catch (err) {
+      console.warn('[HEYVO-CallStore] handleRemoteAnswer failed:', err);
     }
   },
 
   handleRemoteIceCandidate: async ({ callId, candidate }) => {
     const active = get().activeCall;
-    if (!active || !sameCallId(active.callId, callId)) return;
-    if (!rtcController || !rtcController.isReady()) {
+    if (active && !sameCallId(active.callId, callId)) return;
+    if (!active || !rtcController || !rtcController.isReady()) {
+      if (pendingRemoteCandidates.length > 200) {
+        pendingRemoteCandidates.shift();
+      }
       pendingRemoteCandidates.push({ callId, candidate });
       return;
     }
@@ -2127,7 +2178,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
               ? 'reconnecting'
               : 'connecting';
 
-        cleanupRtc();
+        cleanupRtc(remoteCall.id);
         const controller = new HeyvoWebRtcController();
         rtcController = controller;
         const defaultSpeaker = remoteCall.callType === 'video';
@@ -2135,6 +2186,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
           const { requestCallMediaPermissions } = await import('../services/webrtcCallService');
           await requestCallMediaPermissions(remoteCall.callType);
           const localStream = await controller.startLocalMedia(remoteCall.callType);
+
           const initialRoutes = await startNativeCallAudioSession({
             preferSpeaker: defaultSpeaker,
             isVideo: remoteCall.callType === 'video',

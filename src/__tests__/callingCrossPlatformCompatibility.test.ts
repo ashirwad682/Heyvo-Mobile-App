@@ -47,12 +47,13 @@ vi.mock('@react-native-community/netinfo', () => ({
   },
 }));
 import {
+  clearIceServerCache,
   computeCallQualityFromStatsReport,
   formatCallDisplayStatus,
 } from '../services/callMediaUtils';
 import * as nativeCallBridge from '../services/nativeCallBridge';
 import { handleNativeEndCallAction } from '../services/realtimeSync';
-import { HeyvoWebRtcController } from '../services/webrtcCallService';
+import { HeyvoWebRtcController, normalizeIceServers } from '../services/webrtcCallService';
 import { useAuthStore } from '../store/useAuthStore';
 import { useCallStore, type ActiveCallSession } from '../store/useCallStore';
 import { api } from '../services/api';
@@ -96,6 +97,7 @@ describe('HEYVO Cross-Platform Calling Compatibility (Website <-> Android <-> iO
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
+    clearIceServerCache();
     useCallStore.setState({
       activeCall: null,
       incomingCall: null,
@@ -316,7 +318,22 @@ describe('HEYVO Cross-Platform Calling Compatibility (Website <-> Android <-> iO
     const callId = 'dddd1111-2222-3333-4444-555566660000';
     const emit = vi.fn();
     vi.spyOn(socketModule, 'getSocket').mockReturnValue({ connected: true, emit } as any);
-    vi.spyOn(api, 'get').mockResolvedValue({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] } as any);
+    vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
+      if (url.includes('ice-servers')) {
+        return { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] } as any;
+      }
+      return {
+        isActive: true,
+        call: {
+          id: callId,
+          conversationId: 'conv-early-ice',
+          callerId: 'peer-ice',
+          callType: 'audio',
+          callStatus: 'ringing',
+          startedAt: new Date().toISOString(),
+        },
+      } as any;
+    });
     vi.spyOn(api, 'post').mockResolvedValue({
       call: { id: callId, callStatus: 'initiating', startedAt: new Date().toISOString() },
     } as any);
@@ -373,7 +390,22 @@ describe('HEYVO Cross-Platform Calling Compatibility (Website <-> Android <-> iO
     const callId = 'eeee1111-2222-3333-4444-555566661111';
     const emit = vi.fn();
     vi.spyOn(socketModule, 'getSocket').mockReturnValue({ connected: true, emit } as any);
-    vi.spyOn(api, 'get').mockResolvedValue({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] } as any);
+    vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
+      if (url.includes('ice-servers')) {
+        return { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] } as any;
+      }
+      return {
+        isActive: true,
+        call: {
+          id: callId,
+          conversationId: 'conv-early-ice',
+          callerId: 'peer-ice',
+          callType: 'audio',
+          callStatus: 'ringing',
+          startedAt: new Date().toISOString(),
+        },
+      } as any;
+    });
     vi.spyOn(api, 'post').mockResolvedValue({
       call: { id: callId, callStatus: 'initiating', startedAt: new Date().toISOString() },
     } as any);
@@ -562,5 +594,248 @@ describe('HEYVO Cross-Platform Calling Compatibility (Website <-> Android <-> iO
     expect(emit).toHaveBeenCalledWith('call:busy', { callId: secondCallId });
     expect(endUiSpy).toHaveBeenCalledWith(secondCallId);
     expect(useCallStore.getState().incomingCall).toBeNull();
+  });
+
+  it('normalizes non-UUID call IDs safely for iOS CallKit NSUUID and syncs outgoing/mute lifecycle without crashing', async () => {
+    const reactNative = await import('react-native');
+    const prevOs = reactNative.Platform.OS;
+    reactNative.Platform.OS = 'ios';
+    try {
+      const { getIosCallDeliveryDiagnostics } = nativeCallBridge;
+      const diag = getIosCallDeliveryDiagnostics();
+      expect(diag).toEqual({
+        callKitSupported: false,
+        callKitConfigured: false,
+        voipTokenPresent: false,
+      });
+
+      const callId = 'legacy-non-uuid-call-123';
+      const displayed = nativeCallBridge.displayNativeIncomingCall({
+        callId,
+        callerName: 'Riya',
+        callType: 'audio',
+      });
+      expect(displayed).toBe(false);
+
+      nativeCallBridge.reportNativeCallConnecting(callId);
+      nativeCallBridge.answerNativeIncomingCallUi(callId);
+      nativeCallBridge.setNativeCallMuted(callId, true);
+      nativeCallBridge.reportNativeCallConnected(callId);
+      nativeCallBridge.endNativeCallUi(callId);
+    } finally {
+      reactNative.Platform.OS = prevOs;
+    }
+  });
+
+  it('normalizes ICE servers without null credentials and always keeps STUN fallbacks', () => {
+    const normalized = normalizeIceServers([
+      {
+        url: 'turn:relay.heyvo.test:3478?transport=udp',
+        username: null as any,
+        credential: '',
+      } as any,
+      { urls: ['  ', 'turns:relay.heyvo.test:5349?transport=tcp'], username: 'u1', credential: 'p1' },
+    ]);
+
+    expect(normalized[0]).toEqual({ urls: 'turn:relay.heyvo.test:3478?transport=udp' });
+    expect('username' in normalized[0]).toBe(false);
+    expect('credential' in normalized[0]).toBe(false);
+    expect(normalized[1]).toEqual({
+      urls: ['turns:relay.heyvo.test:5349?transport=tcp'],
+      username: 'u1',
+      credential: 'p1',
+    });
+    expect(normalized.some((s) => JSON.stringify(s.urls).includes('stun:'))).toBe(true);
+    expect(normalizeIceServers([]).some((s) => JSON.stringify(s.urls).includes('stun:'))).toBe(true);
+  });
+
+  it('idempotently returns cached answer for duplicate remote offers and rejects broken SDP offers', async () => {
+    const controller = new HeyvoWebRtcController();
+    const fakePc: any = {
+      signalingState: 'stable',
+      remoteDescription: null,
+      localDescription: null,
+      setRemoteDescription: vi.fn(async (desc: any) => {
+        fakePc.remoteDescription = desc;
+        fakePc.signalingState = 'have-remote-offer';
+      }),
+      createAnswer: vi.fn().mockResolvedValue({ type: 'answer', sdp: 'v=0\r\nanswer\r\n' }),
+      setLocalDescription: vi.fn(async (desc: any) => {
+        fakePc.localDescription = desc;
+        fakePc.signalingState = 'stable';
+      }),
+    };
+    (controller as any).pc = fakePc;
+
+    const first = await controller.handleRemoteOffer({ type: 'offer', sdp: 'v=0\r\noffer-1\r\n' });
+    const duplicate = await controller.handleRemoteOffer({ type: 'offer', sdp: 'v=0\r\noffer-1\r\n' });
+
+    expect(first.answer?.sdp).toBe('v=0\r\nanswer\r\n');
+    expect(duplicate).toEqual(first);
+    expect(fakePc.setRemoteDescription).toHaveBeenCalledTimes(1);
+    expect(fakePc.createAnswer).toHaveBeenCalledTimes(1);
+
+    fakePc.setRemoteDescription.mockRejectedValueOnce(new Error('Invalid SDP m-line'));
+    await expect(
+      controller.handleRemoteOffer({ type: 'offer', sdp: 'v=0\r\nbad-offer\r\n' }),
+    ).rejects.toThrow('Invalid SDP m-line');
+  });
+
+  it('buffers early ICE candidates before activeCall commit and skips empty end-of-candidates', async () => {
+    const callId = 'bbbb2222-3333-4444-5555-666677778888';
+    const addIceCandidate = vi.fn().mockResolvedValue(undefined);
+    const fakePc: any = {
+      signalingState: 'have-remote-offer',
+      connectionState: 'connecting',
+      iceConnectionState: 'checking',
+      localDescription: null,
+      remoteDescription: { type: 'offer', sdp: 'v=0\r\n' },
+      getSenders: () => [],
+      addTrack: vi.fn(),
+      addIceCandidate,
+      close: vi.fn(),
+    };
+    vi.spyOn(socketModule, 'getSocket').mockReturnValue({ connected: true, emit: vi.fn() } as any);
+    vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
+      if (url.includes('ice-servers')) {
+        return { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] } as any;
+      }
+      return {
+        isActive: true,
+        call: {
+          id: callId,
+          conversationId: 'conv-early-ice',
+          callerId: 'peer-ice',
+          callType: 'audio',
+          callStatus: 'ringing',
+          startedAt: new Date().toISOString(),
+        },
+      } as any;
+    });
+    vi.spyOn(api, 'post').mockResolvedValue({
+      call: { id: callId, callStatus: 'accepted', startedAt: new Date().toISOString() },
+    } as any);
+    vi.spyOn(HeyvoWebRtcController.prototype, 'startLocalMedia').mockResolvedValue({
+      getTracks: () => [],
+      getAudioTracks: () => [{ id: 'a1', readyState: 'live' }],
+    } as any);
+    vi.spyOn(HeyvoWebRtcController.prototype, 'createPeerConnection').mockImplementation(async function (this: any, opts: any) {
+      this.pc = fakePc;
+      this.callbacks = opts;
+      return fakePc;
+    });
+
+    useCallStore.setState({
+      incomingCall: {
+        callId,
+        conversationId: 'conv-early-ice',
+        callerId: 'peer-ice',
+        callType: 'audio',
+        startedAt: new Date().toISOString(),
+        peer: { id: 'peer-ice', username: 'peerice', phoneVerified: true },
+      },
+    });
+
+    // Candidate arrives before acceptIncomingCall commits activeCall (must buffer instead of drop)
+    await useCallStore.getState().handleRemoteIceCandidate({
+      callId,
+      candidate: { candidate: 'candidate:early 1 udp 2122 10.0.0.1 5000 typ host', sdpMid: '0', sdpMLineIndex: 0 },
+    });
+    // Empty end-of-candidates payload should be ignored cleanly
+    await useCallStore.getState().handleRemoteIceCandidate({
+      callId,
+      candidate: { candidate: '', sdpMid: '0', sdpMLineIndex: 0 },
+    });
+
+    await useCallStore.getState().acceptIncomingCall(callId);
+
+    expect(addIceCandidate).toHaveBeenCalledTimes(1);
+    expect(addIceCandidate.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ candidate: 'candidate:early 1 udp 2122 10.0.0.1 5000 typ host' }),
+    );
+  });
+
+  it('preserves a single stable remote MediaStream across multiple ontrack and mute events', async () => {
+    const controller = new HeyvoWebRtcController();
+    const fakePc: any = {
+      signalingState: 'stable',
+      connectionState: 'connecting',
+      iceConnectionState: 'checking',
+      getSenders: () => [],
+      addTrack: vi.fn(),
+      close: vi.fn(),
+    };
+    const prevRtcPc = mockWebRtcExports.RTCPeerConnection;
+    const prevMediaStream = mockWebRtcExports.MediaStream;
+    let allocatedStreams = 0;
+
+    mockWebRtcExports.RTCPeerConnection = function MockPc() {
+      return fakePc;
+    } as any;
+    mockWebRtcExports.MediaStream = class MockMediaStream {
+      private tracks: any[] = [];
+      constructor(initialTracks?: any[]) {
+        allocatedStreams += 1;
+        if (Array.isArray(initialTracks)) {
+          this.tracks = [...initialTracks];
+        }
+      }
+      getTracks() {
+        return this.tracks;
+      }
+      getAudioTracks() {
+        return this.tracks.filter((t) => t.kind === 'audio');
+      }
+      getVideoTracks() {
+        return this.tracks.filter((t) => t.kind === 'video');
+      }
+      addTrack(t: any) {
+        this.tracks.push(t);
+      }
+      removeTrack(t: any) {
+        this.tracks = this.tracks.filter((x) => x !== t);
+      }
+      toURL() {
+        return 'stream-stable-1';
+      }
+    } as any;
+    vi.spyOn(api, 'get').mockResolvedValue({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] } as any);
+
+    try {
+      const onRemoteStream = vi.fn();
+      const onRemoteTrackStateChange = vi.fn();
+      await controller.createPeerConnection({
+        selfUserId: 'u1',
+        peerUserId: 'u2',
+        onIceCandidate: vi.fn(),
+        onRemoteStream,
+        onConnectionStateChange: vi.fn(),
+        onRemoteTrackStateChange,
+      });
+
+      const audioTrack = { id: 'a-remote', kind: 'audio', enabled: false, readyState: 'live', addEventListener: vi.fn() };
+      const videoTrack = { id: 'v-remote', kind: 'video', enabled: false, readyState: 'live', addEventListener: vi.fn() };
+      fakePc.ontrack({ track: audioTrack, streams: [{ getTracks: () => [audioTrack] }] });
+      const firstStream = controller.getRemoteStream();
+
+      fakePc.ontrack({ track: videoTrack, streams: [{ getTracks: () => [videoTrack] }] });
+      const secondStream = controller.getRemoteStream();
+
+      expect(allocatedStreams).toBe(1);
+      expect(secondStream).toBe(firstStream);
+      expect(audioTrack.enabled).toBe(true);
+      expect(videoTrack.enabled).toBe(true);
+      expect(firstStream.getAudioTracks().map((t: any) => t.id)).toEqual(['a-remote']);
+      expect(firstStream.getVideoTracks().map((t: any) => t.id)).toEqual(['v-remote']);
+
+      const muteCall = audioTrack.addEventListener.mock.calls.find((c: any[]) => c[0] === 'mute')?.[1];
+      muteCall?.();
+      expect(allocatedStreams).toBe(1);
+      expect(controller.getRemoteStream()).toBe(firstStream);
+      expect(onRemoteTrackStateChange).toHaveBeenCalledWith(firstStream);
+    } finally {
+      mockWebRtcExports.RTCPeerConnection = prevRtcPc;
+      mockWebRtcExports.MediaStream = prevMediaStream;
+    }
   });
 });

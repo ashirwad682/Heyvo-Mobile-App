@@ -13,13 +13,35 @@ HEYVO adheres strictly to [Semantic Versioning (SemVer 2.0.0)](https://semver.or
 
 | Platform | Latest Stable Version | Build Number / Version Code | Release Date | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **Android** | `2.5.0` | `13` | December 8, 2026 | Release Build (`debug.keystore` fallback unless CI secrets provided) |
-| **iOS** | `2.5.0` | `13` | December 8, 2026 | Unsigned `arm64` IPA (Signed with Apple Distribution secrets) |
+| **Android** | `2.6.0` | `14` | December 9, 2026 | Release Build (`debug.keystore` fallback unless CI secrets provided) |
+| **iOS** | `2.6.0` | `14` | December 9, 2026 | Unsigned `arm64` IPA (Signed with Apple Distribution secrets) |
 | **Website** | `1.2.2` | `7` | December 2, 2026 | Active Stable Production |
 
 ---
 
 ## Release Notes
+
+### [2.6.0] — 2026-12-09
+
+**Classification**: Minor Release (WebRTC Audio/ICE & CallKit Reliability, Premium Redesigned Profile UI, Borderless Settings Header, Split Chats History-Clear vs List-Deletion Actions)
+
+#### New Features & Enhancements
+- **Redesigned Premium Profile Screen (`AccountProfileView`)**:
+  - Replaced the legacy stacked profile form with a gradient hero cover card (`palette.outBubbleGradient`), `End-to-End Encrypted` pill badge, overlapping elevated avatar with quick camera action, tap-to-copy `@username` handle chip, photo quick actions (`Gallery Crop`, `Camera`, `Remove Photo`), 3-column summary bar (`Chats`, `Presence`, `Identity`), live `0/64` display name editor, icon-led **Identity & Device Record**, collapsible **Change Password** drawer, and direct **App Lock** / **Linked Devices** shortcuts.
+- **Settings Top Header Consistency (`ScreenHeader`)**:
+  - Updated `ScreenHeader` to a borderless transparent header over `SettingsAmbientBackground` with an elevated circular back button and auto-fitted per-page title across Settings sub-pages, Help Center, and My Account.
+- **Chats Header Split Action Controls**:
+  - **Select (`ListChecks`) icon**: Multi-select or one-by-one chat selection to delete conversations from the Chats list (`deleteConversationsFromList`).
+  - **Delete (`Trash2`) icon**: Select one or more conversations (`Select All` supported) to clear only chat message history (`clearConversationsHistory`) while keeping every user row in the Chats list.
+- **WebRTC Media, ICE Buffering, iOS `RTCAudioSession` & Android `AudioFocus`**:
+  - Synchronized iOS `RTCAudioSession` manual audio activation with CallKit and `HeyvoAudioRouter`, added Android `AudioFocusRequest` (`USAGE_VOICE_COMMUNICATION`) + mic unmute and isolated `CallKeep` to iOS only, preserved a single stable remote `MediaStream` across `ontrack`/renegotiation, added idempotent duplicate-offer caching and early ICE candidate buffering, stabilized `<RtcView>` keys, and surfaced live ICE + `TURN` vs `STUN` state in the in-call HUD.
+
+#### Known Issues
+- **Android Keystore Signing**: Local release builds use `debug.keystore` fallback unless production `ANDROID_KEYSTORE_*` secrets are supplied.
+- **iOS Code Signing**: Local builds without an `Apple Distribution` certificate and matching `com.heyvo.app` provisioning profile produce an unsigned `arm64` IPA (`HEYVO-iOS-v2.6.0-unsigned.ipa`) requiring distribution signing before TestFlight or sideload distribution.
+- **Backend TURN Relay**: Cross-NAT/cellular calls require `TURN_URLS` configured in the deployed server environment.
+
+---
 
 ### [2.5.0] — 2026-12-08
 

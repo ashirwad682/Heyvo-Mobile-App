@@ -40,6 +40,14 @@ describe('HEYVO UI Redesign System & App Lock Vault Checks', () => {
   it('uses unified ScreenHeader and redesigned GlassPrimitives across sub-screens', () => {
     const primitives = fs.readFileSync(path.join(mobileRoot, 'src/components/GlassPrimitives.tsx'), 'utf8');
     expect(primitives).toContain('export const ScreenHeader');
+    // Borderless transparent top header with elevated circular back button matching settings style
+    const headerBlock = primitives.slice(
+      primitives.indexOf('export const ScreenHeader'),
+      primitives.indexOf('export const HeyvoLogoMark'),
+    );
+    expect(headerBlock).toContain('styles.screenHeaderBackBtn');
+    expect(headerBlock).not.toContain('palette.glassStrong');
+    expect(headerBlock).not.toContain('borderBottomColor');
 
     for (const relPath of [
       'src/components/AccountProfileView.tsx',
@@ -157,5 +165,20 @@ describe('HEYVO UI Redesign System & App Lock Vault Checks', () => {
     expect(callSrc).toContain('StyleSheet.absoluteFill');
     expect(callSrc).toContain('mobile-video-main-stage');
     expect(bannerSrc).toContain('objectFit="contain"');
+  });
+
+  it('implements the redesigned premium Profile layout using HEYVO palette colors', () => {
+    const profileSrc = fs.readFileSync(
+      path.join(mobileRoot, 'src/components/AccountProfileView.tsx'),
+      'utf8',
+    );
+    expect(profileSrc).toContain('heroCover');
+    expect(profileSrc).toContain('palette.outBubbleGradient');
+    expect(profileSrc).toContain('cameraFloatingBadge');
+    expect(profileSrc).toContain('statsStrip');
+    expect(profileSrc).toContain('handleCopyHandle');
+    expect(profileSrc).toContain('IconInfoRow');
+    expect(profileSrc).toContain('passwordDrawer');
+    expect(profileSrc).toContain('SettingsAmbientBackground');
   });
 });

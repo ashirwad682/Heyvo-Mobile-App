@@ -66,10 +66,11 @@ import { api, ApiError } from '../../src/services/api';
 import { clearAllOfflineCache, getCacheStats } from '../../src/services/localCache';
 import {
   getCallNotificationDiagnostics,
+  getIosCallDeliveryDiagnostics,
   openCallNotificationSettings,
   type CallNotificationDiagnostics,
+  type IosCallDeliveryDiagnostics,
 } from '../../src/services/nativeCallBridge';
-import { readStoredIosVoipToken } from '../../src/services/pushNotifications';
 import { getSocket, reconnectSocket } from '../../src/services/socket';
 import {
   hasAppLockPin,
@@ -91,13 +92,13 @@ import { RADII, SPACING } from '../../src/theme/tokens';
 const SECTION_TITLES: Record<string, string> = {
   account: 'Account & Security',
   'app-lock': 'App Lock & Biometrics',
-  appearance: 'Appearance',
+  appearance: 'Appearance & Theme',
   privacy: 'Privacy & Blocked Users',
   devices: 'Linked Devices & Pairing',
   monitoring: 'Connection & Sync Status',
   notifications: 'Push & Call Notifications',
   storage: 'Storage & Chat History',
-  about: 'About & Legal Policy',
+  about: 'About HEYVO & Security',
 };
 
 const TABLET_SECTION_TABS = [
@@ -1024,7 +1025,7 @@ const NotificationsSection: React.FC = () => {
   const [savingPush, setSavingPush] = useState(false);
   const [osNotifStatus, setOsNotifStatus] = useState<'unknown' | 'granted' | 'denied'>('unknown');
   const [androidDiag, setAndroidDiag] = useState<CallNotificationDiagnostics | null>(null);
-  const [iosVoipRegistered, setIosVoipRegistered] = useState<boolean>(false);
+  const [iosDiag, setIosDiag] = useState<IosCallDeliveryDiagnostics | null>(null);
 
   const refreshOsDiagnostics = useCallback(() => {
     void (async () => {
@@ -1040,7 +1041,7 @@ const NotificationsSection: React.FC = () => {
         const diag = await getCallNotificationDiagnostics();
         setAndroidDiag(diag);
       } else if (Platform.OS === 'ios') {
-        setIosVoipRegistered(Boolean(readStoredIosVoipToken()));
+        setIosDiag(getIosCallDeliveryDiagnostics());
       }
     })();
   }, []);
@@ -1151,13 +1152,41 @@ const NotificationsSection: React.FC = () => {
         ) : (
           <>
             <Text style={{ fontSize: 13, color: palette.textSecondary, lineHeight: 19 }}>
-              iOS CallKit & PushKit VoIP Token:{' '}
-              <Text style={{ fontWeight: '700', color: iosVoipRegistered ? '#10B981' : '#F59E0B' }}>
-                {iosVoipRegistered
-                  ? 'Active on device'
-                  : 'Unavailable (requires PushKit provisioning entitlement)'}
+              iOS Native CallKit UI:{' '}
+              <Text
+                style={{
+                  fontWeight: '700',
+                  color: iosDiag?.callKitConfigured
+                    ? '#10B981'
+                    : iosDiag?.callKitSupported
+                      ? '#F59E0B'
+                      : '#EF4444',
+                }}
+              >
+                {iosDiag == null
+                  ? 'Checking…'
+                  : iosDiag.callKitConfigured
+                    ? 'Ready (active & background calls)'
+                    : iosDiag.callKitSupported
+                      ? 'Supported (initializing session)'
+                      : 'Unavailable'}
               </Text>
             </Text>
+            <Text style={{ fontSize: 13, color: palette.textSecondary, lineHeight: 19 }}>
+              iOS PushKit VoIP Token (Killed-App Rings):{' '}
+              <Text style={{ fontWeight: '700', color: iosDiag?.voipTokenPresent ? '#10B981' : '#F59E0B' }}>
+                {iosDiag == null
+                  ? 'Checking…'
+                  : iosDiag.voipTokenPresent
+                    ? 'Active on device'
+                    : 'Unavailable (requires paid Apple PushKit entitlement)'}
+              </Text>
+            </Text>
+            {iosDiag && !iosDiag.voipTokenPresent ? (
+              <Text style={{ fontSize: 12, color: palette.textMuted, lineHeight: 17 }}>
+                In-app and background CallKit calls work normally. Killed-app VoIP wakeups require an App Store or paid Apple Developer provisioning profile with PushKit enabled.
+              </Text>
+            ) : null}
             {osNotifStatus === 'denied' ? (
               <SecondaryButton
                 title="Open iOS Notification Settings"
@@ -1650,7 +1679,7 @@ const styles = StyleSheet.create({
   },
   backBtn: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   headerTitle: { fontSize: 19, fontWeight: '800' },
-  scroll: { padding: SPACING.lg, paddingBottom: 40 },
+  scroll: { paddingHorizontal: SPACING.lg, paddingTop: SPACING.xs, paddingBottom: 40 },
   sectionStack: { gap: SPACING.md },
   card: { padding: SPACING.lg, gap: SPACING.md },
   cardTitle: { fontSize: 17, fontWeight: '800' },

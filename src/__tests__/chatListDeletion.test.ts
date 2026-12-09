@@ -241,4 +241,37 @@ describe('Chat List Deletion (Single, Multi-Select, and Reappear Persistence)', 
     expect(shouldHideConversationSummary(olderConv, hiddenAt)).toBe(true);
     expect(shouldHideConversationSummary(newerConv, hiddenAt)).toBe(false);
   });
+
+  it('clears only chat message history via clearConversationsHistory while keeping all chats in the list', async () => {
+    const convA = makeConv('conv-a', 'Riya', makeRecord('conv-a', '2026-12-08T16:00:00Z'));
+    const convB = makeConv('conv-b', 'Ashir', makeRecord('conv-b', '2026-12-08T16:05:00Z'));
+    useChatStore.setState({
+      conversations: [convA, convB],
+      conversationPreviews: { 'conv-a': 'Hi Riya', 'conv-b': 'Hi Ashir' },
+      messagesByConversation: {
+        'conv-a': [{ record: convA.lastMessage!, decrypted: 'Hi Riya', decryptionFailed: false } as any],
+        'conv-b': [{ record: convB.lastMessage!, decrypted: 'Hi Ashir', decryptionFailed: false } as any],
+      },
+    });
+    apiDeleteMock.mockResolvedValue({ ok: true });
+
+    const res = await useChatStore.getState().clearConversationsHistory(['conv-a'], 'me');
+
+    expect(res).toEqual({ clearedCount: 1, failedIds: [] });
+    expect(apiDeleteMock).toHaveBeenCalledWith('/conversations/conv-a?scope=me');
+    // Both users remain visible in the Chats list!
+    expect(useChatStore.getState().conversations.map((c) => c.id)).toEqual(['conv-a', 'conv-b']);
+    expect(useChatStore.getState().conversations[0]?.lastMessage).toBeNull();
+    expect(useChatStore.getState().conversationPreviews['conv-a']).toBe('No messages yet');
+    expect(useChatStore.getState().messagesByConversation['conv-a']).toEqual([]);
+
+    const hiddenMap = await loadHiddenChatsMap('me-user-1');
+    expect(hiddenMap['conv-a']).toBeUndefined();
+
+    apiGetMock.mockResolvedValueOnce({
+      conversations: [makeConv('conv-a', 'Riya', null), convB],
+    });
+    await useChatStore.getState().loadConversations();
+    expect(useChatStore.getState().conversations.map((c) => c.id)).toEqual(['conv-a', 'conv-b']);
+  });
 });

@@ -9,6 +9,7 @@ import { useThermalStore } from '../store/useThermalStore';
 import {
   clearIceServerCache,
   computeCallQualityFromStatsReport,
+  DEFAULT_STUN_ICE_SERVERS,
   fetchCachedIceServers,
   getVideoAdaptiveProfile,
   isPolitePeer,
@@ -134,19 +135,62 @@ export async function requestCallMediaPermissions(callType: CallType): Promise<v
   }
 }
 
-function normalizeIceServers(rawIceServers: IceServerConfig[]): IceServerConfig[] {
-  return rawIceServers
+export function normalizeIceServers(rawIceServers: IceServerConfig[]): IceServerConfig[] {
+  const cleaned = rawIceServers
     .map((s) => {
-      const urlsList = Array.isArray(s.urls) ? s.urls : [s.urls];
+      const rawUrlValue = s?.urls ?? (s as unknown as { url?: string | string[] })?.url;
+      const urlsList = Array.isArray(rawUrlValue) ? rawUrlValue : [rawUrlValue];
       const normalizedUrls = urlsList
-        .map((u) => String(u ?? '').trim().toLowerCase())
+        .map((u) => String(u ?? '').trim())
         .filter(Boolean);
-      return {
-        ...s,
-        urls: Array.isArray(s.urls) ? normalizedUrls : (normalizedUrls[0] ?? ''),
+      if (normalizedUrls.length === 0) return null;
+
+      const entry: IceServerConfig = {
+        urls: Array.isArray(rawUrlValue) ? normalizedUrls : normalizedUrls[0],
       };
+      if (typeof s.username === 'string' && s.username.trim()) {
+        entry.username = s.username;
+      }
+      if (typeof s.credential === 'string' && s.credential.trim()) {
+        entry.credential = s.credential;
+      }
+      return entry;
     })
-    .filter((s) => (Array.isArray(s.urls) ? s.urls.length > 0 : Boolean(s.urls)));
+    .filter((s): s is IceServerConfig => Boolean(s));
+
+  const hasStun = cleaned.some((s) => {
+    const list = Array.isArray(s.urls) ? s.urls : [s.urls];
+    return list.some((u) => /^stuns?:/i.test(u));
+  });
+
+  if (cleaned.length === 0) {
+    return DEFAULT_STUN_ICE_SERVERS.map((s) => ({
+      ...s,
+      urls: Array.isArray(s.urls) ? [...s.urls] : s.urls,
+    }));
+  }
+
+  if (!hasStun) {
+    return [
+      ...cleaned,
+      ...DEFAULT_STUN_ICE_SERVERS.map((s) => ({
+        ...s,
+        urls: Array.isArray(s.urls) ? [...s.urls] : s.urls,
+      })),
+    ];
+  }
+
+  return cleaned;
+}
+
+function isValidIceCandidatePayload(candidate: unknown): candidate is Record<string, unknown> {
+  if (!candidate || typeof candidate !== 'object') return false;
+  const c = candidate as Record<string, unknown>;
+  const candidateStr = typeof c.candidate === 'string' ? c.candidate.trim() : '';
+  if (!candidateStr) return false;
+  const hasMid = typeof c.sdpMid === 'string' && c.sdpMid.length > 0;
+  const hasMline = typeof c.sdpMLineIndex === 'number' && Number.isFinite(c.sdpMLineIndex);
+  return hasMid || hasMline;
 }
 
 export class HeyvoWebRtcController {
@@ -165,6 +209,11 @@ export class HeyvoWebRtcController {
   private isSettingRemoteAnswerPending = false;
   private pendingIceRestart = false;
   private pendingRemoteAnswer: { type: string; sdp?: string } | null = null;
+  private lastRemoteOfferSdp: string | null = null;
+  private lastLocalAnswerPayload: {
+    answer?: { type: 'answer'; sdp: string };
+    fingerprint: string | null;
+  } | null = null;
   private isScreenSharing = false;
   private cameraTrackWasEnabled = true;
   private disconnectedRestartTimer: ReturnType<typeof setTimeout> | null = null;
@@ -282,7 +331,7 @@ export class HeyvoWebRtcController {
     if (this.iceCheckingStallTimer) {
       clearTimeout(this.iceCheckingStallTimer);
     }
-    const delayMs = this.iceCheckingStallRecoveryDone ? 12_000 : 8_500;
+    const delayMs = this.iceCheckingStallRecoveryDone ? 5_500 : 5_500;
     this.iceCheckingStallTimer = setTimeout(() => {
       this.iceCheckingStallTimer = null;
       if (!this.pc || this.mediaConnectedFired || this.notifyMediaConnectedIfReady()) {
@@ -488,6 +537,8 @@ export class HeyvoWebRtcController {
     this.remoteTrackIds.clear();
     this.remoteStream = null;
     this.pendingRemoteAnswer = null;
+    this.lastRemoteOfferSdp = null;
+    this.lastLocalAnswerPayload = null;
     this.iceCheckingStallRecoveryDone = false;
     this.mediaConnectedFired = false;
 
@@ -505,14 +556,17 @@ export class HeyvoWebRtcController {
     }
 
     pc.onicecandidate = (event: any) => {
-      if (event.candidate) {
-        const c = event.candidate;
-        opts.onIceCandidate({
-          candidate: c.candidate,
-          sdpMid: c.sdpMid,
-          sdpMLineIndex: c.sdpMLineIndex,
-        });
+      const c = event?.candidate;
+      const candidateStr = typeof c?.candidate === 'string' ? c.candidate.trim() : '';
+      if (!c || !candidateStr) return;
+      const payload: Record<string, unknown> = { candidate: candidateStr };
+      if (typeof c.sdpMid === 'string') {
+        payload.sdpMid = c.sdpMid;
       }
+      if (typeof c.sdpMLineIndex === 'number') {
+        payload.sdpMLineIndex = c.sdpMLineIndex;
+      }
+      opts.onIceCandidate(payload);
     };
 
     // Single authoritative remote audio/video stream attachment (prevents duplicate audio playback
@@ -523,15 +577,25 @@ export class HeyvoWebRtcController {
       const { MediaStream } = loadWebRtc();
 
       if (!this.remoteStream) {
-        this.remoteStream = new MediaStream();
+        this.remoteStream =
+          incomingStream &&
+          typeof incomingStream.getAudioTracks === 'function' &&
+          typeof incomingStream.addTrack === 'function'
+            ? incomingStream
+            : new MediaStream();
       }
 
       const attachTrackListeners = (t: any) => {
-        if (!t || this.remoteTrackIds.has(t.id)) return;
-        this.remoteTrackIds.add(t.id);
+        if (!t) return;
         t.enabled = true;
+        if (this.remoteTrackIds.has(t.id)) return;
+        this.remoteTrackIds.add(t.id);
         try {
-          if (!this.remoteStream.getTracks?.().some((existing: any) => existing.id === t.id)) {
+          const existingTracks = this.remoteStream.getTracks?.() ?? [];
+          if (
+            !existingTracks.some((existing: any) => existing.id === t.id) &&
+            typeof this.remoteStream.addTrack === 'function'
+          ) {
             this.remoteStream.addTrack(t);
           }
         } catch {
@@ -543,9 +607,10 @@ export class HeyvoWebRtcController {
               this.remoteStream?.removeTrack?.(t);
               this.remoteTrackIds.delete(t.id);
             } catch {}
+          } else {
+            t.enabled = true;
           }
           if (this.remoteStream) {
-            this.remoteStream = new MediaStream(this.remoteStream.getTracks?.() ?? []);
             this.callbacks.onRemoteTrackStateChange?.(this.remoteStream);
           }
         };
@@ -569,7 +634,6 @@ export class HeyvoWebRtcController {
         attachTrackListeners(track);
       }
 
-      this.remoteStream = new MediaStream(this.remoteStream.getTracks?.() ?? []);
       opts.onRemoteStream(this.remoteStream);
       checkMediaConnected();
     };
@@ -618,6 +682,7 @@ export class HeyvoWebRtcController {
       if (iceState === 'connected' || iceState === 'completed') {
         handleStateTransition('connected');
       } else if (iceState === 'disconnected' || iceState === 'failed') {
+        console.warn('[HEYVO-WebRTC] ICE connection state:', iceState, 'hasTurnRelay=', this.hasTurnRelay);
         handleStateTransition(iceState);
       }
     };
@@ -702,6 +767,9 @@ export class HeyvoWebRtcController {
     if (!this.pc) {
       throw new Error('Peer connection is not initialized');
     }
+    if (sdp.type === 'offer' && sdp.sdp && this.lastRemoteOfferSdp === sdp.sdp && this.lastLocalAnswerPayload) {
+      return { ...this.lastLocalAnswerPayload, ignored: false };
+    }
     const { RTCSessionDescription } = loadWebRtc();
 
     // Perfect Negotiation glare handling using deterministic polite/impolite peer role
@@ -714,17 +782,16 @@ export class HeyvoWebRtcController {
     if (offerCollision && this.pc.signalingState === 'have-local-offer') {
       try {
         await this.pc.setLocalDescription({ type: 'rollback' });
-      } catch {
-        // Fallback when native WebRTC handles implicit rollback via setRemoteDescription
+      } catch (rollbackErr) {
+        console.warn('[HEYVO-WebRTC] Rollback warning:', rollbackErr);
       }
     }
 
     try {
       await this.pc.setRemoteDescription(new RTCSessionDescription(sdp));
     } catch (err) {
-      if (this.pc.signalingState !== 'stable') {
-        throw err;
-      }
+      console.warn('[HEYVO-WebRTC] setRemoteDescription(offer) failed:', err);
+      throw err;
     }
 
     const answer = await this.pc.createAnswer();
@@ -735,9 +802,16 @@ export class HeyvoWebRtcController {
     const localSdp = this.pc.localDescription?.sdp ?? answer.sdp;
     const answerPayload = { type: 'answer' as const, sdp: localSdp };
     const fingerprint = extractSdpFingerprint(localSdp);
-    return {
+    const resultPayload = {
       answer: answerPayload,
       fingerprint,
+    };
+    if (sdp.type === 'offer' && sdp.sdp) {
+      this.lastRemoteOfferSdp = sdp.sdp;
+      this.lastLocalAnswerPayload = resultPayload;
+    }
+    return {
+      ...resultPayload,
       ignored: false,
     };
   }
@@ -752,6 +826,7 @@ export class HeyvoWebRtcController {
       this.pc.signalingState === 'have-local-offer' ||
       (this.pc.signalingState !== 'stable' && this.pc.localDescription?.type === 'offer');
     if (!canAcceptAnswer) {
+      console.warn('[HEYVO-WebRTC] Ignored remote answer in signalingState:', this.pc.signalingState);
       return;
     }
     this.clearAnswerWaitTimer();
@@ -761,12 +836,18 @@ export class HeyvoWebRtcController {
       await this.pc.setRemoteDescription(new RTCSessionDescription(sdp));
       await this.flushPendingIce();
       this.scheduleIceCheckingStallRecovery();
+    } catch (err) {
+      console.warn('[HEYVO-WebRTC] setRemoteDescription(answer) failed:', err);
+      throw err;
     } finally {
       this.isSettingRemoteAnswerPending = false;
     }
   }
 
   async addIceCandidate(candidate: Record<string, unknown>): Promise<void> {
+    if (!isValidIceCandidatePayload(candidate)) {
+      return;
+    }
     if (!this.pc || !this.pc.remoteDescription) {
       this.pendingCandidates.push(candidate);
       return;
@@ -774,8 +855,8 @@ export class HeyvoWebRtcController {
     const { RTCIceCandidate } = loadWebRtc();
     try {
       await this.pc.addIceCandidate(new RTCIceCandidate(candidate));
-    } catch {
-      // Ignore stale ICE candidates from superseded ICE generations
+    } catch (err) {
+      console.warn('[HEYVO-WebRTC] addIceCandidate failed:', err);
     }
   }
 
@@ -784,10 +865,11 @@ export class HeyvoWebRtcController {
     const { RTCIceCandidate } = loadWebRtc();
     const queue = this.pendingCandidates.splice(0, this.pendingCandidates.length);
     for (const c of queue) {
+      if (!isValidIceCandidatePayload(c)) continue;
       try {
         await this.pc.addIceCandidate(new RTCIceCandidate(c));
-      } catch {
-        // Ignore stale candidate
+      } catch (err) {
+        console.warn('[HEYVO-WebRTC] flushPendingIce candidate failed:', err);
       }
     }
   }
@@ -1060,6 +1142,8 @@ export class HeyvoWebRtcController {
       this.notifyMediaConnectedIfReady();
       const report = await this.pc.getStats();
       const { metrics, nextSample } = computeCallQualityFromStatsReport(report, this.prevRtpSample);
+      metrics.hasTurnRelay = this.hasTurnRelay;
+      metrics.iceState = this.pc.iceConnectionState ?? this.pc.connectionState ?? null;
       this.prevRtpSample = nextSample;
       if (metrics.candidateType && !this.mediaConnectedFired) {
         // Nominated succeeded candidate pair present in WebRTC stats
@@ -1153,6 +1237,8 @@ export class HeyvoWebRtcController {
     this.isSettingRemoteAnswerPending = false;
     this.pendingIceRestart = false;
     this.pendingRemoteAnswer = null;
+    this.lastRemoteOfferSdp = null;
+    this.lastLocalAnswerPayload = null;
     this.iceCheckingStallRecoveryDone = false;
     this.hasTurnRelay = false;
     this.isScreenSharing = false;

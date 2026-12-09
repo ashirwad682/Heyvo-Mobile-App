@@ -80,6 +80,7 @@ export default function ChatsTabScreen() {
   const loadConversations = useChatStore((s) => s.loadConversations);
   const openOrCreateConversation = useChatStore((s) => s.openOrCreateConversation);
   const deleteConversationsFromList = useChatStore((s) => s.deleteConversationsFromList);
+  const clearConversationsHistory = useChatStore((s) => s.clearConversationsHistory);
   const offlineQueueCount = useChatStore((s) => s.offlineQueueCount);
   const defaultDialCode = useMemo(
     () => getDefaultCountryCodeFromPhone(me?.phoneNumber),
@@ -88,10 +89,12 @@ export default function ChatsTabScreen() {
 
   const [search, setSearch] = useState('');
   const [selectedTabletConvId, setSelectedTabletConvId] = useState<string | null>(null);
-  const [deletingAll, setDeletingAll] = useState(false);
-  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectionPurpose, setSelectionPurpose] = useState<'deleteList' | 'clearHistory' | null>(
+    null,
+  );
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [deletingIds, setDeletingIds] = useState<string[]>([]);
+  const selectionMode = selectionPurpose !== null;
   const [lookupLoading, setLookupLoading] = useState(false);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [lookupContactResult, setLookupContactResult] = useState<UserPublicProfile | null>(null);
@@ -117,7 +120,7 @@ export default function ChatsTabScreen() {
   // Keep multi-select IDs synchronized with current conversations list
   useEffect(() => {
     if (conversations.length === 0) {
-      if (selectionMode) setSelectionMode(false);
+      if (selectionPurpose !== null) setSelectionPurpose(null);
       if (selectedIds.length > 0) setSelectedIds([]);
       return;
     }
@@ -126,14 +129,14 @@ export default function ChatsTabScreen() {
       const next = prev.filter((id) => existingSet.has(id));
       return next.length === prev.length ? prev : next;
     });
-  }, [conversations, selectionMode, selectedIds.length]);
+  }, [conversations, selectionPurpose, selectedIds.length]);
 
   // Android hardware Back exits selection mode or inline tablet thread cleanly
   useEffect(() => {
     if (!selectionMode && !(layout.showSplitPane && selectedTabletConvId)) return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (selectionMode) {
-        setSelectionMode(false);
+        setSelectionPurpose(null);
         setSelectedIds([]);
         return true;
       }
@@ -208,14 +211,29 @@ export default function ChatsTabScreen() {
     };
   }, [search, isOfflineSession, defaultDialCode]);
 
-  const executeListDelete = useCallback(
-    async (ids: string[], scope: 'me' | 'everyone' = 'me') => {
-      if (ids.length === 0 || deletingAll) return;
+  const executeSelectedAction = useCallback(
+    async (
+      purpose: 'deleteList' | 'clearHistory',
+      ids: string[],
+      scope: 'me' | 'everyone' = 'me',
+    ) => {
+      if (ids.length === 0 || deletingIds.length > 0) return;
       setDeletingIds(ids);
-      if (ids.length === conversations.length) {
-        setDeletingAll(true);
-      }
       try {
+        if (purpose === 'clearHistory') {
+          const result = await clearConversationsHistory(ids, scope);
+          setSelectedIds((prev) => prev.filter((id) => result.failedIds.includes(id)));
+          if (result.failedIds.length === 0) {
+            setSelectionPurpose(null);
+          } else {
+            Alert.alert(
+              'Partial Clear',
+              `Cleared history for ${result.clearedCount} chat(s); ${result.failedIds.length} failed.`,
+            );
+          }
+          return;
+        }
+
         const result = await deleteConversationsFromList(ids, scope);
         if (selectedTabletConvId && ids.includes(selectedTabletConvId)) {
           const failedSet = new Set(result.failedIds);
@@ -225,7 +243,7 @@ export default function ChatsTabScreen() {
         }
         setSelectedIds((prev) => prev.filter((id) => result.failedIds.includes(id)));
         if (result.failedIds.length === 0) {
-          setSelectionMode(false);
+          setSelectionPurpose(null);
         } else {
           Alert.alert(
             'Partial Delete',
@@ -234,15 +252,23 @@ export default function ChatsTabScreen() {
         }
       } catch (err) {
         Alert.alert(
-          'Delete Failed',
-          err instanceof Error ? err.message : 'Unable to delete selected chat(s).',
+          purpose === 'clearHistory' ? 'Clear History Failed' : 'Delete Failed',
+          err instanceof Error
+            ? err.message
+            : purpose === 'clearHistory'
+              ? 'Unable to clear chat history.'
+              : 'Unable to delete selected chat(s).',
         );
       } finally {
         setDeletingIds([]);
-        setDeletingAll(false);
       }
     },
-    [conversations.length, deleteConversationsFromList, deletingAll, selectedTabletConvId],
+    [
+      clearConversationsHistory,
+      deleteConversationsFromList,
+      deletingIds.length,
+      selectedTabletConvId,
+    ],
   );
 
   const handleOpenChat = useCallback(
@@ -262,47 +288,33 @@ export default function ChatsTabScreen() {
     [layout.showSplitPane, router, selectionMode],
   );
 
-  const handleConfirmDeleteAll = useCallback(() => {
-    if (deletingAll || conversations.length === 0) return;
-    const allIds = conversations.map((c) => c.id);
-    Alert.alert(
-      'Delete All Chats',
-      `Remove all ${conversations.length} chat(s) from your Chats list and clear their messages?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: `Delete All (${conversations.length})`,
-          style: 'destructive',
-          onPress: () => {
-            void executeListDelete(allIds, 'me');
-          },
-        },
-      ],
-    );
-  }, [conversations, deletingAll, executeListDelete]);
-
-  const handleConfirmDeleteSelected = useCallback(() => {
-    if (selectedIds.length === 0 || deletingAll) return;
+  const handleConfirmSelectedAction = useCallback(() => {
+    if (!selectionPurpose || selectedIds.length === 0 || deletingIds.length > 0) return;
+    const purpose = selectionPurpose;
     const targetIds = [...selectedIds];
+    const isClearOnly = purpose === 'clearHistory';
+
     if (targetIds.length === 1) {
       const targetConv = conversations.find((c) => c.id === targetIds[0]);
       const peerLabel = targetConv ? getPrimaryDisplayName(targetConv.peer) : 'this contact';
       Alert.alert(
-        `Delete Chat with ${peerLabel}`,
-        'Remove this chat from your Chats list and clear its message history?',
+        isClearOnly ? `Clear History with ${peerLabel}` : `Delete Chat with ${peerLabel}`,
+        isClearOnly
+          ? 'Clear all messages with this contact while keeping them in your Chats list?'
+          : 'Remove this chat from your Chats list and clear its message history?',
         [
           {
-            text: 'Delete for Me',
+            text: isClearOnly ? 'Clear for Me' : 'Delete for Me',
             style: 'destructive',
             onPress: () => {
-              void executeListDelete(targetIds, 'me');
+              void executeSelectedAction(purpose, targetIds, 'me');
             },
           },
           {
-            text: 'Delete for Everyone',
+            text: isClearOnly ? 'Clear for Everyone' : 'Delete for Everyone',
             style: 'destructive',
             onPress: () => {
-              void executeListDelete(targetIds, 'everyone');
+              void executeSelectedAction(purpose, targetIds, 'everyone');
             },
           },
           { text: 'Cancel', style: 'cancel' },
@@ -310,21 +322,26 @@ export default function ChatsTabScreen() {
       );
       return;
     }
+
     Alert.alert(
-      `Delete ${targetIds.length} Selected Chats`,
-      `Remove ${targetIds.length} selected chats from your Chats list and clear history for you?`,
+      isClearOnly
+        ? `Clear History for ${targetIds.length} Chats`
+        : `Delete ${targetIds.length} Selected Chats`,
+      isClearOnly
+        ? `Clear messages for ${targetIds.length} selected chats while keeping all of them in your Chats list?`
+        : `Remove ${targetIds.length} selected chats from your Chats list and clear history for you?`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: `Delete (${targetIds.length})`,
+          text: isClearOnly ? `Clear History (${targetIds.length})` : `Delete (${targetIds.length})`,
           style: 'destructive',
           onPress: () => {
-            void executeListDelete(targetIds, 'me');
+            void executeSelectedAction(purpose, targetIds, 'me');
           },
         },
       ],
     );
-  }, [conversations, deletingAll, executeListDelete, selectedIds]);
+  }, [conversations, deletingIds.length, executeSelectedAction, selectedIds, selectionPurpose]);
 
   const handleToggleSelectAllVisible = useCallback(() => {
     const visibleIds = filtered.map((c) => c.id);
@@ -338,15 +355,20 @@ export default function ChatsTabScreen() {
     }
   }, [filtered, selectedSet]);
 
-  const handleEnterSelectionMode = useCallback((initialConvId?: string) => {
-    setSelectionMode(true);
-    if (initialConvId) {
-      setSelectedIds((prev) => (prev.includes(initialConvId) ? prev : [...prev, initialConvId]));
-    }
-  }, []);
+  const handleEnterSelectionMode = useCallback(
+    (purpose: 'deleteList' | 'clearHistory', initialConvId?: string) => {
+      setSelectionPurpose(purpose);
+      if (initialConvId) {
+        setSelectedIds((prev) => (prev.includes(initialConvId) ? prev : [...prev, initialConvId]));
+      } else {
+        setSelectedIds([]);
+      }
+    },
+    [],
+  );
 
   const handleExitSelectionMode = useCallback(() => {
-    setSelectionMode(false);
+    setSelectionPurpose(null);
     setSelectedIds([]);
   }, []);
 
@@ -376,7 +398,7 @@ export default function ChatsTabScreen() {
 
   const handleLongPressChat = useCallback(
     (conv: ConversationSummary) => {
-      handleEnterSelectionMode(conv.id);
+      handleEnterSelectionMode('deleteList', conv.id);
     },
     [handleEnterSelectionMode],
   );
@@ -478,7 +500,9 @@ export default function ChatsTabScreen() {
                 <X size={18} color={isDark ? '#E2E8F0' : '#334155'} />
               </Pressable>
               <Text style={[styles.selectionCountTitle, { color: isDark ? '#F8FAFC' : '#0F172A' }]}>
-                {selectedIds.length} selected
+                {selectionPurpose === 'clearHistory'
+                  ? `Clear History · ${selectedIds.length}`
+                  : `${selectedIds.length} selected`}
               </Text>
             </View>
 
@@ -509,7 +533,7 @@ export default function ChatsTabScreen() {
               </Pressable>
 
               <Pressable
-                onPress={handleConfirmDeleteSelected}
+                onPress={handleConfirmSelectedAction}
                 disabled={selectedIds.length === 0 || deletingIds.length > 0}
                 style={({ pressed }) => [
                   styles.headerDeleteChip,
@@ -521,7 +545,11 @@ export default function ChatsTabScreen() {
                     opacity: selectedIds.length === 0 ? 0.45 : pressed ? 0.75 : 1,
                   },
                 ]}
-                accessibilityLabel={`Delete ${selectedIds.length} selected chats`}
+                accessibilityLabel={
+                  selectionPurpose === 'clearHistory'
+                    ? `Clear chat history for ${selectedIds.length} selected chats`
+                    : `Delete ${selectedIds.length} selected chats from list`
+                }
                 testID="chats-header-delete-selected-btn"
               >
                 {deletingIds.length > 0 ? (
@@ -565,7 +593,7 @@ export default function ChatsTabScreen() {
               {conversations.length > 0 ? (
                 <>
                   <Pressable
-                    onPress={() => handleEnterSelectionMode()}
+                    onPress={() => handleEnterSelectionMode('deleteList')}
                     style={({ pressed }) => [
                       styles.headerChipBtn,
                       {
@@ -574,15 +602,15 @@ export default function ChatsTabScreen() {
                         opacity: pressed ? 0.72 : 1,
                       },
                     ]}
-                    accessibilityLabel="Select chats to delete"
+                    accessibilityLabel="Select chats to delete from list"
                     testID="chats-enter-select-btn"
                   >
                     <ListChecks size={17} color={isDark ? '#94A3B8' : '#475569'} />
                   </Pressable>
 
                   <Pressable
-                    onPress={handleConfirmDeleteAll}
-                    disabled={deletingAll}
+                    onPress={() => handleEnterSelectionMode('clearHistory')}
+                    disabled={deletingIds.length > 0}
                     style={({ pressed }) => [
                       styles.headerChipBtn,
                       {
@@ -591,10 +619,10 @@ export default function ChatsTabScreen() {
                         opacity: pressed ? 0.72 : 1,
                       },
                     ]}
-                    accessibilityLabel="Delete all conversations"
+                    accessibilityLabel="Select chats to clear message history only"
                     testID="chats-delete-all-btn"
                   >
-                    {deletingAll ? (
+                    {deletingIds.length > 0 ? (
                       <ActivityIndicator size="small" color={palette.textSecondary} />
                     ) : (
                       <Trash2 size={17} color={isDark ? '#94A3B8' : '#475569'} />
@@ -854,7 +882,7 @@ export default function ChatsTabScreen() {
               {selectedIds.length} chat{selectedIds.length === 1 ? '' : 's'} selected
             </Text>
             <Pressable
-              onPress={handleConfirmDeleteSelected}
+              onPress={handleConfirmSelectedAction}
               disabled={deletingIds.length > 0}
               style={({ pressed }) => [
                 styles.deleteSelectedBtn,
@@ -871,7 +899,9 @@ export default function ChatsTabScreen() {
                 <>
                   <Trash2 size={15} color="#FFFFFF" />
                   <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>
-                    Delete ({selectedIds.length})
+                    {selectionPurpose === 'clearHistory'
+                      ? `Clear History (${selectedIds.length})`
+                      : `Delete (${selectedIds.length})`}
                   </Text>
                 </>
               )}

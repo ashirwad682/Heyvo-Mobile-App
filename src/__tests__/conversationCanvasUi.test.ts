@@ -58,7 +58,10 @@ describe('Mobile Conversation Page Animated Doodle Wallpaper & Translucent Contr
     expect(chatsSrc).toContain('Search chats or find @username / phone…');
     expect(chatsSrc).toContain('All (${conversations.length})');
     expect(chatsSrc).toContain('Start encrypted conversation');
-    expect(chatsSrc).toContain('Delete all conversations');
+    expect(chatsSrc).toContain('Select chats to delete from list');
+    expect(chatsSrc).toContain('Select chats to clear message history only');
+    expect(chatsSrc).toContain("handleEnterSelectionMode('deleteList')");
+    expect(chatsSrc).toContain("handleEnterSelectionMode('clearHistory')");
     expect(chatsSrc).toContain('variant="soft"');
     expect(chatsSrc).toContain('SettingsAmbientBackground');
     expect(glassSrc).toContain('SettingsAmbientBackground');

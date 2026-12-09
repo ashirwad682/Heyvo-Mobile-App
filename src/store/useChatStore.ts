@@ -126,6 +126,10 @@ interface ChatStoreState {
     conversationIds: string[],
     scope?: 'me' | 'everyone',
   ) => Promise<{ deletedCount: number; failedIds: string[] }>;
+  clearConversationsHistory: (
+    conversationIds: string[],
+    scope?: 'me' | 'everyone',
+  ) => Promise<{ clearedCount: number; failedIds: string[] }>;
   flushOfflineQueue: () => Promise<void>;
   retryOfflineMessage: (clientMessageId: string) => Promise<void>;
   transmitMessagePayload: (queued: OfflineQueuedMessage) => Promise<EncryptedMessageRecord>;
@@ -244,6 +248,48 @@ function clearAllTypingExpiryTimers(): void {
 
 function isLocalOptimisticId(id: string | undefined): boolean {
   return Boolean(id && id.startsWith('local-'));
+}
+
+async function runConversationDeleteBatch(
+  uniqueIds: string[],
+  scope: 'me' | 'everyone',
+  useBulkDelete: boolean,
+): Promise<{ succeededIds: string[]; failedIds: string[] }> {
+  const succeededIds: string[] = [];
+  const failedIds: string[] = [];
+  let firstError: unknown = null;
+
+  if (useBulkDelete) {
+    await api.post<{ count: number; deletedConversationIds: string[] }>(
+      '/conversations/bulk-delete',
+    );
+    succeededIds.push(...uniqueIds);
+  } else {
+    const BATCH_SIZE = 4;
+    for (let i = 0; i < uniqueIds.length; i += BATCH_SIZE) {
+      const batch = uniqueIds.slice(i, i + BATCH_SIZE);
+      const results = await Promise.allSettled(
+        batch.map((id) => api.delete(`/conversations/${id}?scope=${scope}`)),
+      );
+      results.forEach((result, idx) => {
+        const targetId = batch[idx]!;
+        if (result.status === 'fulfilled') {
+          succeededIds.push(targetId);
+        } else {
+          failedIds.push(targetId);
+          if (!firstError) firstError = result.reason;
+        }
+      });
+    }
+  }
+
+  if (succeededIds.length === 0) {
+    throw firstError instanceof Error
+      ? firstError
+      : new Error('Unable to update selected conversations.');
+  }
+
+  return { succeededIds, failedIds };
 }
 
 function sortMessageItems(items: ChatMessageItem[]): ChatMessageItem[] {
@@ -1720,39 +1766,11 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       currentVisibleIds.length > 0 &&
       currentVisibleIds.every((id) => uniqueIds.includes(id));
 
-    const succeededIds: string[] = [];
-    const failedIds: string[] = [];
-    let firstError: unknown = null;
-
-    if (deletingAllVisible) {
-      await api.post<{ count: number; deletedConversationIds: string[] }>(
-        '/conversations/bulk-delete',
-      );
-      succeededIds.push(...uniqueIds);
-    } else {
-      const BATCH_SIZE = 4;
-      for (let i = 0; i < uniqueIds.length; i += BATCH_SIZE) {
-        const batch = uniqueIds.slice(i, i + BATCH_SIZE);
-        const results = await Promise.allSettled(
-          batch.map((id) => api.delete(`/conversations/${id}?scope=${scope}`)),
-        );
-        results.forEach((result, idx) => {
-          const targetId = batch[idx]!;
-          if (result.status === 'fulfilled') {
-            succeededIds.push(targetId);
-          } else {
-            failedIds.push(targetId);
-            if (!firstError) firstError = result.reason;
-          }
-        });
-      }
-    }
-
-    if (succeededIds.length === 0) {
-      throw firstError instanceof Error
-        ? firstError
-        : new Error('Unable to delete selected conversations.');
-    }
+    const { succeededIds, failedIds } = await runConversationDeleteBatch(
+      uniqueIds,
+      scope,
+      deletingAllVisible,
+    );
 
     const deletedAtMs = Date.now();
     for (const id of succeededIds) {
@@ -1796,6 +1814,60 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
     });
 
     return { deletedCount: succeededIds.length, failedIds };
+  },
+
+  clearConversationsHistory: async (conversationIds, scope = 'me') => {
+    const uniqueIds = Array.from(new Set(conversationIds.filter(Boolean)));
+    if (uniqueIds.length === 0) {
+      return { clearedCount: 0, failedIds: [] };
+    }
+
+    const currentVisibleIds = get().conversations.map((c) => c.id);
+    const clearingAllVisible =
+      scope === 'me' &&
+      uniqueIds.length > 1 &&
+      currentVisibleIds.length > 0 &&
+      currentVisibleIds.every((id) => uniqueIds.includes(id));
+
+    const { succeededIds, failedIds } = await runConversationDeleteBatch(
+      uniqueIds,
+      scope,
+      clearingAllVisible,
+    );
+
+    for (const id of succeededIds) {
+      await deleteCachedConversationData(id);
+    }
+
+    const succeededSet = new Set(succeededIds);
+    const nextConvs = get().conversations.map((c) =>
+      succeededSet.has(c.id) ? { ...c, lastMessage: null, unreadCount: 0 } : c,
+    );
+    await saveCachedConversations(nextConvs);
+
+    set((s) => {
+      const nextMsgs = { ...s.messagesByConversation };
+      const nextSys = { ...s.systemEventsByConversation };
+      const nextPreviews = { ...s.conversationPreviews };
+      const nextDrafts = { ...s.draftsByConversation };
+      for (const id of succeededIds) {
+        nextMsgs[id] = [];
+        nextSys[id] = [];
+        nextPreviews[id] = 'No messages yet';
+        nextDrafts[id] = '';
+      }
+      return {
+        conversations: s.conversations.map((c) =>
+          succeededSet.has(c.id) ? { ...c, lastMessage: null, unreadCount: 0 } : c,
+        ),
+        messagesByConversation: nextMsgs,
+        systemEventsByConversation: nextSys,
+        conversationPreviews: nextPreviews,
+        draftsByConversation: nextDrafts,
+      };
+    });
+
+    return { clearedCount: succeededIds.length, failedIds };
   },
 
   purgeExpiredLocally: () => {

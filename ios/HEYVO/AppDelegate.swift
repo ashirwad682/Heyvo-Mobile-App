@@ -65,6 +65,19 @@ class AppDelegate: ExpoAppDelegate, ExpoReactNativeFactoryProvider, PKPushRegist
     reactNativeDelegate = delegate
     reactNativeFactory = factory
 
+    // Ensure CallKit provider defaults exist and WebRTC respects manual CallKit/AudioRouter activation.
+    HeyvoConfigureWebRtcManualAudio(true)
+    if UserDefaults.standard.dictionary(forKey: "RNCallKeepSettings") == nil {
+      UserDefaults.standard.set([
+        "appName": "HEYVO",
+        "supportsVideo": true,
+        "handleType": "generic",
+        "maximumCallGroups": "1",
+        "maximumCallsPerCallGroup": "1",
+        "includesCallsInRecents": false,
+      ], forKey: "RNCallKeepSettings")
+    }
+
     let registry = PKPushRegistry(queue: DispatchQueue.main)
     registry.delegate = self
     registry.desiredPushTypes = [.voIP]

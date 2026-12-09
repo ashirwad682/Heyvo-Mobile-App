@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
@@ -64,6 +65,52 @@ class HeyvoAudioRouterModule(
   private var listenerCount = 0
   private var ringbackTrack: AudioTrack? = null
   private val ringbackLock = Any()
+  private var audioFocusRequest: AudioFocusRequest? = null
+  private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener {
+    // Keep communication focus active for ongoing call
+  }
+
+  private fun requestCallAudioFocus() {
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val existing = audioFocusRequest
+        if (existing != null) {
+          audioManager.requestAudioFocus(existing)
+          return
+        }
+        val attrs = AudioAttributes.Builder()
+          .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+          .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+          .build()
+        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+          .setAudioAttributes(attrs)
+          .setAcceptsDelayedFocusGain(true)
+          .setOnAudioFocusChangeListener(audioFocusChangeListener)
+          .build()
+        audioFocusRequest = req
+        audioManager.requestAudioFocus(req)
+      } else {
+        @Suppress("DEPRECATION")
+        audioManager.requestAudioFocus(
+          audioFocusChangeListener,
+          AudioManager.STREAM_VOICE_CALL,
+          AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
+        )
+      }
+    } catch (_: Throwable) {}
+  }
+
+  private fun abandonCallAudioFocus() {
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+        audioFocusRequest = null
+      } else {
+        @Suppress("DEPRECATION")
+        audioManager.abandonAudioFocus(audioFocusChangeListener)
+      }
+    } catch (_: Throwable) {}
+  }
 
   private fun stopRingbackToneInternal() {
     synchronized(ringbackLock) {
@@ -584,6 +631,11 @@ class HeyvoAudioRouterModule(
       try {
         sessionActive = true
         preferSpeakerFallback = preferSpeaker
+        stopRingbackToneInternal()
+        requestCallAudioFocus()
+        try {
+          audioManager.isMicrophoneMute = false
+        } catch (_: Throwable) {}
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
         registerObservers()
 
@@ -618,7 +670,11 @@ class HeyvoAudioRouterModule(
         hasExplicitUserSelection = false
         lastSelectedType = null
         stopRingbackToneInternal()
+        abandonCallAudioFocus()
         unregisterObservers()
+        try {
+          audioManager.isMicrophoneMute = false
+        } catch (_: Throwable) {}
         try {
           @Suppress("DEPRECATION")
           audioManager.stopBluetoothSco()

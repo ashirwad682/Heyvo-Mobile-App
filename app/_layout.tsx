@@ -162,13 +162,16 @@ export default function RootLayout() {
     isAppLocked,
   ]);
 
+  const routerRef = useRef(router);
+  routerRef.current = router;
+
   useEffect(() => {
     if (!isAuthenticated) return;
     const unbind = bindRealtimeEvents((href) => {
-      router.push(href as never);
+      routerRef.current.push(href as never);
     });
     return () => unbind();
-  }, [isAuthenticated, router]);
+  }, [isAuthenticated]);
 
   return (
     <RootErrorBoundary>

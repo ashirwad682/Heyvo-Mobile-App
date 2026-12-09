@@ -365,7 +365,7 @@ export default function ActiveCallScreen() {
     remoteVideoTracks.length === 0
       ? Boolean(isVideo && activeCall?.remoteStream)
       : remoteVideoTracks.some(
-          (t: any) => t.readyState === 'live' && t.enabled !== false && t.muted !== true,
+          (t: any) => t.readyState !== 'ended' && t.enabled !== false,
         );
   const hasRemoteVideo = Boolean(
     (_rev >= 0) &&
@@ -490,7 +490,7 @@ export default function ActiveCallScreen() {
           ) : null
         ) : hasRemoteVideo && RtcView ? (
           <RtcView
-            key={`remote-main-${activeCall!.callId}-${activeCall?.remoteVideoRevision ?? 0}-${effectiveObjectFit}`}
+            key={`remote-main-${activeCall!.callId}-${effectiveObjectFit}`}
             streamURL={activeCall!.remoteStream.toURL()}
             objectFit={effectiveObjectFit}
             zOrder={0}
@@ -750,8 +750,13 @@ export default function ActiveCallScreen() {
               </Text>
               <Text style={[styles.qualityMetric, isLightAudioSurface && { color: '#0F172A' }]}>
                 ICE:{' '}
+                {(activeCall.quality.iceState ?? 'checking').toUpperCase()}
+                {' · '}
                 {(activeCall.quality.transportProtocol ?? 'UDP').toUpperCase()}
                 {activeCall.quality.candidateType ? ` (${activeCall.quality.candidateType})` : ''}
+                {typeof activeCall.quality.hasTurnRelay === 'boolean'
+                  ? ` · ${activeCall.quality.hasTurnRelay ? 'TURN' : 'STUN'}`
+                  : ''}
               </Text>
               {activeCall.remoteFingerprint ? (
                 <Text style={[styles.qualityMetric, isLightAudioSurface && { color: '#0F172A' }]}>
@@ -1435,7 +1440,7 @@ export default function ActiveCallScreen() {
             {viewSwapped ? (
               hasRemoteVideo ? (
                 <RtcView
-                  key={`remote-pip-${activeCall!.callId}-${activeCall?.remoteVideoRevision ?? 0}-${effectiveObjectFit}`}
+                  key={`remote-pip-${activeCall!.callId}-${effectiveObjectFit}`}
                   streamURL={activeCall!.remoteStream.toURL()}
                   objectFit={effectiveObjectFit}
                   zOrder={1}
