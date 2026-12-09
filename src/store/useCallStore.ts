@@ -2,7 +2,7 @@
  * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
  * Proprietary Software — HEYVO Mobile Application.
  */
-import { AppState, Vibration, type AppStateStatus } from 'react-native';
+import { AppState, Platform, Vibration, type AppStateStatus } from 'react-native';
 import { create } from 'zustand';
 import type { CallType, UserPublicProfile } from '@aevra/shared';
 import { api } from '../services/api';
@@ -654,6 +654,8 @@ function createCallPeerConnectionOptions(params: {
         void startNativeCallAudioSession({
           preferSpeaker: preConnectCall.speakerOn,
           isVideo: preConnectCall.callType === 'video',
+          callId,
+          callerName: getPrimaryDisplayName(preConnectCall.peer),
         });
         if (
           preConnectCall.activeAudioRoute?.type === 'bluetooth' ||
@@ -876,6 +878,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
       const initialRoutes = await startNativeCallAudioSession({
         preferSpeaker: defaultSpeaker,
         isVideo: callType === 'video',
+        callerName: getPrimaryDisplayName(peer),
       });
 
       const res = await api.post<{
@@ -1026,6 +1029,9 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
       const latestRoutes = await getAvailableAudioRoutes(defaultSpeaker);
       const latestSelected =
         latestRoutes.find((r) => r.selected) ?? get().activeCall?.activeAudioRoute ?? null;
+      if (Platform.OS === 'android') {
+        reapplyPreferredAudioRoute(callId, latestSelected, defaultSpeaker);
+      }
       if (latestRoutes.length > 0) {
         set((s) =>
           sameCallId(s.activeCall?.callId, callId)
@@ -1147,6 +1153,8 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
       const initialRoutes = await startNativeCallAudioSession({
         preferSpeaker: defaultSpeaker,
         isVideo: meta.callType === 'video',
+        callId,
+        callerName: getPrimaryDisplayName(meta.peer),
       });
       const initialRoute = initialRoutes.find((r) => r.selected) ?? initialRoutes[0] ?? null;
 
@@ -2318,6 +2326,8 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
           const initialRoutes = await startNativeCallAudioSession({
             preferSpeaker: defaultSpeaker,
             isVideo: remoteCall.callType === 'video',
+            callId: remoteCall.id,
+            callerName: getPrimaryDisplayName(resolvedPeer),
           });
           const selectedRoute = initialRoutes.find((r) => r.selected) ?? initialRoutes[0] ?? null;
           await controller.createPeerConnection(

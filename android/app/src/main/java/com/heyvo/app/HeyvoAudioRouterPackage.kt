@@ -59,15 +59,36 @@ class HeyvoAudioRouterModule(
   private var preferSpeakerFallback = false
   private var hasExplicitUserSelection = false
   private var lastSelectedType: String? = null
+  private var currentCallId: String? = null
+  private var currentCallerName: String? = null
+  private var currentIsVideo: Boolean = false
   private var deviceCallback: AudioDeviceCallback? = null
   private var btReceiver: BroadcastReceiver? = null
   private var commDeviceListener: Any? = null
   private var listenerCount = 0
   private var ringbackTrack: AudioTrack? = null
   private val ringbackLock = Any()
+  private var routeStabilizeRunnable: Runnable? = null
   private var audioFocusRequest: AudioFocusRequest? = null
-  private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener {
-    // Keep communication focus active for ongoing call
+  private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+    if (!sessionActive) return@OnAudioFocusChangeListener
+    if (focusChange == AudioManager.AUDIOFOCUS_GAIN ||
+      focusChange == AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+    ) {
+      mainHandler.post {
+        if (!sessionActive) return@post
+        try {
+          if (audioManager.mode != AudioManager.MODE_IN_COMMUNICATION) {
+            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+          }
+          val desired = lastSelectedType
+          if (desired != null) {
+            applyRouteInternal(desired, null)
+            emitRoutesChanged()
+          }
+        } catch (_: Throwable) {}
+      }
+    }
   }
 
   private fun requestCallAudioFocus() {
@@ -253,13 +274,39 @@ class HeyvoAudioRouterModule(
     return when (routeType) {
       "Bluetooth" -> {
         commDevices.firstOrNull { isBluetoothCommDeviceType(it.type) }
-          ?: commDevices.firstOrNull { isBluetoothDeviceType(it.type) }
+          ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) null
+          else commDevices.firstOrNull { isBluetoothDeviceType(it.type) }
       }
       "Headset" -> commDevices.firstOrNull { isWiredDeviceType(it.type) }
       "Speaker" -> commDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
       else -> commDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
         ?: commDevices.firstOrNull { isWiredDeviceType(it.type) }
     }
+  }
+
+  private fun cancelRouteStabilizer() {
+    routeStabilizeRunnable?.let { mainHandler.removeCallbacks(it) }
+    routeStabilizeRunnable = null
+  }
+
+  private fun scheduleRouteStabilizer() {
+    cancelRouteStabilizer()
+    val runnable = Runnable {
+      if (!sessionActive) return@Runnable
+      val desired = lastSelectedType ?: if (preferSpeakerFallback) "Speaker" else "Phone"
+      try {
+        if (audioManager.mode != AudioManager.MODE_IN_COMMUNICATION) {
+          audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        }
+        val (_, currentType) = getActiveDeviceAndType()
+        if (currentType != desired) {
+          applyRouteInternal(desired, null)
+          emitRoutesChanged()
+        }
+      } catch (_: Throwable) {}
+    }
+    routeStabilizeRunnable = runnable
+    mainHandler.postDelayed(runnable, 450L)
   }
 
   private fun applyRouteInternal(routeType: String, deviceId: String?): Boolean {
@@ -626,18 +673,43 @@ class HeyvoAudioRouterModule(
   }
 
   @ReactMethod
+  fun updateCallForegroundMetadata(callId: String?, callerName: String?, isVideo: Boolean) {
+    mainHandler.post {
+      if (!callId.isNullOrBlank()) currentCallId = callId.trim().lowercase()
+      if (!callerName.isNullOrBlank()) currentCallerName = callerName.trim()
+      currentIsVideo = isVideo
+      if (sessionActive) {
+        HeyvoCallForegroundService.start(
+          reactContext.applicationContext,
+          currentCallId,
+          currentCallerName,
+          isVideo
+        )
+      }
+    }
+  }
+
+  @ReactMethod
   fun startAudioSession(preferSpeaker: Boolean, isVideo: Boolean, promise: Promise) {
     mainHandler.post {
       try {
         sessionActive = true
         preferSpeakerFallback = preferSpeaker
+        currentIsVideo = isVideo
         stopRingbackToneInternal()
+        HeyvoIncomingCallModule.stopIncomingRingtone()
         requestCallAudioFocus()
         try {
           audioManager.isMicrophoneMute = false
         } catch (_: Throwable) {}
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
         registerObservers()
+        HeyvoCallForegroundService.start(
+          reactContext.applicationContext,
+          currentCallId,
+          currentCallerName,
+          isVideo
+        )
 
         val devices = getCandidateCommunicationDevices()
         val hasBt = devices.any { isBluetoothDeviceType(it.type) }
@@ -650,9 +722,13 @@ class HeyvoAudioRouterModule(
           else -> "Phone"
         }
 
-        if (!hasExplicitUserSelection) {
-          applyRouteInternal(initialType, null)
+        val targetRoute = if (hasExplicitUserSelection && lastSelectedType != null) {
+          lastSelectedType!!
+        } else {
+          initialType
         }
+        applyRouteInternal(targetRoute, null)
+        scheduleRouteStabilizer()
         val payload = buildRoutesPayload()
         emitRoutesChanged()
         promise.resolve(payload)
@@ -669,9 +745,14 @@ class HeyvoAudioRouterModule(
         sessionActive = false
         hasExplicitUserSelection = false
         lastSelectedType = null
+        currentCallId = null
+        currentCallerName = null
+        currentIsVideo = false
+        cancelRouteStabilizer()
         stopRingbackToneInternal()
         abandonCallAudioFocus()
         unregisterObservers()
+        HeyvoCallForegroundService.stop(reactContext.applicationContext)
         try {
           audioManager.isMicrophoneMute = false
         } catch (_: Throwable) {}

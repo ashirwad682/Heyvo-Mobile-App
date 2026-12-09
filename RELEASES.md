@@ -13,13 +13,37 @@ HEYVO adheres strictly to [Semantic Versioning (SemVer 2.0.0)](https://semver.or
 
 | Platform | Latest Stable Version | Build Number / Version Code | Release Date | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **Android** | `2.6.0` | `14` | December 9, 2026 | Release Build (`debug.keystore` fallback unless CI secrets provided) |
-| **iOS** | `2.6.0` | `14` | December 9, 2026 | Unsigned `arm64` IPA (Signed with Apple Distribution secrets) |
+| **Android** | `2.8.0` | `16` | December 9, 2026 | Release Build (`debug.keystore` fallback unless CI secrets provided) |
+| **iOS** | `2.7.0` | `15` | December 9, 2026 | Unsigned `arm64` IPA (Signed with Apple Distribution secrets) |
 | **Website** | `1.2.2` | `7` | December 2, 2026 | Active Stable Production |
 
 ---
 
 ## Release Notes
+
+### [2.8.0] — 2026-12-09 (Android Calling Overhaul · Build 16)
+
+**Classification**: Minor Release (Android Calling, Audio Routing, Active-Call Foreground Service, Notification/Ringtone & WebRTC Video Reliability — iOS untouched)
+
+#### New Features & Fixes
+- **Active-Call Foreground Service (`HeyvoCallForegroundService`)**:
+  - Keeps Android microphone capture, camera (video calls when permitted), partial CPU wake lock, and low-latency Wi-Fi lock active during backgrounding and screen lock, with quick-return and **End Call** notification actions.
+- **Android Audio Focus, Bluetooth & Route Stabilization (`HeyvoAudioRouterPackage`)**:
+  - Restores `MODE_IN_COMMUNICATION` and selected output route on `AUDIOFOCUS_GAIN`, filters API 31+ `setCommunicationDevice` candidates to duplex Bluetooth devices (avoiding A2DP traps), and adds a `450ms` route stabilizer after WebRTC audio track startup.
+- **Incoming Call Notifications, Ringtone Recursion Fix & FCM Deduplication**:
+  - Fixed a `StackOverflowError` in `HeyvoIncomingCallModule.stopIncomingRingtone()`, upgraded incoming call notification channel to `heyvo_incoming_calls_v3` (silent channel so looping `MediaPlayer` + `Vibrator` never overlap), and suppressed duplicate Expo foreground call banners on Android (`HeyvoFirebaseMessagingService` + `pushNotifications.ts`).
+- **Android WebRTC Video Track Updates (`SurfaceViewRenderer`)**:
+  - Keyed Android `<RtcView>` components with track IDs and `remoteVideoRevision` so newly attached or replaced video tracks render reliably without staying black on reused `MediaStream` URLs.
+
+---
+
+### [2.7.0] — 2026-12-09 (Build 15)
+
+**Classification**: Minor Release (Cross-Platform Calling Sync, Socket.IO Polling+WebSocket Fallback & Always-On-Top Incoming Overlay)
+
+- Added continuous `1.8s` caller status polling (`startOutgoingStatusPolling`), `AppState` resume session sync, multi-step SDP offer retries, Socket.IO `['polling', 'websocket']` transport upgrade, foreground `2.5s` incoming-call watchdog, and modal-free `IncomingCallOverlay`.
+
+---
 
 ### [2.6.0] — 2026-12-09
 

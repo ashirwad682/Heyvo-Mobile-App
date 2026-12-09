@@ -48,9 +48,11 @@
         <action android:name="android.telecom.ConnectionService"/>
       </intent-filter>
     </service>
+    <service android:name=".HeyvoCallForegroundService" android:exported="false" android:foregroundServiceType="microphone|camera|mediaPlayback"/>
     <receiver android:name=".HeyvoIncomingCallReceiver" android:exported="false">
       <intent-filter>
         <action android:name="com.heyvo.app.ACTION_DECLINE_CALL"/>
+        <action android:name="com.heyvo.app.ACTION_HANGUP_CALL"/>
       </intent-filter>
     </receiver>
     <service android:name=".HeyvoFirebaseMessagingService" android:exported="false">

@@ -40,17 +40,22 @@ class HeyvoFirebaseMessagingService : ExpoFirebaseMessagingService() {
       if (HeyvoIncomingCallModule.isCallEndedRecently(callId)) {
         return
       }
-      val callerName = data["callerUsername"]?.trim().orEmpty().ifEmpty { "HEYVO Caller" }
+      val callerName =
+        data["callerDisplayName"]?.trim()?.takeIf { it.isNotEmpty() }
+          ?: data["callerUsername"]?.trim()?.takeIf { it.isNotEmpty() }
+          ?: "HEYVO Caller"
       val callType = if (data["callType"]?.trim() == "video") "video" else "audio"
 
+      // Immediately acknowledge ringing state to backend even when JS is paused or woken by FCM
+      HeyvoIncomingCallModule.postCallSignalAsync(applicationContext, "/calls/ringing", callId)
+
       if (isAppInForeground()) {
-        // Foreground app handles incoming call via Socket.IO + handlePushIncomingCall without duplicate notifications
-        super.onMessageReceived(remoteMessage)
+        // Dispatch natively straight to JS incoming-call handler without triggering duplicate Expo banners
+        Handler(Looper.getMainLooper()).post {
+          HeyvoIncomingCallModule.dispatchCallAction(applicationContext, "incoming", callId)
+        }
         return
       }
-
-      // Immediately acknowledge ringing state to backend even when JS is paused or process was woken by FCM
-      HeyvoIncomingCallModule.postCallSignalAsync(applicationContext, "/calls/ringing", callId)
 
       Handler(Looper.getMainLooper()).post {
         HeyvoIncomingCallModule.showIncomingCallNotification(
@@ -65,9 +70,12 @@ class HeyvoFirebaseMessagingService : ExpoFirebaseMessagingService() {
 
     if (type == "call_ended" && !callId.isNullOrEmpty()) {
       HeyvoIncomingCallModule.markCallEndedAndCancel(applicationContext, callId)
-      if (remoteMessage.notification == null && !isAppInForeground()) {
-        return
+      if (isAppInForeground()) {
+        Handler(Looper.getMainLooper()).post {
+          HeyvoIncomingCallModule.dispatchCallAction(applicationContext, "ended", callId)
+        }
       }
+      return
     }
 
     super.onMessageReceived(remoteMessage)

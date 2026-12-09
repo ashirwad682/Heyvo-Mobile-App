@@ -13,7 +13,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   ...config,
   name: 'HEYVO',
   slug: 'heyvo',
-  version: '2.7.0',
+  version: '2.8.0',
   orientation: 'default',
   scheme: 'heyvo',
   userInterfaceStyle: 'automatic',
@@ -43,7 +43,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   },
   android: {
     package: 'com.heyvo.app',
-    versionCode: 15,
+    versionCode: 16,
     adaptiveIcon: {
       foregroundImage: './assets/adaptive-icon.png',
       backgroundColor: '#2B7FFF',

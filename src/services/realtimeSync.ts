@@ -312,6 +312,12 @@ export function handleNativeEndCallAction(callId: string): void {
   }
   const state = useCallStore.getState();
   const target = callId.trim().toLowerCase();
+  if (target === 'active') {
+    if (state.activeCall) {
+      void state.endActiveCall();
+    }
+    return;
+  }
   if (state.incomingCall?.callId.trim().toLowerCase() === target) {
     void state.rejectIncomingCall(callId);
   } else if (state.activeCall?.callId.trim().toLowerCase() === target) {
@@ -398,6 +404,14 @@ export function bindRealtimeEvents(onNavigate: (href: string) => void): () => vo
           return;
         }
         void useCallStore.getState().handlePushIncomingCall(callUUID);
+      },
+      onOpenActiveCall: () => {
+        const active = useCallStore.getState().activeCall;
+        if (active) {
+          activeNavigateHandler?.(`/call/${active.callType}/${active.callId}`);
+        } else {
+          void useCallStore.getState().recoverActiveCall();
+        }
       },
     }).then(() => {
       void useCallStore.getState().processPendingNativeCallAction((href) => {

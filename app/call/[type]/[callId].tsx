@@ -381,6 +381,22 @@ export default function ActiveCallScreen() {
     activeCall?.screenSharing && activeCall?.screenStream
       ? activeCall.screenStream
       : activeCall?.localStream;
+  const localVideoTrackIds =
+    localPreviewStream && typeof localPreviewStream.getVideoTracks === 'function'
+      ? localPreviewStream
+          .getVideoTracks()
+          .map((t: any) => String(t?.id ?? ''))
+          .filter(Boolean)
+          .join('|')
+      : '';
+  const remoteVideoTrackIds = remoteVideoTracks
+    .map((t: any) => String(t?.id ?? ''))
+    .filter(Boolean)
+    .join('|');
+  const androidLocalVideoKeySuffix =
+    Platform.OS === 'android' ? `-${localVideoTrackIds || 'none'}` : '';
+  const androidRemoteVideoKeySuffix =
+    Platform.OS === 'android' ? `-r${_rev}-${remoteVideoTrackIds || 'none'}` : '';
   const hasLocalVideo = Boolean(
     RtcView &&
       localPreviewStream &&
@@ -480,7 +496,7 @@ export default function ActiveCallScreen() {
         isMainLocal ? (
           hasLocalVideo && RtcView ? (
             <RtcView
-              key={`local-main-${activeCall?.screenSharing ? 'screen' : 'cam'}-${effectiveObjectFit}`}
+              key={`local-main-${activeCall?.screenSharing ? 'screen' : 'cam'}-${effectiveObjectFit}${androidLocalVideoKeySuffix}`}
               streamURL={localPreviewStream.toURL()}
               objectFit={activeCall?.screenSharing ? 'contain' : effectiveObjectFit}
               mirror={!Boolean(activeCall?.screenSharing)}
@@ -490,7 +506,7 @@ export default function ActiveCallScreen() {
           ) : null
         ) : hasRemoteVideo && RtcView ? (
           <RtcView
-            key={`remote-main-${activeCall!.callId}-${effectiveObjectFit}`}
+            key={`remote-main-${activeCall!.callId}-${effectiveObjectFit}${androidRemoteVideoKeySuffix}`}
             streamURL={activeCall!.remoteStream.toURL()}
             objectFit={effectiveObjectFit}
             zOrder={0}
@@ -1440,7 +1456,7 @@ export default function ActiveCallScreen() {
             {viewSwapped ? (
               hasRemoteVideo ? (
                 <RtcView
-                  key={`remote-pip-${activeCall!.callId}-${effectiveObjectFit}`}
+                  key={`remote-pip-${activeCall!.callId}-${effectiveObjectFit}${androidRemoteVideoKeySuffix}`}
                   streamURL={activeCall!.remoteStream.toURL()}
                   objectFit={effectiveObjectFit}
                   zOrder={1}
@@ -1468,7 +1484,7 @@ export default function ActiveCallScreen() {
               )
             ) : hasLocalVideo ? (
               <RtcView
-                key={`local-pip-${activeCall?.screenSharing ? 'screen' : 'cam'}`}
+                key={`local-pip-${activeCall?.screenSharing ? 'screen' : 'cam'}${androidLocalVideoKeySuffix}`}
                 streamURL={localPreviewStream.toURL()}
                 objectFit={activeCall?.screenSharing ? 'contain' : 'cover'}
                 mirror={!Boolean(activeCall?.screenSharing)}

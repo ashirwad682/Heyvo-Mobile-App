@@ -218,6 +218,7 @@ export async function setupNativeCallKeep(handlers: {
   onToggleMute: (callId: string, muted: boolean) => void;
   onAudioRouteChange?: (output: string, routeType: AudioOutputRoute['type'], callUUID?: string) => void;
   onShowIncomingCallUi?: (params: { callUUID: string; handle?: string; name?: string }) => void;
+  onOpenActiveCall?: (callId: string) => void;
 }): Promise<boolean> {
   if (callKeepConfigured) return true
   try {
@@ -350,6 +351,31 @@ export async function setupNativeCallKeep(handlers: {
     // Android full-screen incoming call notification action listener + cold-start queue
     if (Platform.OS === 'android') {
       const incomingMod = NativeModules?.HeyvoIncomingCall;
+      const handleAndroidCallAction = (evt: { action?: string; callId?: string } | null) => {
+        const rawAction = evt?.action;
+        const rawCallId = evt?.callId ? String(evt.callId).trim().toLowerCase() : '';
+        if (!rawAction) return;
+        if (rawAction === 'open_active') {
+          const activeUuid =
+            rawCallId && rawCallId !== 'active' ? normalizeCallUuid(rawCallId) : 'active';
+          handlers.onOpenActiveCall?.(activeUuid);
+          return;
+        }
+        if (rawAction === 'hangup' && rawCallId === 'active') {
+          handlers.onEndCall('active');
+          return;
+        }
+        const uuid = rawCallId ? normalizeCallUuid(rawCallId) : '';
+        if (!uuid) return;
+        if (rawAction === 'answer') {
+          handlers.onAnswerCall(uuid);
+        } else if (rawAction === 'decline' || rawAction === 'hangup' || rawAction === 'ended') {
+          handlers.onEndCall(uuid);
+        } else if (rawAction === 'open' || rawAction === 'incoming') {
+          handlers.onShowIncomingCallUi?.({ callUUID: uuid });
+        }
+      };
+
       if (incomingMod) {
         if (!androidIncomingListenersBound) {
           androidIncomingListenersBound = true;
@@ -358,15 +384,7 @@ export async function setupNativeCallKeep(handlers: {
             emitter.addListener(
               'HeyvoIncomingCallAction',
               (evt: { action?: string; callId?: string }) => {
-                const uuid = evt?.callId ? normalizeCallUuid(evt.callId) : '';
-                if (!uuid) return;
-                if (evt.action === 'answer') {
-                  handlers.onAnswerCall(uuid);
-                } else if (evt.action === 'decline') {
-                  handlers.onEndCall(uuid);
-                } else if (evt.action === 'open') {
-                  handlers.onShowIncomingCallUi?.({ callUUID: uuid });
-                }
+                handleAndroidCallAction(evt);
               },
             );
           } catch {}
@@ -375,15 +393,7 @@ export async function setupNativeCallKeep(handlers: {
         if (typeof incomingMod.consumeInitialCallAction === 'function') {
           void Promise.resolve(incomingMod.consumeInitialCallAction())
             .then((evt: { action?: string; callId?: string } | null) => {
-              const uuid = evt?.callId ? normalizeCallUuid(evt.callId) : '';
-              if (!uuid) return;
-              if (evt?.action === 'answer') {
-                handlers.onAnswerCall(uuid);
-              } else if (evt?.action === 'decline') {
-                handlers.onEndCall(uuid);
-              } else if (evt?.action === 'open') {
-                handlers.onShowIncomingCallUi?.({ callUUID: uuid });
-              }
+              handleAndroidCallAction(evt);
             })
             .catch(() => undefined);
         }
@@ -674,10 +684,36 @@ export function endNativeCallUi(callId: string): void {
   }
 }
 
+export function updateAndroidCallForegroundMetadata(params: {
+  callId?: string;
+  callerName?: string;
+  isVideo: boolean;
+}): void {
+  if (Platform.OS !== 'android') return;
+  try {
+    getHeyvoAudioRouter()?.updateCallForegroundMetadata?.(
+      params.callId ?? null,
+      params.callerName ?? null,
+      params.isVideo,
+    );
+  } catch {
+    // Ignore when native module unavailable
+  }
+}
+
 export async function startNativeCallAudioSession(options: {
   preferSpeaker: boolean;
   isVideo: boolean;
+  callId?: string;
+  callerName?: string;
 }): Promise<AudioOutputRoute[]> {
+  if (Platform.OS === 'android' && (options.callId || options.callerName)) {
+    updateAndroidCallForegroundMetadata({
+      callId: options.callId,
+      callerName: options.callerName,
+      isVideo: options.isVideo,
+    });
+  }
   const router = getHeyvoAudioRouter();
   if (router && typeof router.startAudioSession === 'function') {
     try {

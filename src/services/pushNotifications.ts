@@ -45,6 +45,18 @@ export function configureForegroundNotificationPolicy(): void {
         };
       }
 
+      if (
+        Platform.OS === 'android' &&
+        (data?.type === 'incoming_call' || data?.type === 'call_ended')
+      ) {
+        return {
+          shouldShowBanner: false,
+          shouldShowList: false,
+          shouldPlaySound: false,
+          shouldSetBadge: false,
+        };
+      }
+
       return {
         shouldShowBanner: true,
         shouldShowList: true,
@@ -75,11 +87,19 @@ export async function setupAndroidNotificationChannels(): Promise<void> {
       bypassDnd: true,
     }),
     Notifications.setNotificationChannelAsync('heyvo_incoming_calls_v2', {
-      name: 'Incoming Voice & Video Calls (Priority)',
-      importance: Notifications.AndroidImportance.MAX,
-      vibrationPattern: [0, 700, 350, 700],
+      name: 'Incoming Voice & Video Calls (Legacy)',
+      importance: Notifications.AndroidImportance.HIGH,
+      vibrationPattern: [0, 450, 250, 450, 800],
       lightColor: '#2B7FFF',
-      sound: 'default',
+      sound: null,
+      bypassDnd: true,
+    }),
+    Notifications.setNotificationChannelAsync('heyvo_incoming_calls_v3', {
+      name: 'Incoming Voice & Video Calls',
+      importance: Notifications.AndroidImportance.MAX,
+      vibrationPattern: [0, 450, 250, 450, 800],
+      lightColor: '#2B7FFF',
+      sound: null,
       bypassDnd: true,
     }),
     Notifications.setNotificationChannelAsync('missed_calls', {

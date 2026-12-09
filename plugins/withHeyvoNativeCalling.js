@@ -228,6 +228,19 @@ module.exports = function withHeyvoNativeCalling(config, options = {}) {
         });
       }
 
+      const hasCallForegroundService = app.service.some(
+        (s) => s.$ && s.$['android:name'] === '.HeyvoCallForegroundService',
+      );
+      if (!hasCallForegroundService) {
+        app.service.push({
+          $: {
+            'android:name': '.HeyvoCallForegroundService',
+            'android:exported': 'false',
+            'android:foregroundServiceType': 'microphone|camera|mediaPlayback',
+          },
+        });
+      }
+
       const hasFcmCallService = app.service.some(
         (s) => s.$ && s.$['android:name'] === '.HeyvoFirebaseMessagingService',
       );
