@@ -53,12 +53,14 @@ export function connectSocket(accessToken: string): Socket {
 
   const url = getSocketBaseUrl();
   const nextSocket = io(url, {
-    transports: ['websocket', 'polling'],
+    transports: ['polling', 'websocket'],
+    upgrade: true,
+    tryAllTransports: true,
     auth: { token: accessToken },
     reconnection: true,
     reconnectionAttempts: Infinity,
-    reconnectionDelay: 1200,
-    reconnectionDelayMax: 15_000,
+    reconnectionDelay: 800,
+    reconnectionDelayMax: 5_000,
     randomizationFactor: 0.5,
     timeout: 20_000,
   });

@@ -2,6 +2,7 @@
  * Copyright (c) 2026 Ashirwad Kumar. All rights reserved.
  * Proprietary Software — HEYVO Mobile Application.
  */
+import { AppState } from 'react-native';
 import NetInfo from '@react-native-community/netinfo';
 import * as Notifications from 'expo-notifications';
 import type { Socket } from 'socket.io-client';
@@ -88,6 +89,7 @@ const boundSockets = new WeakSet<Socket>();
 let netInfoUnsub: (() => void) | null = null;
 let notifTapSub: Notifications.EventSubscription | null = null;
 let notifRecvSub: Notifications.EventSubscription | null = null;
+let foregroundCallWatchdog: ReturnType<typeof setInterval> | null = null;
 let lastSyncTriggerAt = 0;
 let lastOnlineState: boolean | null = null;
 
@@ -405,6 +407,30 @@ export function bindRealtimeEvents(onNavigate: (href: string) => void): () => vo
 
     void useCallStore.getState().recoverActiveCall();
 
+    if (foregroundCallWatchdog) {
+      clearInterval(foregroundCallWatchdog);
+      foregroundCallWatchdog = null;
+    }
+    let foregroundTick = 0;
+    foregroundCallWatchdog = setInterval(() => {
+      if (AppState?.currentState && AppState.currentState !== 'active') return;
+      if (!useAuthStore.getState().isAuthenticated) return;
+      foregroundTick += 1;
+      const sock = getSocket();
+      const callState = useCallStore.getState();
+      if (!sock?.connected) {
+        void useAuthStore.getState().ensureSocketConnected();
+        if (!callState.activeCall && !callState.incomingCall) {
+          void callState.recoverActiveCall();
+        }
+        return;
+      }
+      // Fallback check every ~5s while idle in foreground in case push/socket missed call:incoming
+      if (!callState.activeCall && !callState.incomingCall && foregroundTick % 2 === 0) {
+        void callState.recoverActiveCall();
+      }
+    }, 2_500);
+
     netInfoUnsub = NetInfo.addEventListener((state) => {
       const online = Boolean(state.isConnected && state.isInternetReachable !== false);
       const transitionedOnline = lastOnlineState === false && online;
@@ -453,6 +479,10 @@ export function bindRealtimeEvents(onNavigate: (href: string) => void): () => vo
     if (notifRecvSub) {
       notifRecvSub.remove();
       notifRecvSub = null;
+    }
+    if (foregroundCallWatchdog) {
+      clearInterval(foregroundCallWatchdog);
+      foregroundCallWatchdog = null;
     }
     initialized = false;
   };

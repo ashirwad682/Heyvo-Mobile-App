@@ -838,4 +838,185 @@ describe('HEYVO Cross-Platform Calling Compatibility (Website <-> Android <-> iO
       mockWebRtcExports.MediaStream = prevMediaStream;
     }
   });
+
+  it('recovers missed call:accepted via REST status polling while ringing and sends SDP offer', async () => {
+    vi.useFakeTimers();
+    const callId = 'cccc3333-4444-5555-6666-777788889999';
+    const fakePc: any = {
+      signalingState: 'stable',
+      connectionState: 'new',
+      iceConnectionState: 'new',
+      localDescription: null,
+      remoteDescription: null,
+      getSenders: () => [],
+      addTrack: vi.fn(),
+      close: vi.fn(),
+    };
+    const createOfferSpy = vi
+      .spyOn(HeyvoWebRtcController.prototype, 'createOffer')
+      .mockResolvedValue({ sdp: { type: 'offer', sdp: 'v=0' }, fingerprint: null });
+    vi.spyOn(HeyvoWebRtcController.prototype, 'startLocalMedia').mockResolvedValue({
+      getTracks: () => [],
+      getAudioTracks: () => [{ id: 'a-mic', readyState: 'live' }],
+    } as any);
+    vi.spyOn(HeyvoWebRtcController.prototype, 'createPeerConnection').mockImplementation(async function (this: any, opts: any) {
+      this.pc = fakePc;
+      this.callbacks = opts;
+      return fakePc;
+    });
+    vi.spyOn(nativeCallBridge, 'startNativeCallAudioSession').mockResolvedValue([]);
+    vi.spyOn(nativeCallBridge, 'getAvailableAudioRoutes').mockResolvedValue([]);
+    const stopRingbackSpy = vi.spyOn(nativeCallBridge, 'stopNativeOutgoingRingback');
+
+    vi.spyOn(api, 'post').mockResolvedValue({
+      call: { id: callId, callStatus: 'initiating', startedAt: new Date().toISOString() },
+    } as any);
+    const getSpy = vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
+      if (url.includes('ice-servers')) {
+        return { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] } as any;
+      }
+      return {
+        isActive: true,
+        call: {
+          id: callId,
+          conversationId: 'conv-poll-1',
+          callerId: 'user-mobile-1',
+          callType: 'audio',
+          callStatus: 'connecting',
+          startedAt: new Date().toISOString(),
+          acceptedAt: new Date().toISOString(),
+          connectedAt: null,
+        },
+        serverTime: new Date().toISOString(),
+      } as any;
+    });
+
+    try {
+      const startedId = await useCallStore.getState().initiateCall({
+        conversationId: 'conv-poll-1',
+        peer: { id: 'peer-web-1', username: 'love', phoneVerified: true },
+        callType: 'audio',
+      });
+      expect(startedId).toBe(callId);
+
+      // Receiver emits call:ringing, which clears one-shot timer; polling MUST continue!
+      useCallStore.getState().handleCallRingingEvent({ callId });
+      expect(useCallStore.getState().activeCall?.status).toBe('ringing');
+      expect(createOfferSpy).not.toHaveBeenCalled();
+
+      // Website clicks Accept, but Socket.IO call:accepted is dropped on cellular:
+      // 1.8s REST polling detects connecting status, stops ringback, and triggers createOffer()!
+      await vi.advanceTimersByTimeAsync(1_900);
+
+      expect(getSpy).toHaveBeenCalledWith(`/calls/${callId}`);
+      expect(stopRingbackSpy).toHaveBeenCalled();
+      expect(useCallStore.getState().activeCall?.status).toBe('connecting');
+      expect(createOfferSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      await useCallStore.getState().endActiveCall('test_cleanup');
+      vi.useRealTimers();
+    }
+  });
+
+  it('queues early call:state_sync connecting during initiateCall media init and creates offer once PC is ready', async () => {
+    const callId = 'dddd4444-5555-6666-7777-888899990000';
+    let resolveMedia!: (stream: any) => void;
+    const mediaPromise = new Promise<any>((res) => {
+      resolveMedia = res;
+    });
+    const fakePc: any = {
+      signalingState: 'stable',
+      connectionState: 'new',
+      iceConnectionState: 'new',
+      localDescription: null,
+      remoteDescription: null,
+      getSenders: () => [],
+      addTrack: vi.fn(),
+      close: vi.fn(),
+    };
+    const createOfferSpy = vi
+      .spyOn(HeyvoWebRtcController.prototype, 'createOffer')
+      .mockResolvedValue({ sdp: { type: 'offer', sdp: 'v=0' }, fingerprint: null });
+    vi.spyOn(HeyvoWebRtcController.prototype, 'startLocalMedia').mockReturnValue(mediaPromise);
+    vi.spyOn(HeyvoWebRtcController.prototype, 'createPeerConnection').mockImplementation(async function (this: any, opts: any) {
+      this.pc = fakePc;
+      this.callbacks = opts;
+      return fakePc;
+    });
+    vi.spyOn(nativeCallBridge, 'startNativeCallAudioSession').mockResolvedValue([]);
+    vi.spyOn(nativeCallBridge, 'getAvailableAudioRoutes').mockResolvedValue([]);
+    vi.spyOn(api, 'post').mockResolvedValue({
+      call: { id: callId, callStatus: 'initiating', startedAt: new Date().toISOString() },
+    } as any);
+    vi.spyOn(api, 'get').mockResolvedValue({ iceServers: [] } as any);
+
+    const initPromise = useCallStore.getState().initiateCall({
+      conversationId: 'conv-early-sync',
+      peer: { id: 'peer-web-1', username: 'love', phoneVerified: true },
+      callType: 'audio',
+    });
+
+    // Wait until activeCall is published while startLocalMedia is still pending
+    await vi.waitFor(() => {
+      expect(useCallStore.getState().activeCall?.callId).toBe(callId);
+    });
+
+    // Website accepts before PeerConnection exists on caller
+    useCallStore.getState().handleCallStateSyncEvent({
+      callId,
+      callStatus: 'connecting',
+      acceptedAt: new Date().toISOString(),
+    });
+    expect(useCallStore.getState().activeCall?.status).toBe('connecting');
+    expect(createOfferSpy).not.toHaveBeenCalled();
+
+    // Finish local media -> PeerConnection builds -> queued offer creation triggers immediately
+    resolveMedia({
+      getTracks: () => [],
+      getAudioTracks: () => [{ id: 'a-mic', readyState: 'live' }],
+    });
+    await initPromise;
+
+    expect(createOfferSpy).toHaveBeenCalledTimes(1);
+    await useCallStore.getState().endActiveCall('test_cleanup');
+  });
+
+  it('retries unacknowledged local SDP offers and relays REST backup answer on duplicate offers', async () => {
+    vi.useFakeTimers();
+    const controller = new HeyvoWebRtcController();
+    const fakePc: any = {
+      signalingState: 'have-local-offer',
+      connectionState: 'connecting',
+      iceConnectionState: 'checking',
+      localDescription: { type: 'offer', sdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n' },
+      remoteDescription: null,
+      createOffer: vi.fn().mockResolvedValue({ type: 'offer', sdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n' }),
+      setLocalDescription: vi.fn().mockResolvedValue(undefined),
+      setRemoteDescription: vi.fn().mockImplementation(async (desc: any) => {
+        fakePc.remoteDescription = desc;
+        fakePc.signalingState = 'stable';
+      }),
+      close: vi.fn(),
+    };
+    const onLocalSdp = vi.fn();
+    const onResendLocalOffer = vi.fn();
+    (controller as any).pc = fakePc;
+    (controller as any).callbacks = { onLocalSdp, onResendLocalOffer };
+
+    await controller.createOffer();
+    expect(onLocalSdp).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(2_100);
+    expect(onResendLocalOffer).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(2_600);
+    expect(onResendLocalOffer).toHaveBeenCalledTimes(2);
+
+    // Once answer arrives, remaining retry timers stop cleanly
+    await controller.handleRemoteAnswer({ type: 'answer', sdp: 'v=0\r\n' });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(onResendLocalOffer).toHaveBeenCalledTimes(2);
+    controller.destroy();
+    vi.useRealTimers();
+  });
 });

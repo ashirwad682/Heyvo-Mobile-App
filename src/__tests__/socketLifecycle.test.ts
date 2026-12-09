@@ -152,7 +152,7 @@ describe('HEYVO Mobile Socket Lifecycle, Re-binding & Token Refresh', () => {
 
     expect(ioSocketsCreated).toHaveLength(1);
     expect(ioSocketsCreated[0]?.handlers.has('message:received')).toBe(true);
-    expect(ioSocketsCreated[0]?.opts.transports).toEqual(['websocket', 'polling']);
+    expect(ioSocketsCreated[0]?.opts.transports).toEqual(['polling', 'websocket']);
 
     // Recreate socket with refreshed token without unbinding/rebinding layout effect
     const s2 = connectSocket('token-2');

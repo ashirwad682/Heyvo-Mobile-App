@@ -13,7 +13,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   ...config,
   name: 'HEYVO',
   slug: 'heyvo',
-  version: '2.6.0',
+  version: '2.7.0',
   orientation: 'default',
   scheme: 'heyvo',
   userInterfaceStyle: 'automatic',
@@ -21,7 +21,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   ios: {
     supportsTablet: true,
     bundleIdentifier: 'com.heyvo.app',
-    buildNumber: '14',
+    buildNumber: '15',
     deploymentTarget: '16.4',
     ...(fs.existsSync(iosGoogleServicePath)
       ? { googleServicesFile: './GoogleService-Info.plist' }
@@ -43,7 +43,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   },
   android: {
     package: 'com.heyvo.app',
-    versionCode: 14,
+    versionCode: 15,
     adaptiveIcon: {
       foregroundImage: './assets/adaptive-icon.png',
       backgroundColor: '#2B7FFF',

@@ -8,7 +8,6 @@ import {
   Animated,
   BackHandler,
   Easing,
-  Modal,
   Pressable,
   StyleSheet,
   Text,
@@ -105,7 +104,7 @@ export const IncomingCallOverlay: React.FC = () => {
     : (['#060914', '#0F1B3D', '#090D1A'] as const);
 
   return (
-    <Modal visible animationType="fade" transparent={false} onRequestClose={() => undefined}>
+    <View style={[StyleSheet.absoluteFill, styles.overlayRoot]}>
       <StatusBar style={isLightAudio ? 'dark' : 'light'} />
       <LinearGradient
         colors={bgGradientColors}
@@ -211,11 +210,15 @@ export const IncomingCallOverlay: React.FC = () => {
           </View>
         </View>
       </LinearGradient>
-    </Modal>
+    </View>
   );
 };
 
 const styles = StyleSheet.create({
+  overlayRoot: {
+    zIndex: 9999,
+    elevation: 9999,
+  },
   container: {
     flex: 1,
     justifyContent: 'space-between',

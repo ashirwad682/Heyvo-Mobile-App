@@ -210,6 +210,7 @@ export class HeyvoWebRtcController {
   private pendingIceRestart = false;
   private pendingRemoteAnswer: { type: string; sdp?: string } | null = null;
   private lastRemoteOfferSdp: string | null = null;
+  private lastOfferWasDuplicate = false;
   private lastLocalAnswerPayload: {
     answer?: { type: 'answer'; sdp: string };
     fingerprint: string | null;
@@ -218,7 +219,7 @@ export class HeyvoWebRtcController {
   private cameraTrackWasEnabled = true;
   private disconnectedRestartTimer: ReturnType<typeof setTimeout> | null = null;
   private iceCheckingStallTimer: ReturnType<typeof setTimeout> | null = null;
-  private answerWaitTimer: ReturnType<typeof setTimeout> | null = null;
+  private answerWaitTimers: Array<ReturnType<typeof setTimeout>> = [];
   private iceCheckingStallRecoveryDone = false;
   private hasTurnRelay = false;
   private iceRestartCooldownUntil = 0;
@@ -296,10 +297,10 @@ export class HeyvoWebRtcController {
   }
 
   private clearAnswerWaitTimer(): void {
-    if (this.answerWaitTimer) {
-      clearTimeout(this.answerWaitTimer);
-      this.answerWaitTimer = null;
+    for (const timer of this.answerWaitTimers) {
+      clearTimeout(timer);
     }
+    this.answerWaitTimers = [];
   }
 
   private scheduleAnswerWaitResend(
@@ -307,11 +308,14 @@ export class HeyvoWebRtcController {
     fingerprint: string | null,
   ): void {
     this.clearAnswerWaitTimer();
-    this.answerWaitTimer = setTimeout(() => {
-      this.answerWaitTimer = null;
-      if (!this.pc || this.pc.remoteDescription || this.mediaConnectedFired) return;
-      this.callbacks.onResendLocalOffer?.(sdp, fingerprint);
-    }, 3200);
+    const retryDelaysMs = [2000, 4500, 8000];
+    for (const delayMs of retryDelaysMs) {
+      const timer = setTimeout(() => {
+        if (!this.pc || this.pc.remoteDescription || this.mediaConnectedFired) return;
+        this.callbacks.onResendLocalOffer?.(sdp, fingerprint);
+      }, delayMs);
+      this.answerWaitTimers.push(timer);
+    }
   }
 
   private clearIceRecoveryTimers(): void {
@@ -756,6 +760,10 @@ export class HeyvoWebRtcController {
     }
   }
 
+  wasLastRemoteOfferDuplicate(): boolean {
+    return this.lastOfferWasDuplicate;
+  }
+
   async handleRemoteOffer(sdp: {
     type: string;
     sdp?: string;
@@ -768,8 +776,10 @@ export class HeyvoWebRtcController {
       throw new Error('Peer connection is not initialized');
     }
     if (sdp.type === 'offer' && sdp.sdp && this.lastRemoteOfferSdp === sdp.sdp && this.lastLocalAnswerPayload) {
+      this.lastOfferWasDuplicate = true;
       return { ...this.lastLocalAnswerPayload, ignored: false };
     }
+    this.lastOfferWasDuplicate = false;
     const { RTCSessionDescription } = loadWebRtc();
 
     // Perfect Negotiation glare handling using deterministic polite/impolite peer role

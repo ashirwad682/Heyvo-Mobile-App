@@ -205,6 +205,9 @@ let rtcController: HeyvoWebRtcController | null = null;
 let statsInterval: ReturnType<typeof setInterval> | null = null;
 let ringTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
 let reachabilityCheckTimer: ReturnType<typeof setTimeout> | null = null;
+let outgoingStatusPollInterval: ReturnType<typeof setInterval> | null = null;
+let outgoingStatusPollInFlight = false;
+let pendingOutgoingCallId: string | null = null;
 let pendingCallAcceptedId: string | null = null;
 let pendingRemoteCandidates: Array<{ callId: string; candidate: Record<string, unknown> }> = [];
 let pendingRemoteOffer: {
@@ -302,7 +305,66 @@ function startStatsMonitor(
   }, statsDelayMs);
 }
 
+function stopOutgoingStatusPolling(): void {
+  if (outgoingStatusPollInterval) {
+    clearInterval(outgoingStatusPollInterval);
+    outgoingStatusPollInterval = null;
+  }
+  outgoingStatusPollInFlight = false;
+}
+
+function startOutgoingStatusPolling(callId: string): void {
+  stopOutgoingStatusPolling();
+  const pollOnce = () => {
+    if (outgoingStatusPollInFlight) return;
+    const cur = useCallStore.getState().activeCall;
+    if (!cur || !sameCallId(cur.callId, callId) || cur.direction !== 'outgoing') {
+      stopOutgoingStatusPolling();
+      return;
+    }
+    // Keep checking until media is connected or call ends; fast cadence while waiting on peer/accept
+    if (cur.status === 'connected' && rtcController?.isMediaConnected()) {
+      stopOutgoingStatusPolling();
+      return;
+    }
+    outgoingStatusPollInFlight = true;
+    void checkCallSessionState(callId)
+      .then((check) => {
+        const latest = useCallStore.getState().activeCall;
+        if (!latest || !sameCallId(latest.callId, callId)) {
+          stopOutgoingStatusPolling();
+          return;
+        }
+        if (check.status === 'inactive') {
+          stopOutgoingStatusPolling();
+          useCallStore.getState().handleCallEndedOrRejected({
+            callId,
+            reason: 'ended',
+            status: 'ended',
+          });
+          return;
+        }
+        if (check.status === 'active') {
+          useCallStore.getState().handleCallStateSyncEvent({
+            callId: check.data.call.id,
+            callType: check.data.call.callType,
+            callStatus: check.data.call.callStatus,
+            acceptedAt: check.data.call.acceptedAt,
+            connectedAt: check.data.call.connectedAt ?? null,
+            serverTime: check.data.serverTime ?? null,
+            screenSharingUserId: check.data.call.screenSharingUserId ?? null,
+          });
+        }
+      })
+      .finally(() => {
+        outgoingStatusPollInFlight = false;
+      });
+  };
+  outgoingStatusPollInterval = setInterval(pollOnce, 1_800);
+}
+
 function stopRingAlert(): void {
+  stopOutgoingStatusPolling();
   if (ringTimeoutTimer) {
     clearTimeout(ringTimeoutTimer);
     ringTimeoutTimer = null;
@@ -352,12 +414,16 @@ function cleanupRtc(preserveCallId?: string): void {
     if (!sameCallId(pendingCallAcceptedId, preserveCallId)) {
       pendingCallAcceptedId = null;
     }
+    if (!sameCallId(pendingOutgoingCallId, preserveCallId)) {
+      pendingOutgoingCallId = null;
+    }
     pendingRemoteCandidates = pendingRemoteCandidates.filter((c) =>
       sameCallId(c.callId, preserveCallId),
     );
   } else {
     pendingRemoteOffer = null;
     pendingCallAcceptedId = null;
+    pendingOutgoingCallId = null;
     pendingRemoteCandidates = [];
   }
   rtcController?.destroy();
@@ -477,6 +543,17 @@ function ensureLifecycleListeners(): void {
               status: 'ended',
             });
             return;
+          }
+          if (res.status === 'active') {
+            useCallStore.getState().handleCallStateSyncEvent({
+              callId: res.data.call.id,
+              callType: res.data.call.callType,
+              callStatus: res.data.call.callStatus,
+              acceptedAt: res.data.call.acceptedAt,
+              connectedAt: res.data.call.connectedAt ?? null,
+              serverTime: res.data.serverTime ?? null,
+              screenSharingUserId: res.data.call.screenSharingUserId ?? null,
+            });
           }
           if (res.status === 'error' || current.status === 'reconnecting' || current.recoveringConnection) {
             void useCallStore.getState().restartIce();
@@ -790,6 +867,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
     let initiatedCallId: string | null = null;
 
     try {
+      void useAuthStore.getState().ensureSocketConnected();
       void prefetchIceServers();
       setCallKeepAwake(true);
       const { requestCallMediaPermissions } = await import('../services/webrtcCallService');
@@ -805,10 +883,13 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
       }>('/calls/initiate', { conversationId, callType });
       const callId = res.call.id;
       initiatedCallId = callId;
+      pendingOutgoingCallId = callId;
       const selfUserId = useAuthStore.getState().user?.id ?? null;
 
-      // 65s outgoing ring timeout (no_answer) matching website + 6s non-fake reachability check
+      // 65s outgoing ring timeout (no_answer) matching website, 6s initial reachability hint,
+      // and continuous 1.8s REST status sync so missed Socket.IO call:ringing / call:accepted events recover immediately.
       stopRingAlert();
+      startOutgoingStatusPolling(callId);
       reachabilityCheckTimer = setTimeout(() => {
         reachabilityCheckTimer = null;
         const cur = get().activeCall;
@@ -911,8 +992,19 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
         }),
       );
 
-      // If recipient already accepted while local media was initializing, create offer now!
-      if (sameCallId(pendingCallAcceptedId, callId)) {
+      // If recipient already accepted while local media was initializing (via socket OR state_sync), create offer now!
+      const currentAfterPc = get().activeCall;
+      const alreadyAcceptedWhileInit =
+        sameCallId(pendingCallAcceptedId, callId) ||
+        Boolean(
+          currentAfterPc &&
+            sameCallId(currentAfterPc.callId, callId) &&
+            ['accepted', 'connecting'].includes(currentAfterPc.status) &&
+            !controller.hasLocalOffer() &&
+            !controller.hasRemoteDescription() &&
+            !controller.isMakingOffer(),
+        );
+      if (alreadyAcceptedWhileInit) {
         pendingCallAcceptedId = null;
         void controller.createOffer();
       }
@@ -1666,8 +1758,24 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
 
   handleCallAcceptedEvent: async (payload) => {
     const active = get().activeCall;
-    if (!active || !sameCallId(active.callId, payload.callId)) return;
-    stopRingAlert();
+    if (!active) {
+      if (sameCallId(pendingOutgoingCallId, payload.callId)) {
+        pendingCallAcceptedId = payload.callId;
+      }
+      return;
+    }
+    if (!sameCallId(active.callId, payload.callId)) return;
+    // Clear waiting ringtone & timeout, while keeping status sync active only until media connects
+    if (ringTimeoutTimer) {
+      clearTimeout(ringTimeoutTimer);
+      ringTimeoutTimer = null;
+    }
+    if (reachabilityCheckTimer) {
+      clearTimeout(reachabilityCheckTimer);
+      reachabilityCheckTimer = null;
+    }
+    stopNativeOutgoingRingback();
+    stopNativeIncomingRingtone();
     reportNativeCallConnecting(payload.callId);
 
     if (active.status !== 'connected') {
@@ -1675,6 +1783,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
         activeCall: {
           ...active,
           status: 'connecting',
+          reachabilityHint: null,
         },
       });
     }
@@ -1820,7 +1929,16 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
       finalStatus === 'connecting';
 
     if (missedAcceptOnOutgoing) {
-      stopRingAlert();
+      if (ringTimeoutTimer) {
+        clearTimeout(ringTimeoutTimer);
+        ringTimeoutTimer = null;
+      }
+      if (reachabilityCheckTimer) {
+        clearTimeout(reachabilityCheckTimer);
+        reachabilityCheckTimer = null;
+      }
+      stopNativeOutgoingRingback();
+      stopNativeIncomingRingtone();
       reportNativeCallConnecting(callId);
     }
 
@@ -1829,6 +1947,7 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
         ...active,
         callType: callType === 'video' ? 'video' : active.callType,
         status: finalStatus,
+        reachabilityHint: null,
         recoveringConnection: false,
         peerReconnecting: false,
         ...(typeof screenSharingUserId !== 'undefined'
@@ -1838,15 +1957,16 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
       },
     });
 
-    if (
-      active.direction === 'outgoing' &&
-      ['accepted', 'connecting'].includes(finalStatus) &&
-      rtcController?.isReady() &&
-      !rtcController.hasRemoteDescription() &&
-      !rtcController.hasLocalOffer() &&
-      !rtcController.isMakingOffer()
-    ) {
-      void rtcController.createOffer().catch(() => undefined);
+    if (active.direction === 'outgoing' && ['accepted', 'connecting'].includes(finalStatus)) {
+      if (!rtcController?.isReady()) {
+        pendingCallAcceptedId = callId;
+      } else if (
+        !rtcController.hasRemoteDescription() &&
+        !rtcController.hasLocalOffer() &&
+        !rtcController.isMakingOffer()
+      ) {
+        void rtcController.createOffer().catch(() => undefined);
+      }
     } else if (
       active.status === 'reconnecting' ||
       active.recoveringConnection ||
@@ -1957,18 +2077,20 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
       );
 
       const sock = getSocket();
+      const answerPayload = {
+        callId: active.callId,
+        sdp: result.answer,
+        mediaFingerprint: result.fingerprint ?? undefined,
+      };
       if (sock?.connected) {
-        sock.emit('webrtc:answer', {
-          callId: active.callId,
-          sdp: result.answer,
-          mediaFingerprint: result.fingerprint ?? undefined,
-        });
+        sock.emit('webrtc:answer', answerPayload);
+        // When processing a resent offer (meaning the caller didn't get our earlier socket answer),
+        // also relay via REST so a stalled socket cannot block call setup.
+        if (rtcController.wasLastRemoteOfferDuplicate()) {
+          void api.post('/calls/answer', answerPayload).catch(() => undefined);
+        }
       } else {
-        await api.post('/calls/answer', {
-          callId: active.callId,
-          sdp: result.answer,
-          mediaFingerprint: result.fingerprint ?? undefined,
-        });
+        await api.post('/calls/answer', answerPayload);
       }
     } catch (err) {
       console.warn('[HEYVO-CallStore] handleRemoteOffer failed:', err);
@@ -2141,6 +2263,12 @@ export const useCallStore = create<CallStoreState>((set, get) => ({
           username: 'HEYVO User',
           phoneVerified: false,
         };
+        try {
+          Vibration?.vibrate?.([0, 600, 400], true);
+        } catch {
+          // Non-fatal
+        }
+        startNativeIncomingRingtone(remoteCall.id);
         set({
           incomingCall: {
             callId: remoteCall.id,
